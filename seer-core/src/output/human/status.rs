@@ -167,8 +167,8 @@ impl HumanFormatter {
                     "Validity",
                     format!(
                         "{} to {}",
-                        self.value(&cert.valid_from.format("%Y-%m-%d").to_string()),
-                        self.value(&cert.valid_until.format("%Y-%m-%d").to_string())
+                        self.value(&cert.valid_from.strftime("%Y-%m-%d").to_string()),
+                        self.value(&cert.valid_until.strftime("%Y-%m-%d").to_string())
                     ),
                 );
             }

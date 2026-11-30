@@ -63,7 +63,7 @@ impl HumanFormatter {
         }
 
         if let Some(at) = report.baseline_recorded_at {
-            let at = self.value(&at.format("%Y-%m-%d %H:%M UTC").to_string());
+            let at = self.value(&at.strftime("%Y-%m-%d %H:%M UTC").to_string());
             self.rows(&mut out, "").kv("Baseline recorded", at);
         }
         if report.baseline_truncated {
@@ -366,7 +366,7 @@ impl HumanFormatter {
             for r in &report.registered {
                 let created = r
                     .creation_date
-                    .map(|d| d.format("%Y-%m-%d").to_string())
+                    .map(|d| d.strftime("%Y-%m-%d").to_string())
                     .unwrap_or_else(|| "unknown".to_string());
                 let registrar = r.registrar.as_deref().unwrap_or("-");
                 out.push(format!(

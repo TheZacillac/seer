@@ -134,7 +134,7 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE_DENIC_RESPONSE: &str = r#"
 Domain: example.de
@@ -258,8 +258,8 @@ Changed: 2023-01-15T10:30:00+01:00
         assert!(parse_date("2023-01-15T10:30:00Z").is_some());
         // DENIC also emits naive ISO datetimes; they read as UTC.
         assert_eq!(
-            parse_date("2023-01-15T10:30:00").map(|d| d.to_rfc3339()),
-            Some("2023-01-15T10:30:00+00:00".to_string())
+            parse_date("2023-01-15T10:30:00").map(|d| d.to_string()),
+            Some("2023-01-15T10:30:00Z".to_string())
         );
         assert!(parse_date("2023-01-15").is_some());
     }

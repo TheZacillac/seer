@@ -27,7 +27,7 @@ pub fn page(
 
     let rows = crate::tui::filter::history_rows(entries, filter)
         .map(|e| {
-            let when = e.timestamp.format("%Y-%m-%d %H:%M").to_string();
+            let when = e.timestamp.strftime("%Y-%m-%d %H:%M").to_string();
             let source = e.result.protocol().unwrap_or("—");
             let registrar = sanitize_line(&or_dash(e.result.registrar()));
             Row::new(vec![
@@ -49,13 +49,13 @@ pub fn page(
                 Field::new("domain", e.domain.clone()),
                 Field::new(
                     "looked up",
-                    e.timestamp.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                    e.timestamp.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
                 ),
                 Field::new("source", e.result.protocol().unwrap_or("—")),
                 Field::new("registrar", or_dash(registrar)),
                 Field::new(
                     "expires",
-                    or_dash(expires.map(|d| d.format("%Y-%m-%d").to_string())),
+                    or_dash(expires.map(|d| d.strftime("%Y-%m-%d").to_string())),
                 ),
             ])
         });
@@ -112,7 +112,7 @@ mod tests {
         };
         HistoryEntry {
             domain: domain.to_string(),
-            timestamp: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap(),
+            timestamp: jiff::Timestamp::UNIX_EPOCH,
             result: LookupResult::Whois {
                 data: whois,
                 rdap_error: None,

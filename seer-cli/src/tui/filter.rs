@@ -29,7 +29,7 @@ pub fn matches(text: &str, filter: &str) -> bool {
 fn history_label(e: &seer_core::HistoryEntry) -> String {
     format!(
         "{} {} {} {}",
-        e.timestamp.format("%Y-%m-%d %H:%M"),
+        e.timestamp.strftime("%Y-%m-%d %H:%M"),
         e.domain,
         e.result.protocol().unwrap_or("-"),
         e.result.registrar().unwrap_or_default(),

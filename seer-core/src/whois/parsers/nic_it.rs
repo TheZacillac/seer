@@ -256,7 +256,7 @@ fn extract_indented_field(line: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE_NIC_IT_RESPONSE: &str = r#"*********************************************************************
 * Please note that the following result could be a subgroup of      *

@@ -87,7 +87,7 @@ pub fn page(theme: &Theme, follow: &FollowState, next: Option<(usize, u64)>, spi
                 };
                 Row::new(vec![
                     Line::from(it.iteration.to_string()),
-                    Line::from(it.timestamp.format("%H:%M:%S").to_string()),
+                    Line::from(it.timestamp.strftime("%H:%M:%S").to_string()),
                     Line::from(a_record),
                     delta,
                 ])
@@ -130,7 +130,7 @@ mod tests {
         page::draw(f, area, theme, page(theme, follow, next, spin), false);
     }
     use crate::tui::test_util::render_text;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use seer_core::dns::FollowIteration;
 
     fn make_iteration(iteration: usize, record_value: &str, changed: bool) -> FollowIteration {
@@ -153,7 +153,7 @@ mod tests {
         FollowIteration {
             iteration,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records,
             changed,
             added: if changed {
@@ -189,7 +189,7 @@ mod tests {
         follow.push(FollowIteration {
             iteration: 1,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![],
             changed: false,
             added: vec![],

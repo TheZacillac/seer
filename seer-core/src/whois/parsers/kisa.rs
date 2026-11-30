@@ -13,7 +13,8 @@
 //! Some domains have more than two nameservers, listed as additional
 //! "Secondary Name Server" sections or numbered entries.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::dates;
+use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
 use crate::whois::parser::WhoisResponse;
@@ -193,27 +194,20 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 }
 
 /// Parses KISA date format: "YYYY. MM. DD." (with dots and spaces)
-fn parse_kisa_date(date_str: &str) -> Option<DateTime<Utc>> {
+fn parse_kisa_date(date_str: &str) -> Option<Timestamp> {
     let cleaned = date_str.trim().trim_end_matches('.');
 
     // KISA uses "YYYY. MM. DD." format
     let normalized = cleaned.replace(". ", "-").replace('.', "");
-    if let Ok(d) = NaiveDate::parse_from_str(&normalized, "%Y-%m-%d") {
-        return Some(d.and_hms_opt(0, 0, 0)?.and_utc());
-    }
-
-    // Also try standard format
-    if let Ok(d) = NaiveDate::parse_from_str(cleaned, "%Y-%m-%d") {
-        return Some(d.and_hms_opt(0, 0, 0)?.and_utc());
-    }
-
-    None
+    dates::parse_utc("%Y-%m-%d", &normalized)
+        // Also try standard format
+        .or_else(|| dates::parse_utc("%Y-%m-%d", cleaned))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE_KISA_RESPONSE: &str = r#"query : google.kr
 

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::dates::days_until;
@@ -184,9 +184,9 @@ pub struct DomainInfo {
     pub organization: Option<String>,
 
     // Dates
-    pub creation_date: Option<DateTime<Utc>>,
-    pub expiration_date: Option<DateTime<Utc>>,
-    pub updated_date: Option<DateTime<Utc>>,
+    pub creation_date: Option<Timestamp>,
+    pub expiration_date: Option<Timestamp>,
+    pub updated_date: Option<Timestamp>,
 
     // DNS
     pub nameservers: Vec<String>,
@@ -420,16 +420,18 @@ impl DomainInfo {
             status_descriptions: Vec::new(),
             dns_nameservers: None,
         };
-        info.compute_lifecycle(Utc::now());
+        info.compute_lifecycle(Timestamp::now());
         info
     }
 
     /// Populates the computed lifecycle fields (`days_until_expiration`,
     /// `domain_age_days`, `expiry_status`, `status_descriptions`) relative to
     /// `now`. Pure given `now`, so it is unit-testable with a fixed clock.
-    fn compute_lifecycle(&mut self, now: DateTime<Utc>) {
+    fn compute_lifecycle(&mut self, now: Timestamp) {
         self.days_until_expiration = self.expiration_date.map(|e| days_until(e, now));
-        self.domain_age_days = self.creation_date.map(|c| (now - c).num_days());
+        self.domain_age_days = self
+            .creation_date
+            .map(|c| crate::dates::whole_days(now.duration_since(c)));
         self.expiry_status = derive_expiry_status(self.days_until_expiration, &self.status);
         self.status_descriptions = self
             .status
@@ -562,7 +564,6 @@ mod tests {
 
     /// Build a test WhoisResponse with all fields populated.
     fn make_test_whois() -> WhoisResponse {
-        use chrono::TimeZone;
         WhoisResponse {
             domain: "example.com".to_string(),
             registrar: Some("WHOIS Registrar Inc.".to_string()),
@@ -580,9 +581,9 @@ mod tests {
             tech_organization: Some("Tech Org".to_string()),
             tech_email: Some("tech@example.com".to_string()),
             tech_phone: Some("+1.5555555555".to_string()),
-            creation_date: Some(Utc.with_ymd_and_hms(2019, 6, 1, 0, 0, 0).unwrap()),
-            expiration_date: Some(Utc.with_ymd_and_hms(2024, 6, 1, 0, 0, 0).unwrap()),
-            updated_date: Some(Utc.with_ymd_and_hms(2023, 12, 15, 0, 0, 0).unwrap()),
+            creation_date: Some(crate::dates::utc(2019, 6, 1, 0, 0, 0)),
+            expiration_date: Some(crate::dates::utc(2024, 6, 1, 0, 0, 0)),
+            updated_date: Some(crate::dates::utc(2023, 12, 15, 0, 0, 0)),
             nameservers: vec![
                 "ns1.whois-example.com".to_string(),
                 "ns2.whois-example.com".to_string(),
@@ -613,16 +614,16 @@ mod tests {
         // RDAP dates take priority
         assert!(info.creation_date.is_some());
         assert_eq!(
-            info.creation_date.unwrap().to_rfc3339(),
-            "2020-01-15T00:00:00+00:00"
+            info.creation_date.unwrap().to_string(),
+            "2020-01-15T00:00:00Z"
         );
         assert_eq!(
-            info.expiration_date.unwrap().to_rfc3339(),
-            "2025-01-15T00:00:00+00:00"
+            info.expiration_date.unwrap().to_string(),
+            "2025-01-15T00:00:00Z"
         );
         assert_eq!(
-            info.updated_date.unwrap().to_rfc3339(),
-            "2024-06-01T12:00:00+00:00"
+            info.updated_date.unwrap().to_string(),
+            "2024-06-01T12:00:00Z"
         );
 
         // RDAP nameservers non-empty, so used
@@ -666,16 +667,16 @@ mod tests {
         assert_eq!(info.registrant.as_deref(), Some("John Doe"));
         assert_eq!(info.organization.as_deref(), Some("Example Corp"));
         assert_eq!(
-            info.creation_date.unwrap().to_rfc3339(),
-            "2019-06-01T00:00:00+00:00"
+            info.creation_date.unwrap().to_string(),
+            "2019-06-01T00:00:00Z"
         );
         assert_eq!(
-            info.expiration_date.unwrap().to_rfc3339(),
-            "2024-06-01T00:00:00+00:00"
+            info.expiration_date.unwrap().to_string(),
+            "2024-06-01T00:00:00Z"
         );
         assert_eq!(
-            info.updated_date.unwrap().to_rfc3339(),
-            "2023-12-15T00:00:00+00:00"
+            info.updated_date.unwrap().to_string(),
+            "2023-12-15T00:00:00Z"
         );
         assert_eq!(
             info.nameservers,
@@ -883,15 +884,15 @@ mod tests {
 
     #[test]
     fn compute_lifecycle_uses_fixed_clock() {
-        use chrono::TimeZone;
         // make_test_whois: creation 2019-06-01, expiration 2024-06-01,
         // status clientTransferProhibited.
         let whois = make_test_whois();
         let mut info = DomainInfo::from_sources("example.com", None, Some(&whois));
-        let now = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let now = crate::dates::utc(2024, 1, 1, 0, 0, 0);
         info.compute_lifecycle(now);
 
-        let expected_days = (Utc.with_ymd_and_hms(2024, 6, 1, 0, 0, 0).unwrap() - now).num_days();
+        let expected_days =
+            crate::dates::whole_days(crate::dates::utc(2024, 6, 1, 0, 0, 0).duration_since(now));
         assert_eq!(info.days_until_expiration, Some(expected_days));
         assert!(info.days_until_expiration.unwrap() > 0);
         assert!(info.domain_age_days.unwrap() > 0);
@@ -938,9 +939,8 @@ mod tests {
 
     #[test]
     fn days_until_is_negative_for_a_just_expired_domain() {
-        use chrono::TimeZone;
-        let now = Utc.with_ymd_and_hms(2026, 1, 10, 12, 0, 0).unwrap();
-        let hours = |h: i64| now + chrono::TimeDelta::hours(h);
+        let now = crate::dates::utc(2026, 1, 10, 12, 0, 0);
+        let hours = |h: i64| now + jiff::SignedDuration::from_hours(h);
         assert_eq!(days_until(hours(-10), now), -1);
         assert_eq!(days_until(hours(10), now), 0);
         assert_eq!(days_until(hours(-48), now), -2);

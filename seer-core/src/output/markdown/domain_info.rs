@@ -60,7 +60,7 @@ impl MarkdownFormatter {
         output.push(String::new());
         output.push(format!(
             "- **Checked**: {}",
-            report.checked_at.format("%Y-%m-%d %H:%M:%S UTC")
+            report.checked_at.strftime("%Y-%m-%d %H:%M:%S UTC")
         ));
         output.push(format!(
             "- **Total**: {} domains, {} warnings, {} critical",
@@ -137,8 +137,8 @@ impl MarkdownFormatter {
         output.push(format!("| Registrar | {} |", opt_md(&info.registrar)));
         output.push(format!("| Registrant | {} |", opt_md(&info.registrant)));
         output.push(format!("| Organization | {} |", opt_md(&info.organization)));
-        let date_md = |d: Option<DateTime<Utc>>| {
-            d.map_or_else(|| "-".to_string(), |d| d.format("%Y-%m-%d").to_string())
+        let date_md = |d: Option<Timestamp>| {
+            d.map_or_else(|| "-".to_string(), |d| d.strftime("%Y-%m-%d").to_string())
         };
         let list_md = |items: &[String]| {
             if items.is_empty() {

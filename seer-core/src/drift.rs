@@ -139,8 +139,8 @@ impl DriftReport {
         );
         push(
             "expiration_date",
-            old.expiration_date.map(|d| d.to_rfc3339()),
-            new.expiration_date.map(|d| d.to_rfc3339()),
+            old.expiration_date.map(|d| d.to_string()),
+            new.expiration_date.map(|d| d.to_string()),
         );
         // Only a definite signed/unsigned on BOTH sides is comparable: one
         // side simply not reporting DNSSEC (thin WHOIS) is not a toggle.
@@ -256,7 +256,6 @@ pub fn baseline_snapshot<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
 
     /// Builds a WHOIS-backed snapshot with the given nameservers/registrar so we
     /// can diff two merged `DomainInfo`s without fabricating full lookups.
@@ -264,8 +263,8 @@ mod tests {
         let whois = crate::whois::WhoisResponse {
             domain: "example.com".to_string(),
             registrar: Some(registrar.to_string()),
-            creation_date: Some(Utc.with_ymd_and_hms(2019, 6, 1, 0, 0, 0).unwrap()),
-            expiration_date: Some(Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap()),
+            creation_date: Some(crate::dates::utc(2019, 6, 1, 0, 0, 0)),
+            expiration_date: Some(crate::dates::utc(2025, 6, 1, 0, 0, 0)),
             nameservers: nameservers.iter().map(|s| s.to_string()).collect(),
             dnssec: Some(dnssec.to_string()),
             whois_server: "whois.example.com".to_string(),

@@ -26,7 +26,8 @@
 //!     ns2.example.co.uk
 //! ```
 
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::dates;
+use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
 use crate::whois::parser::WhoisResponse;
@@ -268,7 +269,7 @@ fn relevant_date_without_colon(value: &str) -> Option<(&str, &str)> {
 /// Parses Nominet's date format: DD-Month-YYYY or DD Month YYYY, plus Island
 /// Networks' `24th April 1997 at 00:00:00.000` (time dropped, ordinal
 /// suffix stripped).
-fn parse_nominet_date(date_str: &str) -> Option<DateTime<Utc>> {
+fn parse_nominet_date(date_str: &str) -> Option<Timestamp> {
     static_regex! {
         ORDINAL_DAY = r"^(\d{1,2})(?:st|nd|rd|th)\b";
     }
@@ -285,13 +286,9 @@ fn parse_nominet_date(date_str: &str) -> Option<DateTime<Utc>> {
         "%Y-%m-%d", // 2020-01-01 (fallback)
     ];
 
-    for fmt in &formats {
-        if let Ok(date) = NaiveDate::parse_from_str(cleaned, fmt) {
-            return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
-        }
-    }
-
-    None
+    formats
+        .iter()
+        .find_map(|fmt| dates::parse_utc(fmt, cleaned))
 }
 
 /// Checks if a value is a privacy/redaction placeholder.
@@ -310,7 +307,7 @@ fn is_redacted(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE_NOMINET_RESPONSE: &str = r#"
     Domain name:

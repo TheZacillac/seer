@@ -125,7 +125,7 @@ mod tests {
         s.push(seer_core::dns::FollowIteration {
             iteration: 1,
             total_iterations: 5,
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             records: vec![],
             changed: false,
             added: vec![],
@@ -169,12 +169,12 @@ mod tests {
 
     #[test]
     fn push_prepends_newest_first() {
-        use chrono::Utc;
+        use jiff::Timestamp;
         let mut s = FollowState::default();
         let it1 = seer_core::dns::FollowIteration {
             iteration: 1,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![],
             changed: false,
             added: vec![],
@@ -184,7 +184,7 @@ mod tests {
         let it2 = seer_core::dns::FollowIteration {
             iteration: 2,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![],
             changed: true,
             added: vec!["1.2.3.4".into()],

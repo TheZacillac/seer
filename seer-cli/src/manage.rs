@@ -218,7 +218,7 @@ pub fn history_listing(
     for entry in entries {
         out.push_str(&format!(
             "\n  [{}] via {} - registrar: {}",
-            entry.timestamp.format("%Y-%m-%d %H:%M"),
+            entry.timestamp.strftime("%Y-%m-%d %H:%M"),
             entry.result.protocol().unwrap_or("availability"),
             sanitize_line(&entry.result.registrar().unwrap_or_else(|| "—".to_string()))
         ));

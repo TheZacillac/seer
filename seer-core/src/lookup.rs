@@ -4,8 +4,8 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use futures::FutureExt;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use tokio::sync::Notify;
@@ -446,12 +446,12 @@ impl LookupResult {
     }
 
     /// Returns the creation date, preferring RDAP data with WHOIS fallback.
-    pub fn creation_date(&self) -> Option<DateTime<Utc>> {
+    pub fn creation_date(&self) -> Option<Timestamp> {
         self.rdap_or_whois(RdapResponse::creation_date, |w| w.creation_date)
     }
 
     /// Returns the expiration date, preferring RDAP data with WHOIS fallback.
-    pub fn expiration_date(&self) -> Option<DateTime<Utc>> {
+    pub fn expiration_date(&self) -> Option<Timestamp> {
         self.rdap_or_whois(RdapResponse::expiration_date, |w| w.expiration_date)
     }
 
@@ -471,7 +471,7 @@ impl LookupResult {
     }
 
     /// Returns the expiration date and registrar info from the lookup result.
-    pub fn expiration_info(&self) -> (Option<DateTime<Utc>>, Option<String>) {
+    pub fn expiration_info(&self) -> (Option<Timestamp>, Option<String>) {
         (self.expiration_date(), self.registrar())
     }
 }
@@ -1639,14 +1639,14 @@ mod tests {
     #[test]
     fn whois_response_is_not_thin_when_creation_date_present() {
         let mut w = empty_whois("example.com");
-        w.creation_date = Some(Utc::now());
+        w.creation_date = Some(Timestamp::now());
         assert!(!w.is_thin());
     }
 
     #[test]
     fn whois_response_is_not_thin_when_expiration_date_present() {
         let mut w = empty_whois("example.com");
-        w.expiration_date = Some(Utc::now());
+        w.expiration_date = Some(Timestamp::now());
         assert!(!w.is_thin());
     }
 
@@ -1656,7 +1656,7 @@ mod tests {
         let mut w = empty_whois("example.de");
         w.nameservers = vec!["ns1.example.net".to_string()];
         w.status = vec!["active".to_string()];
-        w.updated_date = Some(Utc::now());
+        w.updated_date = Some(Timestamp::now());
         w.raw_response = "Domain: example.de\nNserver: ns1.example.net\nStatus: connect\n".into();
         w
     }
@@ -1966,7 +1966,7 @@ mod tests {
         w.registrar = Some("Mock Registrar".to_string());
         assert!(whois_leg_has_data(&Ok(w)));
         let mut w = empty_whois("example.com");
-        w.expiration_date = Some(Utc::now());
+        w.expiration_date = Some(Timestamp::now());
         assert!(whois_leg_has_data(&Ok(w)));
     }
 

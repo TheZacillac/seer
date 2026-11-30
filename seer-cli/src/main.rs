@@ -1595,7 +1595,6 @@ mod exit_code_tests {
     //! The check-style exit contract, one rule per payload. Every check
     //! pairs a passing and a failing result so a flipped condition fails.
     use super::{exit_code, Payload};
-    use chrono::TimeZone;
 
     fn dnssec(status: &str) -> Payload {
         Payload::Dnssec(Box::new(seer_core::DnssecReport {
@@ -1623,7 +1622,7 @@ mod exit_code_tests {
     }
 
     fn status(http: Option<u16>, cert_days: Option<i64>, expiry_days: Option<i64>) -> Payload {
-        let at = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let at = crate::utils::utc_midnight(2026, 1, 1);
         let mut s = seer_core::StatusResponse::new("example.com".into());
         s.http_status = http;
         s.certificate = cert_days.map(|days| seer_core::CertificateInfo {

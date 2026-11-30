@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -176,7 +176,7 @@ pub struct RdapEvent {
 }
 
 impl RdapEvent {
-    pub fn parsed_date(&self) -> Option<DateTime<Utc>> {
+    pub fn parsed_date(&self) -> Option<Timestamp> {
         // RFC 9083 mandates strict RFC 3339, but registries are as sloppy
         // with RDAP dates as with WHOIS, so reuse the tolerant shared parser
         // instead of a bare `.parse()` that silently drops anything but
@@ -738,18 +738,18 @@ impl RdapResponse {
     }
 
     /// Date of the first event with the given RFC 9083 `eventAction`.
-    fn event_date(&self, action: &str) -> Option<DateTime<Utc>> {
+    fn event_date(&self, action: &str) -> Option<Timestamp> {
         self.events
             .iter()
             .find(|e| e.event_action == action)
             .and_then(|e| e.parsed_date())
     }
 
-    pub fn creation_date(&self) -> Option<DateTime<Utc>> {
+    pub fn creation_date(&self) -> Option<Timestamp> {
         self.event_date("registration")
     }
 
-    pub fn expiration_date(&self) -> Option<DateTime<Utc>> {
+    pub fn expiration_date(&self) -> Option<Timestamp> {
         self.event_date("expiration")
     }
 
@@ -763,7 +763,7 @@ impl RdapResponse {
     /// timestamp and every such domain showed "Updated: today". A domain
     /// without a `last changed` event reports `None`, letting callers fall
     /// back to WHOIS's updated date instead.
-    pub fn last_updated(&self) -> Option<DateTime<Utc>> {
+    pub fn last_updated(&self) -> Option<Timestamp> {
         self.event_date("last changed")
     }
 
@@ -1013,7 +1013,7 @@ mod tests {
         // parsed_date() must recover date-only and space-separated datetimes
         // (the shared WHOIS date parser already handles these) instead of
         // dropping the date and making the domain look date-less.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let date_only = RdapEvent {
             event_action: "registration".to_string(),
             event_date: Some("2020-01-15".to_string()),
@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn last_updated_ignores_the_rdap_database_timestamp() {
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         // CentralNic/Google list the DB-snapshot event first; it must not
         // masquerade as the domain's own update date.
         let resp: RdapResponse = serde_json::from_value(serde_json::json!({

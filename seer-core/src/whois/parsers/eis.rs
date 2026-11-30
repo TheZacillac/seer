@@ -36,7 +36,8 @@
 //! "Domain not found" responses use the bare phrase and are matched by the
 //! generic `AVAILABILITY_PATTERNS`, so this parser does not special-case them.
 
-use chrono::{DateTime, Utc};
+use crate::dates;
+use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
 use crate::whois::parser::WhoisResponse;
@@ -113,9 +114,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     let mut admin_email: Option<String> = None;
     let mut tech_name: Option<String> = None;
     let mut tech_email: Option<String> = None;
-    let mut creation_date: Option<DateTime<Utc>> = None;
-    let mut expiration_date: Option<DateTime<Utc>> = None;
-    let mut updated_date: Option<DateTime<Utc>> = None;
+    let mut creation_date: Option<Timestamp> = None;
+    let mut expiration_date: Option<Timestamp> = None;
+    let mut updated_date: Option<Timestamp> = None;
     let mut dnssec: Option<String> = None;
 
     for line in raw.lines() {
@@ -227,15 +228,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 /// EIS dates appear in two shapes: `YYYY-MM-DD HH:MM:SS ±HH:MM` (full
 /// timestamps for `registered:` and `changed:`) and bare `YYYY-MM-DD`
 /// (for `expire:`). Try both.
-fn parse_date(raw: &str) -> Option<DateTime<Utc>> {
+fn parse_date(raw: &str) -> Option<Timestamp> {
     let s = raw.trim();
-    if let Ok(dt) = DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S %:z") {
-        return Some(dt.with_timezone(&Utc));
-    }
-    if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        return Some(d.and_hms_opt(0, 0, 0)?.and_utc());
-    }
-    None
+    dates::parse_with_offset("%Y-%m-%d %H:%M:%S %:z", s).or_else(|| dates::parse_utc("%Y-%m-%d", s))
 }
 
 /// `email:` lines in EIS may carry a redaction placeholder; preserve only
@@ -248,7 +243,7 @@ fn is_real_value(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE: &str = "Estonia .ee Top Level Domain WHOIS server\n\
 \n\

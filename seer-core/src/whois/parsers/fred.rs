@@ -137,8 +137,8 @@ nserver:\tns6.rdns.ar ()\n\
 registrar:\tnicar\n\
 created:\t2019-07-12 17:36:57.685138\n";
 
-    fn ymd(d: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
-        d.map(|d| d.format("%Y-%m-%d").to_string())
+    fn ymd(d: Option<jiff::Timestamp>) -> Option<String> {
+        d.map(|d| d.strftime("%Y-%m-%d").to_string())
     }
 
     #[test]

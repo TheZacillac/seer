@@ -727,7 +727,7 @@ mod tests {
         // (registrar + dates + nameservers). Prefer the concrete registration
         // so we never tell the user a registered domain is free.
         let mut whois = whois_with("Domain Name: example.test\n", Some("Real Registrar"));
-        whois.creation_date = Some(chrono::Utc::now());
+        whois.creation_date = Some(jiff::Timestamp::now());
         whois.nameservers = vec!["ns1.example.net".to_string()];
         let rdap_err = SeerError::RdapError("query failed with status 404 Not Found".to_string());
         let r = decide_fallback("example.test", &rdap_err, Ok(whois), DnsPresence::Unknown);
@@ -837,7 +837,7 @@ mod tests {
         let r503 = SeerError::RdapError("query failed with status 503".to_string());
         let no_match = whois_with("No match for \"EXAMPLE.TEST\".\n", None);
         let mut registered = whois_with("Domain Name: example.test\n", Some("Registrar Inc."));
-        registered.creation_date = Some(chrono::Utc::now());
+        registered.creation_date = Some(jiff::Timestamp::now());
         let thin = whois_with(
             "Conditions of use for the whois service via port 43\n",
             None,

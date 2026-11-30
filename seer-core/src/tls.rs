@@ -36,7 +36,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -294,14 +294,12 @@ pub(crate) fn san_ip(bytes: &[u8]) -> Option<IpAddr> {
 }
 
 /// The certificate's `notBefore`/`notAfter` in UTC, or `None` when either is
-/// outside chrono's range.
-pub(crate) fn validity_window(
-    cert: &X509Certificate<'_>,
-) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+/// outside jiff's range (years -9999 to 9999).
+pub(crate) fn validity_window(cert: &X509Certificate<'_>) -> Option<(Timestamp, Timestamp)> {
     let validity = cert.validity();
     Some((
-        DateTime::from_timestamp(validity.not_before.timestamp(), 0)?,
-        DateTime::from_timestamp(validity.not_after.timestamp(), 0)?,
+        Timestamp::from_second(validity.not_before.timestamp()).ok()?,
+        Timestamp::from_second(validity.not_after.timestamp()).ok()?,
     ))
 }
 

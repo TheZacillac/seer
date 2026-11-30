@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use futures::FutureExt;
+use jiff::Timestamp;
 use tracing::{debug, instrument};
 
 use super::types::{CertificateInfo, DnsResolution, DomainExpiration, StatusResponse};
@@ -210,7 +210,7 @@ impl StatusClient {
         let expiration_date = expiration_date?;
         Some(DomainExpiration {
             expiration_date,
-            days_until_expiry: crate::dates::days_until(expiration_date, Utc::now()),
+            days_until_expiry: crate::dates::days_until(expiration_date, Timestamp::now()),
             registrar,
         })
     }
@@ -395,7 +395,7 @@ fn parse_certificate_der(der: &[u8], domain: &str) -> Result<(CertificateInfo, b
     let (valid_from, valid_until) = crate::tls::validity_window(&cert)
         .ok_or_else(|| SeerError::CertificateError("invalid certificate timestamp".to_string()))?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let days_until_expiry = crate::dates::days_until(valid_until, now);
     let is_valid = now >= valid_from && now <= valid_until;
 

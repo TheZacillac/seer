@@ -7,7 +7,7 @@
 //! [`DomainDiff::errors`], so a failed check is never shown as a real answer
 //! (a status error used to read as "does not resolve").
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
@@ -146,8 +146,8 @@ fn failures(legs: &[(&str, &str, Option<&SeerError>)]) -> Vec<String> {
 }
 
 /// `YYYY-MM-DD`, the date form every diff field uses.
-fn ymd(date: DateTime<Utc>) -> String {
-    date.format("%Y-%m-%d").to_string()
+fn ymd(date: Timestamp) -> String {
+    date.strftime("%Y-%m-%d").to_string()
 }
 
 fn build_registration_diff(a: Option<&LookupResult>, b: Option<&LookupResult>) -> RegistrationDiff {

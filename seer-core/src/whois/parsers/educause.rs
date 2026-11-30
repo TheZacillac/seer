@@ -240,7 +240,7 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE_EDUCAUSE_RESPONSE: &str = r#"This Registry database contains ONLY .EDU domains.
 The data in the EDUCAUSE Whois database is provided

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tracing::{debug, instrument};
@@ -130,7 +130,7 @@ pub struct FollowIteration {
     /// Total number of iterations
     pub total_iterations: usize,
     /// Timestamp of the check
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// Records found (or empty if error/NXDOMAIN)
     pub records: Vec<DnsRecord>,
     /// Whether records changed from previous iteration
@@ -172,9 +172,9 @@ pub struct FollowResult {
     /// Total number of changes detected
     pub total_changes: usize,
     /// Start time
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// End time
-    pub ended_at: DateTime<Utc>,
+    pub ended_at: Timestamp,
 }
 
 impl FollowResult {
@@ -231,7 +231,7 @@ impl DnsFollower {
         // The resolver's own per-name rule: keeps `www.` and passes an IPv6
         // PTR literal through (normalize_domain did neither).
         let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
-        let started_at = Utc::now();
+        let started_at = Timestamp::now();
         // Bounded by `validate` above.
         let mut iterations: Vec<FollowIteration> = Vec::with_capacity(config.iterations);
         // The last successful observation, if any. `None` until an iteration
@@ -260,7 +260,7 @@ impl DnsFollower {
                 }
             }
 
-            let timestamp = Utc::now();
+            let timestamp = Timestamp::now();
             let iteration_num = i + 1;
 
             // Uncached, so a change on a custom nameserver shows at the next
@@ -346,7 +346,7 @@ impl DnsFollower {
             }
         }
 
-        let ended_at = Utc::now();
+        let ended_at = Timestamp::now();
 
         Ok(FollowResult {
             domain,

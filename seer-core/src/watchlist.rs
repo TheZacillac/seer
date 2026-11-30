@@ -3,7 +3,7 @@
 //! Loads a list of domains from `~/.seer/watchlist.toml` and checks their
 //! SSL certificates, domain expiration, and HTTP status.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -30,7 +30,7 @@ pub struct WatchResult {
 /// Aggregated report from checking all watched domains.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchReport {
-    pub checked_at: DateTime<Utc>,
+    pub checked_at: Timestamp,
     pub results: Vec<WatchResult>,
     pub total: usize,
     /// Results with issues that are not critical.
@@ -251,7 +251,7 @@ pub async fn check_watchlist_with(
     let (warnings, critical) = tally(&results);
 
     WatchReport {
-        checked_at: Utc::now(),
+        checked_at: Timestamp::now(),
         results,
         total,
         warnings,

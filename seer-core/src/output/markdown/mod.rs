@@ -7,7 +7,7 @@
 
 use std::fmt::{self, Write as _};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use super::OutputFormatter;
 
@@ -293,10 +293,10 @@ fn record_table<'r>(out: &mut Vec<String>, records: impl IntoIterator<Item = &'r
 }
 
 /// `` `YYYY-MM-DD` (expires in N days) `` — see [`expiry_phrase`].
-fn expiry(date: DateTime<Utc>, days_until: i64) -> String {
+fn expiry(date: Timestamp, days_until: i64) -> String {
     format!(
         "`{}` ({})",
-        date.format("%Y-%m-%d"),
+        date.strftime("%Y-%m-%d"),
         expiry_phrase(days_until)
     )
 }
@@ -349,16 +349,16 @@ impl Bullets<'_> {
     }
 
     /// `` - **label**: `YYYY-MM-DD` ``, skipped when absent.
-    fn date(&mut self, label: &str, date: Option<DateTime<Utc>>) {
+    fn date(&mut self, label: &str, date: Option<Timestamp>) {
         if let Some(date) = date {
             self.0
-                .push(format!("- **{label}**: `{}`", date.format("%Y-%m-%d")));
+                .push(format!("- **{label}**: `{}`", date.strftime("%Y-%m-%d")));
         }
     }
 
     /// `` - **Expires**: `YYYY-MM-DD` (expires in N days) `` (see
     /// [`expiry`]), skipped when absent.
-    fn expires(&mut self, date: Option<DateTime<Utc>>) {
+    fn expires(&mut self, date: Option<Timestamp>) {
         if let Some(date) = date {
             self.raw("Expires", expiry(date, days_until(date)));
         }
@@ -595,10 +595,10 @@ mod tests {
 
     #[test]
     fn expires_bullet_says_expired_days_ago() {
-        let past = Utc::now() - chrono::Duration::days(3) - chrono::Duration::hours(1);
+        let past = Timestamp::now() - crate::dates::days(3) - jiff::SignedDuration::from_hours(1);
         let line = bullet(|b| b.expires(Some(past)));
         assert!(line.ends_with("(expired 3 days ago)"), "got: {line}");
-        let soon = Utc::now() + chrono::Duration::days(10) + chrono::Duration::hours(1);
+        let soon = Timestamp::now() + crate::dates::days(10) + jiff::SignedDuration::from_hours(1);
         let line = bullet(|b| b.expires(Some(soon)));
         assert!(line.ends_with("(expires in 10 days)"), "got: {line}");
     }
