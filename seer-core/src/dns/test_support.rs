@@ -84,10 +84,10 @@ fn zone_answers(qname: &str, qtype: HickoryRecordType) -> Vec<HickoryRData> {
             vec![HickoryRData::NS(wire::NS(name("ns1.seer.test.")))]
         }
         // Two character-strings, to prove segments are joined.
-        ("seer.test", HickoryRecordType::TXT) => vec![HickoryRData::TXT(wire::TXT::new(vec![
-            "v=spf1 ".to_string(),
-            "-all".to_string(),
-        ]))],
+        ("seer.test", HickoryRecordType::TXT) => vec![HickoryRData::TXT(
+            wire::TXT::try_new([b"v=spf1 ".as_slice(), b"-all"].into_iter())
+                .expect("both character-strings are under 255 bytes"),
+        )],
         ("seer.test", HickoryRecordType::SOA) => vec![HickoryRData::SOA(wire::SOA::new(
             name("ns1.seer.test."),
             name("hostmaster.seer.test."),

@@ -18,7 +18,7 @@
 //! `query()`'s direct path derives its deadline from it
 //! (`transport::QUERY_BUDGET_TIMEOUTS`).
 //!
-//! One follow-up is not a retry: hickory-resolver 0.26.3 can give up on an
+//! One follow-up is not a retry: hickory-resolver 0.26.3–0.26.4 can give up on an
 //! answer too big for UDP without asking over TCP, so a lookup that ends
 //! truncated is asked once more over TCP of the same servers
 //! ([`lookup_with_tcp_fallback`], shared with the DNSSEC checker), as a
@@ -163,7 +163,7 @@ pub(crate) fn build_plain_resolver(config: ResolverConfig, timeout: Duration) ->
 /// answer goes through here: [`DnsResolver::resolve`] and the DNSSEC
 /// checker's DS/DNSKEY reads.
 ///
-/// hickory-resolver 0.26.3 queries two servers in parallel. When the answer
+/// hickory-resolver 0.26.3–0.26.4 queries two servers in parallel. When the answer
 /// is too big for UDP, the first truncated reply switches the request to
 /// TCP, and the second server's truncated UDP reply, still in flight, is
 /// then taken for a truncated TCP reply: hickory gives up without asking
@@ -2889,7 +2889,10 @@ mod tests {
     /// character split across two of them became replacement characters.
     #[test]
     fn txt_text_is_decoded_across_character_string_boundaries() {
-        let txt = hickory_resolver::proto::rr::rdata::TXT::from_bytes(vec![b"caf\xC3", b"\xA9"]);
+        let txt = hickory_resolver::proto::rr::rdata::TXT::try_new(
+            [b"caf\xC3".as_slice(), b"\xA9"].into_iter(),
+        )
+        .unwrap();
         let data = convert_rdata(
             RecordType::TXT,
             &HickoryRData::TXT(txt),
@@ -3714,7 +3717,7 @@ mod tests {
         assert_eq!(records.len(), 3);
     }
 
-    /// The hickory-resolver 0.26.3 race the TCP fallback exists for. When
+    /// The hickory-resolver 0.26.3–0.26.4 race the TCP fallback exists for. When
     /// this fails, hickory asks over TCP by itself: remove
     /// `lookup_with_tcp_fallback`.
     #[tokio::test]

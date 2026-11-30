@@ -1307,7 +1307,7 @@ mod tests {
     /// Regression: the checker's production upstream is Google's group
     /// (several servers, two asked in parallel, UDP with TCP fallback). A
     /// DNSKEY RRset too big for UDP (RSA keys mid-rollover) hits the
-    /// hickory-resolver 0.26.3 truncation race that
+    /// hickory-resolver 0.26.3–0.26.4 truncation race that
     /// `resolver::lookup_with_tcp_fallback` works around; the checker used
     /// to call `lookup` directly, so the DNSKEY read failed and a healthy
     /// signed zone was graded "misconfigured". The checker here reads
