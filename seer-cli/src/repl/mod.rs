@@ -652,6 +652,7 @@ mod copy_tests {
                 missing_from_parent: vec![],
                 lame: vec![],
                 warnings: vec![],
+                nameserver_addresses: vec![],
             },
         )));
         let (text, msg) = repl.render_copy(&["json"]).expect("copyable");

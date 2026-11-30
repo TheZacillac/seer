@@ -374,7 +374,7 @@ enum Commands {
         /// Domain to look up
         domain: String,
     },
-    /// Inspect email/DNS security posture (SPF, DMARC, MTA-STS, BIMI, DANE)
+    /// Inspect email/DNS security posture (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE)
     Posture {
         /// Domain to inspect
         domain: String,
@@ -1760,6 +1760,7 @@ mod exit_code_tests {
                 missing_from_parent: vec![],
                 lame,
                 warnings: vec![],
+                nameserver_addresses: vec![],
             }))
         };
         let lame = || {

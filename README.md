@@ -58,7 +58,7 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 - **Domain Status** — HTTP status, title, SSL, and expiration
 - **SSL Chain Inspection** — full chain, SANs, key details, validity
 - **CAA Policy** — who may issue certs, vs. actual issuer
-- **Email Posture** — SPF, DMARC, MTA-STS, BIMI, and DANE checks
+- **Email Posture** — SPF, DMARC, MTA-STS, TLS-RPT, BIMI, and DANE checks
 - **Security Audit** — one graded A+–F assessment across email, web, TLS, DNS, takeover and registration, with a CI gate
 - **Look-alike Detection** — confusable/homoglyph domains
 - **Registration Drift** — diff live registration vs. a baseline
@@ -306,10 +306,11 @@ seer mangen ./man                 # Write seer.1 + one page per subcommand
 the results of the individual probes into findings with a severity, the
 evidence behind it and a remediation hint:
 
-- **Email** — SPF, DMARC, DKIM (common selectors are probed), MTA-STS, DANE, BIMI
+- **Email** — SPF, DMARC, DKIM (common selectors are probed), MX hosts
+  (aliases, hosts with no address), MTA-STS, TLS-RPT, DANE, BIMI
 - **Web** — security headers, cookie flags, HTTP-to-HTTPS redirect, `security.txt`
 - **TLS** — certificate chain and expiry, CAA
-- **DNS** — DNSSEC, delegation health
+- **DNS** — DNSSEC, delegation health, nameservers that all sit in one network
 - **Takeover** — dangling-CNAME exposure of the apex and `www`
 - **Registration** — whether the name is registered at all, expiry and registrar locks
 
@@ -695,7 +696,7 @@ operation:
 | `/dns/trace/{domain}` | The walk from the root servers (`?record_type=`, default `A`) |
 | `/dns/compare/{domain}` | One query on two servers (`?server_a=&server_b=`, `?record_type=`) |
 | `/caa/{domain}` | CAA policy |
-| `/posture/{domain}` | SPF, DMARC, MTA-STS, BIMI, DANE |
+| `/posture/{domain}` | SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE |
 | `/headers/{domain}` | HTTP security headers |
 | `/diff/{domain_a}/{domain_b}` | Two domains side by side |
 | `/subdomains/{domain}` | Names from CT logs (`?resolve=true` classifies them; `?concurrency=`) |

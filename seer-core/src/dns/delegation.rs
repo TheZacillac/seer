@@ -18,6 +18,11 @@
 //!    authoritative answers is `zone_ns`.
 //! 4. Compare the two sets case-insensitively with trailing dots normalized.
 //!
+//! The addresses each probed server resolved to are kept
+//! ([`DelegationReport::nameserver_addresses`]), so
+//! [`DelegationReport::shared_network`] can say when every nameserver sits
+//! in one routed network (RFC 2182 §3.1 asks for separate ones).
+//!
 //! [`DelegationChecker::delegated_ns`] runs steps 1–2 only, on a shorter
 //! deadline: [`crate::SmartLookup`] uses it to cross-check a WHOIS-only
 //! result's nameservers ([`DnsNameservers`]), since some registries' WHOIS
@@ -167,6 +172,68 @@ pub struct DelegationReport {
     /// Non-fatal anomalies (unresolvable glue, skipped servers, truncated
     /// probe list, ...).
     pub warnings: Vec<String>,
+    /// The public addresses each probed delegated server resolved to, in
+    /// `delegated_ns` order. A server whose name did not resolve, or that
+    /// was not probed, has no entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nameserver_addresses: Vec<NsAddresses>,
+}
+
+/// One delegated nameserver and the addresses it resolved to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NsAddresses {
+    /// The nameserver host (normalized).
+    pub host: String,
+    /// Its public addresses, IPv4 first.
+    pub addresses: Vec<IpAddr>,
+}
+
+/// The routed network an address belongs to, at the longest prefix the
+/// public Internet carries: a /24 for IPv4, a /48 for IPv6. Two servers
+/// inside one such prefix share a route, so they fail together.
+fn routed_prefix(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            format!("{a}.{b}.{c}.0/24")
+        }
+        IpAddr::V6(v6) => {
+            let [a, b, c, ..] = v6.segments();
+            format!("{}/48", std::net::Ipv6Addr::new(a, b, c, 0, 0, 0, 0, 0))
+        }
+    }
+}
+
+impl DelegationReport {
+    /// The one routed network (IPv4 /24, IPv6 /48, or both) that holds every
+    /// delegated nameserver, or `None` when they are spread over more than
+    /// one — or when that cannot be told: fewer than two nameservers (a
+    /// single one is its own finding), or one whose addresses are not known.
+    pub fn shared_network(&self) -> Option<String> {
+        if self.delegated_ns.len() < 2
+            || !self.delegated_ns.iter().all(|ns| {
+                self.nameserver_addresses
+                    .iter()
+                    .any(|a| &a.host == ns && !a.addresses.is_empty())
+            })
+        {
+            return None;
+        }
+        let prefixes = |v4: bool| -> BTreeSet<String> {
+            self.nameserver_addresses
+                .iter()
+                .flat_map(|a| &a.addresses)
+                .filter(|ip| ip.is_ipv4() == v4)
+                .map(|ip| routed_prefix(*ip))
+                .collect()
+        };
+        let (v4, v6) = (prefixes(true), prefixes(false));
+        // Either family spread over two networks is diversity enough.
+        if v4.len() > 1 || v6.len() > 1 {
+            return None;
+        }
+        Some(v4.into_iter().chain(v6).collect::<Vec<_>>().join(" and "))
+    }
 }
 
 /// A registry's WHOIS nameserver list checked against the live parent-zone
@@ -614,16 +681,26 @@ impl DelegationChecker {
             tokio::time::timeout_at(deadline, self.probe_delegated_ns(host, &domain))
                 .await
                 .unwrap_or_else(|_| {
-                    ProbeOutcome::Skipped(format!(
-                        "not probed within the check's {budget:?} budget"
-                    ))
+                    (
+                        Vec::new(),
+                        ProbeOutcome::Skipped(format!(
+                            "not probed within the check's {budget:?} budget"
+                        )),
+                    )
                 })
         }))
         .await;
 
         let mut zone_ns: BTreeSet<String> = BTreeSet::new();
         let mut lame = Vec::new();
-        for (host, outcome) in probe_hosts.iter().zip(outcomes) {
+        let mut nameserver_addresses = Vec::new();
+        for (host, (addresses, outcome)) in probe_hosts.iter().zip(outcomes) {
+            if !addresses.is_empty() {
+                nameserver_addresses.push(NsAddresses {
+                    host: host.clone(),
+                    addresses,
+                });
+            }
             match outcome {
                 ProbeOutcome::Healthy(ns) => zone_ns.extend(ns),
                 ProbeOutcome::Lame(kind, reason) => lame.push(LameNs {
@@ -675,6 +752,7 @@ impl DelegationChecker {
             missing_from_parent,
             lame,
             warnings,
+            nameserver_addresses,
         })
     }
 
@@ -736,18 +814,24 @@ impl DelegationChecker {
     /// an address-lookup failure; when no address is routable, the last
     /// `LocalNoRoute`.
     async fn ask_host(&self, host: &str, domain: &str) -> std::result::Result<DirectNs, String> {
+        let ips = self.resolve_host_ips(host).await?;
+        Ok(self.ask_addresses(host, &ips, domain).await)
+    }
+
+    /// [`ask_host`](Self::ask_host) once the host's addresses are known.
+    async fn ask_addresses(&self, host: &str, ips: &[IpAddr], domain: &str) -> DirectNs {
         let mut last = None;
-        for ip in self.resolve_host_ips(host).await? {
+        for &ip in ips {
             debug!(server = %host, %ip, "direct NS query");
             match self.direct_ns_query(host, ip, domain).await {
                 DirectNs::LocalNoRoute(reason) => {
                     last = Some(DirectNs::LocalNoRoute(format!("{ip}: {reason}")));
                 }
-                direct => return Ok(direct),
+                direct => return direct,
             }
         }
         // `resolve_host_ips` returns at least one address.
-        Ok(last.unwrap_or_else(|| DirectNs::Unreachable("no address to query".to_string())))
+        last.unwrap_or_else(|| DirectNs::Unreachable("no address to query".to_string()))
     }
 
     /// Sends a single non-recursive NS query for `domain` to the server at
@@ -794,14 +878,18 @@ impl DelegationChecker {
             .map_err(|e| SeerError::DnsError(format!("failed to construct DNS resolver: {}", e)))
     }
 
-    /// Probes one delegated nameserver: sends the RD=0 NS query
-    /// ([`ask_host`](Self::ask_host)) and classifies the result.
-    async fn probe_delegated_ns(&self, host: &str, domain: &str) -> ProbeOutcome {
-        match self.ask_host(host, domain).await {
-            Ok(direct) => outcome_for_direct(direct),
+    /// Probes one delegated nameserver: resolves it, sends the RD=0 NS
+    /// query ([`ask_addresses`](Self::ask_addresses)) and classifies the
+    /// result. Returns the addresses it resolved to alongside.
+    async fn probe_delegated_ns(&self, host: &str, domain: &str) -> (Vec<IpAddr>, ProbeOutcome) {
+        match self.resolve_host_ips(host).await {
+            Ok(ips) => {
+                let direct = self.ask_addresses(host, &ips, domain).await;
+                (ips, outcome_for_direct(direct))
+            }
             // Unresolvable "glue" is a warning, not lameness: the server was
             // never reached, so nothing is known about its authority.
-            Err(reason) => ProbeOutcome::Skipped(reason),
+            Err(reason) => (Vec::new(), ProbeOutcome::Skipped(reason)),
         }
     }
 }
@@ -1425,6 +1513,71 @@ mod tests {
         assert!(report.missing_from_zone.is_empty());
         assert!(report.missing_from_parent.is_empty());
         assert!(report.lame.is_empty());
+        // Both fixtures answer on loopback: one network, and it is named.
+        let hosts: Vec<&str> = report
+            .nameserver_addresses
+            .iter()
+            .map(|a| a.host.as_str())
+            .collect();
+        assert_eq!(hosts, vec!["ns1.seer.test", "ns2.seer.test"]);
+        assert_eq!(report.shared_network().as_deref(), Some("127.0.0.0/24"));
+    }
+
+    #[test]
+    fn shared_network_needs_every_nameserver_in_one_routed_prefix() {
+        let report = |servers: &[(&str, &[&str])]| DelegationReport {
+            domain: "example.com".into(),
+            parent_zone: "com".into(),
+            parent_server_queried: vec![],
+            delegated_ns: servers.iter().map(|(h, _)| h.to_string()).collect(),
+            zone_ns: vec![],
+            in_sync: true,
+            missing_from_zone: vec![],
+            missing_from_parent: vec![],
+            lame: vec![],
+            warnings: vec![],
+            nameserver_addresses: servers
+                .iter()
+                .filter(|(_, ips)| !ips.is_empty())
+                .map(|(h, ips)| NsAddresses {
+                    host: h.to_string(),
+                    addresses: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+                })
+                .collect(),
+        };
+        let shared = |servers: &[(&str, &[&str])]| report(servers).shared_network();
+
+        assert_eq!(
+            shared(&[("ns1", &["192.0.2.1"]), ("ns2", &["192.0.2.200"])]).as_deref(),
+            Some("192.0.2.0/24")
+        );
+        assert_eq!(
+            shared(&[("ns1", &["192.0.2.1"]), ("ns2", &["192.0.3.1"])]),
+            None
+        );
+        // One family in one network, the other spread: diverse.
+        assert_eq!(
+            shared(&[
+                ("ns1", &["192.0.2.1", "2001:db8:1::1"]),
+                ("ns2", &["192.0.2.2", "2001:db8:2::1"]),
+            ]),
+            None
+        );
+        assert_eq!(
+            shared(&[
+                ("ns1", &["192.0.2.1", "2001:db8:1::1"]),
+                ("ns2", &["192.0.2.2", "2001:db8:1:ffff::1"]),
+            ])
+            .as_deref(),
+            Some("192.0.2.0/24 and 2001:db8:1::/48")
+        );
+        assert_eq!(
+            shared(&[("ns1", &["2001:db8:1::1"]), ("ns2", &["2001:db8:1::2"])]).as_deref(),
+            Some("2001:db8:1::/48")
+        );
+        // Not known is not shared: a single server, or one with no address.
+        assert_eq!(shared(&[("ns1", &["192.0.2.1"])]), None);
+        assert_eq!(shared(&[("ns1", &["192.0.2.1"]), ("ns2", &[])]), None);
     }
 
     #[tokio::test]

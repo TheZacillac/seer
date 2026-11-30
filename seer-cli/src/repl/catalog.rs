@@ -116,7 +116,7 @@ pub const SECTIONS: &[Section] = &[
             cmd(
                 "posture",
                 "<domain>",
-                "Email/DNS posture (SPF, DMARC, MTA-STS, BIMI, DANE)",
+                "Email/DNS posture (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE)",
             ),
             cmd(
                 "headers",

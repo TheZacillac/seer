@@ -116,6 +116,7 @@ impl MarkdownFormatter {
             ("SPF", posture.spf.verdict, spf.as_deref()),
             ("DMARC", posture.dmarc.verdict, dmarc.as_deref()),
             ("MTA-STS", posture.mta_sts.verdict, None),
+            ("TLS-RPT", posture.tls_rpt.verdict, None),
             ("BIMI", posture.bimi.verdict, None),
             ("DANE", posture.dane.verdict, Some(dane.as_str())),
         ] {
