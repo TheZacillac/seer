@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::SubdomainResult;
@@ -44,7 +44,7 @@ const MAX_DOMAINS: usize = 1000;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubdomainBaseline {
     /// When this baseline was recorded.
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: Timestamp,
     /// Which CT source produced the enumeration (e.g. "crt.sh").
     #[serde(default)]
     pub source: String,
@@ -76,7 +76,7 @@ pub struct SubdomainBaselineDiff {
     /// The domain compared.
     pub domain: String,
     /// When the baseline was recorded (`None` when no baseline exists).
-    pub baseline_recorded_at: Option<DateTime<Utc>>,
+    pub baseline_recorded_at: Option<Timestamp>,
     /// Names present now but absent from the baseline (the material change).
     pub added: Vec<String>,
     /// Names in the baseline but absent from the fresh enumeration.
@@ -178,7 +178,7 @@ impl SubdomainBaselines {
         self.domains.insert(
             key,
             SubdomainBaseline {
-                recorded_at: Utc::now(),
+                recorded_at: Timestamp::now(),
                 source: result.source.clone(),
                 names: merged,
                 truncated,
@@ -422,7 +422,7 @@ mod tests {
             );
             // Backdate earlier entries so eviction order is deterministic.
             if let Some(b) = store.domains.get_mut(&format!("d{i}.example")) {
-                b.recorded_at = Utc::now() + chrono::Duration::seconds(i as i64);
+                b.recorded_at = Timestamp::now() + jiff::SignedDuration::from_secs(i as i64);
             }
         }
         assert!(

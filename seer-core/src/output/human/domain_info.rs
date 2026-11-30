@@ -49,7 +49,7 @@ impl HumanFormatter {
     pub(super) fn format_watch(&self, report: &crate::watchlist::WatchReport) -> String {
         let mut output = vec![self.header("Domain Watch Report")];
         let mut rows = self.rows(&mut output, "  ");
-        let checked = report.checked_at.format("%Y-%m-%d %H:%M:%S UTC");
+        let checked = report.checked_at.strftime("%Y-%m-%d %H:%M:%S UTC");
         rows.kv("Checked", self.value(&checked.to_string()));
         let warnings = report.warnings.to_string();
         let critical = report.critical.to_string();
@@ -211,7 +211,7 @@ mod tests {
         // Markdown printed "N warnings, M critical"; human omitted the
         // critical tally, so the same report was less complete by default.
         let report = crate::watchlist::WatchReport {
-            checked_at: Utc::now(),
+            checked_at: Timestamp::now(),
             results: Vec::new(),
             total: 3,
             warnings: 2,

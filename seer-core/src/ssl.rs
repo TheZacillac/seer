@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 use x509_parser::oid_registry::Oid;
@@ -232,9 +232,9 @@ pub struct CertDetail {
     /// Certificate issuer (e.g., "CN=R3, O=Let's Encrypt")
     pub issuer: String,
     /// Certificate validity start date
-    pub valid_from: DateTime<Utc>,
+    pub valid_from: Timestamp,
     /// Certificate expiration date
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: Timestamp,
     /// Serial number in hexadecimal
     pub serial_number: String,
     /// Signature algorithm (e.g., "sha256WithRSAEncryption")
@@ -361,7 +361,7 @@ fn build_report(
     let san_names = extract_sans(&x509);
     let leaf_detail = parse_cert_detail(&x509)?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let days_until_expiry = crate::dates::days_until(leaf_detail.valid_until, now);
     let is_valid = now >= leaf_detail.valid_from && now <= leaf_detail.valid_until;
 
@@ -649,8 +649,8 @@ mod tests {
             chain: vec![CertDetail {
                 subject: "CN=example.com".to_string(),
                 issuer: "CN=R3, O=Let's Encrypt".to_string(),
-                valid_from: Utc::now(),
-                valid_until: Utc::now(),
+                valid_from: Timestamp::now(),
+                valid_until: Timestamp::now(),
                 serial_number: "abc123".to_string(),
                 signature_algorithm: Some("SHA-256 with RSA".to_string()),
                 is_ca: false,
@@ -695,8 +695,8 @@ mod tests {
         CertDetail {
             subject: "CN=example.com".to_string(),
             issuer: "CN=R3, O=Let's Encrypt".to_string(),
-            valid_from: Utc::now(),
-            valid_until: Utc::now(),
+            valid_from: Timestamp::now(),
+            valid_until: Timestamp::now(),
             serial_number: "abc123".to_string(),
             signature_algorithm: Some("SHA-256 with RSA".to_string()),
             is_ca: false,
@@ -750,8 +750,8 @@ mod tests {
 
     #[test]
     fn a_just_expired_cert_is_reported_expired_not_not_yet_valid() {
-        let now = Utc::now();
-        let days = crate::dates::days_until(now - chrono::Duration::hours(5), now);
+        let now = Timestamp::now();
+        let days = crate::dates::days_until(now - jiff::SignedDuration::from_hours(5), now);
         let w = derive_cert_warnings(&sample_leaf(), false, true, days);
         assert!(
             w.iter().any(|x| x.message.contains("expired 1 day(s) ago")),
@@ -810,8 +810,8 @@ mod tests {
         let leaf = CertDetail {
             subject: "CN=self.test".into(),
             issuer: "CN=self.test".into(),
-            valid_from: Utc::now() - chrono::Duration::days(400),
-            valid_until: Utc::now() - chrono::Duration::days(1),
+            valid_from: Timestamp::now() - crate::dates::days(400),
+            valid_until: Timestamp::now() - crate::dates::days(1),
             serial_number: "01".into(),
             signature_algorithm: Some("SHA-1 with RSA".into()),
             is_ca: true,
@@ -840,8 +840,8 @@ mod tests {
         let leaf = CertDetail {
             subject: "CN=a.test".into(),
             issuer: "CN=CA".into(),
-            valid_from: Utc::now(),
-            valid_until: Utc::now(),
+            valid_from: Timestamp::now(),
+            valid_until: Timestamp::now(),
             serial_number: "01".into(),
             signature_algorithm: Some("SHA-256 with RSA".into()),
             is_ca: false,

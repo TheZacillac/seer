@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use seer_core::bulk::{BulkResult, BulkResultData};
 
 /// RAII guard that enables crossterm raw mode on creation and disables it on
@@ -500,8 +500,8 @@ fn plain<T: ToString>(value: Option<T>) -> String {
 }
 
 /// A `YYYY-MM-DD` date cell (empty when unknown).
-fn ymd(date: Option<DateTime<Utc>>) -> String {
-    plain(date.map(|d| d.format("%Y-%m-%d")))
+fn ymd(date: Option<Timestamp>) -> String {
+    plain(date.map(|d| d.strftime("%Y-%m-%d")))
 }
 
 fn status_cells(data: &BulkResultData) -> Option<Vec<String>> {
@@ -766,10 +766,17 @@ pub fn join_sans(sans: &[String]) -> String {
     format!("{head};…+{remainder} more")
 }
 
+/// Midnight UTC on a calendar date, for fixtures.
+#[cfg(test)]
+pub(crate) fn utc_midnight(year: i16, month: i8, day: i8) -> Timestamp {
+    jiff::tz::Offset::UTC
+        .to_timestamp(jiff::civil::date(year, month, day).at(0, 0, 0, 0))
+        .expect("fixture date is in range")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use seer_core::bulk::BulkOperation;
     use seer_core::ssl::{CertDetail, SslReport};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -977,8 +984,8 @@ mod tests {
         CertDetail {
             subject: "CN=example.com".to_string(),
             issuer: "C=US, O=Test Org, CN=Test Root CA".to_string(),
-            valid_from: Utc.with_ymd_and_hms(2024, 1, 30, 0, 0, 0).unwrap(),
-            valid_until: Utc.with_ymd_and_hms(2025, 3, 1, 0, 0, 0).unwrap(),
+            valid_from: utc_midnight(2024, 1, 30),
+            valid_until: utc_midnight(2025, 3, 1),
             serial_number: "deadbeef".to_string(),
             signature_algorithm: Some("sha256WithRSAEncryption".to_string()),
             is_ca: false,
@@ -1594,12 +1601,11 @@ mod tests {
     /// escape, or adds one to a numeric cell fails loudly.
     mod csv_golden {
         use crate::utils::bulk_results_to_csv;
-        use chrono::TimeZone;
         use seer_core::bulk::{BulkOperation, BulkResult, BulkResultData};
         use seer_core::dns::{RecordData, RecordType};
 
-        fn date(y: i32, m: u32, d: u32) -> chrono::DateTime<chrono::Utc> {
-            chrono::Utc.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap()
+        fn date(y: i16, m: i8, d: i8) -> jiff::Timestamp {
+            crate::utils::utc_midnight(y, m, d)
         }
 
         fn ok(operation: BulkOperation, data: BulkResultData) -> BulkResult {

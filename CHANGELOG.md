@@ -11,6 +11,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Breaking (seer-core embedders): dates are `jiff::Timestamp`, not
+  `chrono::DateTime<Utc>`.** `chrono` was declared unmaintained
+  (RUSTSEC-2026-0543), so seer-core, the CLI and the server now use `jiff`.
+  Every public date field and accessor changes type: `WhoisResponse`,
+  `DomainInfo`, `LookupResult`, the RDAP date accessors, `CertDetail`,
+  `StatusResponse`'s certificate and expiry dates, `SecurityTxtReport`,
+  the `follow` results, history, watchlist and subdomain baselines. Rust
+  callers swap `chrono` for `jiff`; nothing else about the fields moves.
+- **JSON, the Python package, REST and MCP are unaffected in shape.** Dates
+  are still RFC 3339 strings in UTC with a `Z` suffix, and `~/.seer` files
+  written by earlier versions load unchanged. Two spellings differ:
+  - Fractional seconds no longer carry trailing zeros
+    (`…:05.989470Z` is now `…:05.98947Z`).
+  - `seer drift` prints a changed `expiration_date` as
+    `2025-06-01T00:00:00Z`, where it printed `…T00:00:00+00:00`.
+- **WHOIS/RDAP date parsing keeps its formats, with three edge
+  differences**, found by running the old and new readers side by side over
+  6.7 million spellings:
+  - A date on or after 9999-12-31 is dropped; `jiff` stops at
+    9999-12-30T22:00:00Z.
+  - More than nine fractional-second digits are refused, not truncated.
+  - A leap second (`23:59:60`) reads as `23:59:59`, not the next second.
+
+  Some spellings the old reader refused now parse, notably a date-time
+  without seconds beside an offset (`2024-01-15 10:30+00:00`) and a named
+  or slash-separated date followed by `UTC`.
+
+### Security
+- Removed the `cargo-deny` exception for RUSTSEC-2026-0543 (added while the
+  migration was pending); the advisory list is empty again.
+
 ## [0.59.0] - 2026-11-12
 
 ### Changed

@@ -5,8 +5,8 @@
 //! bespoke layouts call `sanitize_line` by hand. Colors can be disabled
 //! (`without_colors`).
 
-use chrono::{DateTime, Utc};
 use colored::ColoredString;
+use jiff::Timestamp;
 
 use super::OutputFormatter;
 
@@ -186,10 +186,10 @@ impl HumanFormatter {
 
     /// `<date> (expires in N days)` / `<date> (expired N days ago)`, colored
     /// by urgency ([`expiry_emphasis`]).
-    fn format_expiry_status(&self, date: DateTime<Utc>, days_until: i64) -> String {
+    fn format_expiry_status(&self, date: Timestamp, days_until: i64) -> String {
         let text = format!(
             "{} ({})",
-            date.format("%Y-%m-%d"),
+            date.strftime("%Y-%m-%d"),
             expiry_phrase(days_until)
         );
         self.emphasize(&text, expiry_emphasis(days_until))
@@ -247,16 +247,16 @@ impl Rows<'_> {
     }
 
     /// `label: YYYY-MM-DD`, skipped when absent.
-    fn date(&mut self, label: &str, date: Option<DateTime<Utc>>) {
+    fn date(&mut self, label: &str, date: Option<Timestamp>) {
         if let Some(date) = date {
-            let value = self.f.value(&date.format("%Y-%m-%d").to_string());
+            let value = self.f.value(&date.strftime("%Y-%m-%d").to_string());
             self.kv(label, value);
         }
     }
 
     /// `Expires: <date> (expires in N days)`, colored by urgency (see
     /// [`HumanFormatter::format_expiry_status`]); skipped when absent.
-    fn expires(&mut self, date: Option<DateTime<Utc>>) {
+    fn expires(&mut self, date: Option<Timestamp>) {
         if let Some(date) = date {
             let status = self.f.format_expiry_status(date, days_until(date));
             self.kv("Expires", status);
@@ -333,7 +333,7 @@ mod tests {
         HumanFormatter::new().without_colors()
     }
 
-    fn date(s: &str) -> DateTime<Utc> {
+    fn date(s: &str) -> Timestamp {
         s.parse().unwrap()
     }
 

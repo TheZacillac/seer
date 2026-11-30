@@ -59,7 +59,7 @@ impl MarkdownFormatter {
         }
 
         if let Some(at) = report.baseline_recorded_at {
-            Bullets(&mut out).raw("Baseline recorded", at.format("%Y-%m-%d %H:%M UTC"));
+            Bullets(&mut out).raw("Baseline recorded", at.strftime("%Y-%m-%d %H:%M UTC"));
             out.push(String::new());
         }
         if report.baseline_truncated {
@@ -284,7 +284,7 @@ impl MarkdownFormatter {
         for r in &report.registered {
             let created = r
                 .creation_date
-                .map_or_else(|| "—".to_string(), |d| d.format("%Y-%m-%d").to_string());
+                .map_or_else(|| "—".to_string(), |d| d.strftime("%Y-%m-%d").to_string());
             out.push(format!(
                 "| {} | {} | {created} | {} |",
                 MdSafe(&r.domain),

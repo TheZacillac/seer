@@ -9,7 +9,7 @@
 //!   so the human snapshots capture the real styled output everywhere
 //!   (matching the precedent in `output/human/diff.rs` tests).
 //! - The whois/rdap formatters render "days until expiry" relative to
-//!   `Utc::now()`; fixtures use far-future expiries (stable color bucket for
+//!   `Timestamp::now()`; fixtures use far-future expiries (stable color bucket for
 //!   decades) and an insta filter redacts the changing day count.
 
 // Integration-test target: helper fns here run outside `#[test]` bodies, so

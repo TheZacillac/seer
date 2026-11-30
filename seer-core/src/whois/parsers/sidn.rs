@@ -163,7 +163,7 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use crate::dates::UtcFields as _;
 
     const SAMPLE_SIDN_RESPONSE: &str = r#"Domain name: example.nl
 Status:      active

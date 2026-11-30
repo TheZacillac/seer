@@ -99,14 +99,14 @@ mod tests {
         }
     }
     use crate::tui::test_util::render_text;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use seer_core::{WatchReport, WatchResult};
 
     #[test]
     fn renders_watched_domain() {
         let theme = Theme::frappe();
         let data = LensData::Watch(Box::new(WatchReport {
-            checked_at: Utc::now(),
+            checked_at: Timestamp::now(),
             results: vec![WatchResult {
                 domain: "x.com".into(),
                 ssl_days_remaining: Some(90),

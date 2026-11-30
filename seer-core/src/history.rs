@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::lookup::LookupResult;
@@ -18,7 +18,7 @@ use crate::lookup::LookupResult;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub domain: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub result: LookupResult,
 }
 
@@ -53,7 +53,7 @@ impl LookupHistory {
         let key = history_key(domain);
         let entry = HistoryEntry {
             domain: key.clone(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             result,
         };
         self.entries.entry(key).or_default().push(entry);
@@ -67,7 +67,7 @@ impl LookupHistory {
     /// is slimmed too, so a file written under the older, larger caps and
     /// full results shrinks on its first save.
     fn prune(&mut self) {
-        let cutoff = Utc::now() - chrono::Duration::days(MAX_ENTRY_AGE_DAYS);
+        let cutoff = Timestamp::now() - crate::dates::days(MAX_ENTRY_AGE_DAYS);
         self.entries.retain(|_, v| {
             v.retain(|e| e.timestamp >= cutoff);
             let excess = v.len().saturating_sub(MAX_ENTRIES_PER_DOMAIN);
@@ -246,7 +246,7 @@ mod tests {
         h.record("old.example", make_lookup_result("x"));
         // Backdate the entry beyond the retention window.
         h.entries.get_mut("old.example").unwrap()[0].timestamp =
-            Utc::now() - chrono::Duration::days(MAX_ENTRY_AGE_DAYS + 10);
+            Timestamp::now() - crate::dates::days(MAX_ENTRY_AGE_DAYS + 10);
         // Any subsequent record triggers a prune.
         h.record("new.example", make_lookup_result("x"));
         assert!(
@@ -374,7 +374,7 @@ mod tests {
         let mut old = LookupHistory::default();
         let entry = |result| HistoryEntry {
             domain: "example.com".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             result,
         };
         old.entries.insert(

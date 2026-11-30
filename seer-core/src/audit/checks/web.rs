@@ -94,7 +94,7 @@ fn run_security_txt<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput>
     Box::pin(async move {
         let url = format!("https://{}/.well-known/security.txt", ctx.host);
         let fetched =
-            security_txt::fetch_url(&ctx.auditor.fetcher(), &url, chrono::Utc::now()).await;
+            security_txt::fetch_url(&ctx.auditor.fetcher(), &url, jiff::Timestamp::now()).await;
         security_txt_output(ctx.host, fetched)
     })
 }
@@ -619,7 +619,7 @@ mod tests {
         let txt = security_txt::fetch_url(
             &fetcher,
             &format!("{}/.well-known/security.txt", server.uri()),
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
         )
         .await;
         incomplete(&security_txt_output("example.com", txt));

@@ -21,7 +21,7 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 
 use crate::whois::parser::{
@@ -53,7 +53,7 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     response
 }
 
-fn cnnic_date(raw: &str, patterns: &[Regex]) -> Option<DateTime<Utc>> {
+fn cnnic_date(raw: &str, patterns: &[Regex]) -> Option<Timestamp> {
     let value = extract_field_with_patterns(raw, patterns)?;
     parse_fixed_offset_date(&value, "%Y-%m-%d", CST_OFFSET_HOURS)
 }
@@ -74,8 +74,8 @@ mod tests {
         Expiration Time: 2026-11-04 00:17:02\n\
         DNSSEC: unsigned\n";
 
-    fn ymd_hms(date: Option<DateTime<Utc>>) -> Option<String> {
-        date.map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+    fn ymd_hms(date: Option<Timestamp>) -> Option<String> {
+        date.map(|d| d.strftime("%Y-%m-%d %H:%M:%S").to_string())
     }
 
     #[test]

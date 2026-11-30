@@ -13,11 +13,7 @@ all-features = true
 # v2 defaults: any RUSTSEC vulnerability/unsound/unmaintained advisory is an
 # error unless explicitly ignored here with a justification.
 ignore = [
-    # chrono is flagged unmaintained (all versions, no safe upgrade). Not a
-    # vulnerability. chrono types are in seer-core's public result structs,
-    # so replacing it is a breaking change that gets its own PR — remove
-    # this entry when that lands.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no fixed version exists, migration tracked separately" },
+    # (none currently)
 ]
 
 [licenses]

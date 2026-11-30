@@ -30,7 +30,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::dns::DnsPresence;
@@ -71,7 +71,7 @@ pub struct RegisteredLookalike {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registrar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub creation_date: Option<DateTime<Utc>>,
+    pub creation_date: Option<Timestamp>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nameservers: Vec<String>,
 }

@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SeerError};
@@ -51,7 +51,7 @@ pub struct SecurityTxtReport {
     /// `Contact` values (remote text).
     pub contact: Vec<String>,
     /// Parsed `Expires` value, when present and well-formed.
-    pub expires: Option<DateTime<Utc>>,
+    pub expires: Option<Timestamp>,
     /// `Expires` is in the past.
     pub expired: bool,
     /// Wrapped in a PGP cleartext signature (not verified).
@@ -88,14 +88,14 @@ pub async fn fetch_security_txt(host: &str, timeout: Duration) -> Result<Securit
     let host = normalize_host(host)?;
     let fetcher = GuardedFetcher::new().with_timeout(timeout);
     let url = format!("https://{host}/.well-known/security.txt");
-    Ok(fetch_url(&fetcher, &url, Utc::now()).await?)
+    Ok(fetch_url(&fetcher, &url, Timestamp::now()).await?)
 }
 
 /// Fetches `url` and parses it, keeping the connect/other failure split.
 pub(crate) async fn fetch_url(
     fetcher: &GuardedFetcher,
     url: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> std::result::Result<SecurityTxtReport, SendError> {
     let fetcher = fetcher.clone().with_max_body(MAX_BODY);
     let response = fetcher.get_traced(url).await.result?;
@@ -126,7 +126,7 @@ pub(crate) async fn fetch_url(
 }
 
 /// Parses a served file. Pure.
-pub(crate) fn parse(url: &str, body: &str, now: DateTime<Utc>) -> SecurityTxtReport {
+pub(crate) fn parse(url: &str, body: &str, now: Timestamp) -> SecurityTxtReport {
     let signed = body
         .trim_start()
         .starts_with("-----BEGIN PGP SIGNED MESSAGE-----");
@@ -161,8 +161,8 @@ pub(crate) fn parse(url: &str, body: &str, now: DateTime<Utc>) -> SecurityTxtRep
             if !rest.is_empty() {
                 issues.push(SecurityTxtIssue::MultipleExpires);
             }
-            match DateTime::parse_from_rfc3339(one) {
-                Ok(t) => Some(t.with_timezone(&Utc)),
+            match one.parse::<Timestamp>() {
+                Ok(t) => Some(t),
                 Err(_) => {
                     issues.push(SecurityTxtIssue::InvalidExpires);
                     None
@@ -185,12 +185,11 @@ pub(crate) fn parse(url: &str, body: &str, now: DateTime<Utc>) -> SecurityTxtRep
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 22, 0, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        crate::dates::utc(2026, 10, 22, 0, 0, 0)
     }
 
     const URL: &str = "https://example.com/.well-known/security.txt";

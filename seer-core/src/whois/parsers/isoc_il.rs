@@ -58,7 +58,8 @@
 //! criteria.`, which is matched by the generic `AVAILABILITY_PATTERNS` in
 //! `crate::whois::parser`.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::dates;
+use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
 use crate::whois::parser::{parse_date, WhoisResponse};
@@ -120,9 +121,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     let mut nameservers: Vec<String> = Vec::new();
     let mut status: Vec<String> = Vec::new();
     let mut dnssec: Option<String> = None;
-    let mut creation_date: Option<DateTime<Utc>> = None;
-    let mut expiration_date: Option<DateTime<Utc>> = None;
-    let mut updated_date: Option<DateTime<Utc>> = None;
+    let mut creation_date: Option<Timestamp> = None;
+    let mut expiration_date: Option<Timestamp> = None;
+    let mut updated_date: Option<Timestamp> = None;
     let mut contacts: Vec<Contact> = Vec::new();
 
     for line in raw.lines() {
@@ -279,24 +280,17 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 /// `validity:` is `DD-MM-YYYY` (e.g. `14-06-2027`). Legacy names with no
 /// paid term show `N/A`, which yields `None`. Falls back to the shared
 /// tolerant parser in case the registry ever switches to ISO dates.
-fn parse_validity(value: &str) -> Option<DateTime<Utc>> {
+fn parse_validity(value: &str) -> Option<Timestamp> {
     let v = value.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("n/a") {
         return None;
     }
-    NaiveDate::parse_from_str(v, "%d-%m-%Y")
-        .ok()
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc())
-        .or_else(|| parse_date(v))
+    dates::parse_utc("%d-%m-%Y", v).or_else(|| parse_date(v))
 }
 
 /// `changed:` audit lines carry a compact `YYYYMMDD` date.
-fn parse_compact_date(value: &str) -> Option<DateTime<Utc>> {
-    NaiveDate::parse_from_str(value, "%Y%m%d")
-        .ok()
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| dt.and_utc())
+fn parse_compact_date(value: &str) -> Option<Timestamp> {
+    dates::parse_utc("%Y%m%d", value)
 }
 
 /// ISOC-IL obfuscates addresses as `user AT example.co.il`.
@@ -307,8 +301,8 @@ fn normalize_email(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dates::UtcFields as _;
     use crate::whois::parsers;
-    use chrono::Datelike;
 
     const DISCLAIMER: &str = "\
 % The data in the WHOIS database of the .il registry is provided
@@ -428,7 +422,7 @@ registrar name: Israel Internet Association ISOC-IL
         super::parse(domain, "whois.isoc.org.il", raw)
     }
 
-    fn ymd(dt: DateTime<Utc>) -> (i32, u32, u32) {
+    fn ymd(dt: Timestamp) -> (i16, i8, i8) {
         (dt.year(), dt.month(), dt.day())
     }
 

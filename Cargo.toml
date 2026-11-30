@@ -78,8 +78,8 @@ thiserror = "2"
 anyhow = "1"
 
 # Date/time
-# No chrono::Local anywhere, so the clock/iana-time-zone defaults are dropped.
-chrono = { version = "0.4", default-features = false, features = ["std", "now", "serde"] }
+# UTC only: no tz database, so the tzdb/system-zone defaults are dropped.
+jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 
 # CLI
 # Only file history is used — no custom key bindings or filename completion.

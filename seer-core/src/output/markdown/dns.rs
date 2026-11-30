@@ -35,7 +35,7 @@ impl MarkdownFormatter {
     }
 
     pub(super) fn format_follow_iteration(&self, iteration: &FollowIteration) -> String {
-        let time_str = iteration.timestamp.format("%H:%M:%S").to_string();
+        let time_str = iteration.timestamp.strftime("%H:%M:%S").to_string();
 
         if let Some(ref error) = iteration.error {
             return format!(
@@ -134,7 +134,7 @@ impl MarkdownFormatter {
             output.push("| --- | --- | --- | --- |".to_string());
 
             for iteration in &result.iterations {
-                let time_str = iteration.timestamp.format("%H:%M:%S").to_string();
+                let time_str = iteration.timestamp.strftime("%H:%M:%S").to_string();
                 let status = if iteration.error.is_some() {
                     "ERROR"
                 } else if iteration.changed {
@@ -348,12 +348,10 @@ mod tests {
 
     #[test]
     fn markdown_follow_duration_matches_shared_formatter() {
-        use chrono::{Duration, Utc};
-
         // 125s span → "2m 5s" via the shared helper. The markdown follow
         // formatter must reuse that exact string (no re-derived breakdown).
-        let started = Utc::now();
-        let ended = started + Duration::seconds(125);
+        let started = Timestamp::now();
+        let ended = started + jiff::SignedDuration::from_secs(125);
         let result = FollowResult {
             domain: "example.com".to_string(),
             record_type: RecordType::A,
@@ -385,7 +383,7 @@ mod tests {
         let iteration = FollowIteration {
             iteration: 2,
             total_iterations: 3,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![DnsRecord {
                 name: "example.com".to_string(),
                 record_type: RecordType::A,

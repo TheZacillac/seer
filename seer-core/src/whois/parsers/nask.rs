@@ -103,8 +103,8 @@ mod tests {
         "Warsaw Data Center sp. z o.o.\r\n",
     );
 
-    fn ymd(d: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
-        d.map(|d| d.format("%Y-%m-%d").to_string())
+    fn ymd(d: Option<jiff::Timestamp>) -> Option<String> {
+        d.map(|d| d.strftime("%Y-%m-%d").to_string())
     }
 
     #[test]

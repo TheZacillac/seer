@@ -2676,8 +2676,7 @@ mod tests {
     // ---- Watch lens action tests ----
 
     fn make_watch_state_data(domain: &str) -> LensData {
-        use chrono::DateTime;
-        let checked_at = DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap();
+        let checked_at = jiff::Timestamp::UNIX_EPOCH;
         LensData::Watch(Box::new(seer_core::WatchReport {
             checked_at,
             results: vec![seer_core::WatchResult {
@@ -2699,9 +2698,8 @@ mod tests {
     }
 
     fn make_history_entry(domain: &str) -> seer_core::HistoryEntry {
-        use chrono::DateTime;
         use seer_core::{HistoryEntry, LookupResult, WhoisResponse};
-        let timestamp = DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap();
+        let timestamp = jiff::Timestamp::UNIX_EPOCH;
         let whois = WhoisResponse {
             domain: domain.to_string(),
             ..Default::default()
@@ -2919,14 +2917,14 @@ mod tests {
 
     #[test]
     fn follow_step_dropped_on_stale_gen() {
-        use chrono::Utc;
+        use jiff::Timestamp;
         let mut app = idle_app();
         // panes.follow.gen starts at 0; send a step with gen 5 (old run).
         app.panes.follow.gen = 3;
         let it = seer_core::dns::FollowIteration {
             iteration: 1,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![],
             changed: false,
             added: vec![],
@@ -2945,13 +2943,13 @@ mod tests {
 
     #[test]
     fn follow_step_accepted_on_matching_gen() {
-        use chrono::Utc;
+        use jiff::Timestamp;
         let mut app = idle_app();
         app.panes.follow.gen = 7;
         let it = seer_core::dns::FollowIteration {
             iteration: 1,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![],
             changed: false,
             added: vec![],
@@ -2971,11 +2969,11 @@ mod tests {
 
     #[test]
     fn switching_domain_resets_follow_pane_and_drops_stale_steps() {
-        use chrono::Utc;
+        use jiff::Timestamp;
         let make_iter = || seer_core::dns::FollowIteration {
             iteration: 1,
             total_iterations: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             records: vec![],
             changed: false,
             added: vec![],
@@ -3760,7 +3758,7 @@ mod tests {
         app.states.insert(
             LensKey::Watch,
             LensState::Loaded(LensData::Watch(Box::new(seer_core::WatchReport {
-                checked_at: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap(),
+                checked_at: jiff::Timestamp::UNIX_EPOCH,
                 results: vec![],
                 total: 0,
                 warnings: 0,

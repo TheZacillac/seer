@@ -12,11 +12,17 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
         ("domain", w.domain.clone()),
         ("registrar", or_dash(w.registrar.as_deref())),
         ("organization", or_dash(w.organization.as_deref())),
-        ("created", or_dash(w.creation_date.map(|d| d.date_naive()))),
-        ("updated", or_dash(w.updated_date.map(|d| d.date_naive()))),
+        (
+            "created",
+            or_dash(w.creation_date.map(|d| d.strftime("%Y-%m-%d"))),
+        ),
+        (
+            "updated",
+            or_dash(w.updated_date.map(|d| d.strftime("%Y-%m-%d"))),
+        ),
         (
             "expires",
-            or_dash(w.expiration_date.map(|d| d.date_naive())),
+            or_dash(w.expiration_date.map(|d| d.strftime("%Y-%m-%d"))),
         ),
         ("dnssec", or_dash(w.dnssec.as_deref())),
         ("nameservers", w.nameservers.join("  ")),

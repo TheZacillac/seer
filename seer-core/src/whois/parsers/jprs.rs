@@ -16,7 +16,7 @@
 //! [最終更新]                      2005/03/30 17:37:52 (JST)
 //! ```
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
@@ -198,7 +198,7 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     }
 }
 
-fn parse_jprs_date(date_str: &str) -> Option<DateTime<Utc>> {
+fn parse_jprs_date(date_str: &str) -> Option<Timestamp> {
     // JPRS uses "YYYY/MM/DD HH:MM:SS (JST)" or "YYYY/MM/DD"; JST is UTC+9.
     let cleaned = date_str.trim().trim_end_matches("(JST)");
     parse_fixed_offset_date(cleaned, "%Y/%m/%d", 9)
@@ -207,7 +207,7 @@ fn parse_jprs_date(date_str: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDateTime;
+    use crate::dates;
 
     const SAMPLE_JPRS_RESPONSE: &str = r#"[ JPRS database provides information on network administration. Its use is    ]
 [ restricted to network administration purposes. For further information,     ]
@@ -465,7 +465,7 @@ s. [Signing Key]                \n\
 
     #[test]
     fn test_jprs_attribute_type_co_jp_labels() {
-        use chrono::{Datelike, Timelike};
+        use crate::dates::UtcFields as _;
         let result = parse("google.co.jp", "whois.jprs.jp", SAMPLE_JPRS_CO_JP_EN);
 
         assert_eq!(
@@ -488,7 +488,7 @@ s. [Signing Key]                \n\
         let updated = result.updated_date.expect("updated from [Last Update]");
         // 01:05:10 JST == 16:05:10 UTC the previous day.
         assert_eq!(
-            (updated.month(), updated.day(), updated.hour()),
+            (updated.month(), updated.day(), updated.utc().hour()),
             (3, 31, 16),
             "JST must be converted to UTC"
         );
@@ -515,13 +515,13 @@ s. [Signing Key]                \n\
     }
 
     /// A hostile / on-path server (port 43 is plaintext) can send a date at
-    /// chrono's lower bound; subtracting the JST offset must not underflow
-    /// and panic — the date is simply dropped.
+    /// the earliest instant jiff represents; subtracting the JST offset must
+    /// not underflow and panic — the date is simply dropped.
     #[test]
-    fn test_jprs_date_at_chrono_min_does_not_panic() {
-        let min = NaiveDateTime::MIN.format("%Y/%m/%d %H:%M:%S").to_string();
+    fn test_jprs_date_at_the_minimum_instant_does_not_panic() {
+        let min = Timestamp::MIN.strftime("%Y/%m/%d %H:%M:%S").to_string();
         assert!(
-            NaiveDateTime::parse_from_str(&min, "%Y/%m/%d %H:%M:%S").is_ok(),
+            dates::parse_utc("%Y/%m/%d %H:%M:%S", &min).is_some(),
             "fixture must reach the JST-offset subtraction: {min}"
         );
         assert_eq!(parse_jprs_date(&format!("{min} (JST)")), None);

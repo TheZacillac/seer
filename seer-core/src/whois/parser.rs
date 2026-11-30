@@ -1,4 +1,5 @@
-use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use crate::dates::{self, UtcFields as _};
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -309,9 +310,9 @@ pub struct WhoisResponse {
     pub tech_email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tech_phone: Option<String>,
-    pub creation_date: Option<DateTime<Utc>>,
-    pub expiration_date: Option<DateTime<Utc>>,
-    pub updated_date: Option<DateTime<Utc>>,
+    pub creation_date: Option<Timestamp>,
+    pub expiration_date: Option<Timestamp>,
+    pub updated_date: Option<Timestamp>,
     pub nameservers: Vec<String>,
     pub status: Vec<String>,
     pub dnssec: Option<String>,
@@ -1064,25 +1065,23 @@ pub(crate) fn parse_fixed_offset_date(
     value: &str,
     date_fmt: &str,
     utc_offset_hours: i64,
-) -> Option<DateTime<Utc>> {
+) -> Option<Timestamp> {
     let value = value.trim();
-    if let Ok(local) = NaiveDateTime::parse_from_str(value, &format!("{date_fmt} %H:%M:%S")) {
+    if let Some(local) = dates::parse_utc(&format!("{date_fmt} %H:%M:%S"), value) {
         // Checked: the body is untrusted (port 43 is plaintext), and a year
-        // at chrono's lower bound would make the plain `-` operator panic.
+        // at jiff's lower bound would make the plain `-` operator panic.
         return local
-            .and_utc()
-            .checked_sub_signed(Duration::hours(utc_offset_hours));
+            .checked_sub(SignedDuration::from_hours(utc_offset_hours))
+            .ok();
     }
-    NaiveDate::parse_from_str(value, date_fmt)
-        .ok()
-        .map(|date| date.and_time(NaiveTime::MIN).and_utc())
+    dates::parse_utc(date_fmt, value)
 }
 
 /// Splits a trailing UTC offset (`+03`, `+0530`, `GMT+1`, `(UTC+8)`) off a
 /// date-time, returning the local part and the offset to subtract. Only a
 /// value with a time of day qualifies: shifting a bare date would move it
 /// onto another calendar day (the rule [`parse_fixed_offset_date`] follows).
-fn split_utc_offset(value: &str) -> Option<(&str, Duration)> {
+fn split_utc_offset(value: &str) -> Option<(&str, SignedDuration)> {
     static_regex! {
         UTC_OFFSET = r"^(.*\d:\d{2}(?::\d{2})?(?:\.\d+)?)[ \t]*\(?(?:UTC|GMT)?[ \t]*([+-])(\d{1,2})(?::?(\d{2}))?\)?$";
     }
@@ -1092,7 +1091,7 @@ fn split_utc_offset(value: &str) -> Option<(&str, Duration)> {
     if hours > 14 || minutes > 59 {
         return None;
     }
-    let offset = Duration::minutes(hours * 60 + minutes);
+    let offset = SignedDuration::from_mins(hours * 60 + minutes);
     let offset = if &caps[2] == "-" { -offset } else { offset };
     Some((caps.get(1)?.as_str(), offset))
 }
@@ -1100,7 +1099,7 @@ fn split_utc_offset(value: &str) -> Option<(&str, Duration)> {
 /// Parse a date string from registry output into a UTC datetime, using the
 /// documented international day-first interpretation for ambiguous all-numeric
 /// dates. Thin wrapper over [`parse_date_with_order`].
-pub(crate) fn parse_date(date_str: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_date(date_str: &str) -> Option<Timestamp> {
     parse_date_with_order(date_str, DateOrder::DayFirst)
 }
 
@@ -1111,9 +1110,9 @@ pub(crate) fn parse_date(date_str: &str) -> Option<DateTime<Utc>> {
 /// strict RFC 3339, but real servers are as sloppy as WHOIS, so both reuse this
 /// tolerant parser).
 ///
-/// A year before 1000 is refused: chrono's `%Y` takes one to four digits, so
+/// A year before 1000 is refused: `%Y` takes one to four digits, so
 /// a two-digit-year date (`31-12-25`) would otherwise "parse" as the year 31.
-pub(crate) fn parse_date_with_order(date_str: &str, order: DateOrder) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_date_with_order(date_str: &str, order: DateOrder) -> Option<Timestamp> {
     parse_date_any_year(date_str, order).filter(|d| d.year() >= 1000)
 }
 
@@ -1127,7 +1126,7 @@ const ZONE_ABBREVIATIONS: &[(&str, &str)] = &[
 ];
 
 /// [`parse_date_with_order`] without the year check.
-fn parse_date_any_year(date_str: &str, order: DateOrder) -> Option<DateTime<Utc>> {
+fn parse_date_any_year(date_str: &str, order: DateOrder) -> Option<Timestamp> {
     static_regex! {
         // Registro.br appends the registration ticket: `created: 19970711 #46903`.
         TICKET_SUFFIX = r"\s+#\d+$";
@@ -1163,45 +1162,52 @@ fn parse_date_any_year(date_str: &str, order: DateOrder) -> Option<DateTime<Utc>
     // METU (.tr) ends its dates with a period: `2001-Aug-23.`
     let cleaned = cleaned.trim_end_matches('.');
 
-    // First: try RFC 3339, which handles any timezone offset (e.g., +05:30, +01:00, Z)
-    if let Ok(dt) = DateTime::parse_from_rfc3339(cleaned) {
-        return Some(dt.with_timezone(&Utc));
+    // First: RFC 3339 / ISO 8601 with any offset (`+05:30`, `+01:00`, `Z`).
+    if let Ok(instant) = cleaned.parse::<Timestamp>() {
+        return Some(instant);
     }
 
-    // Second: try ISO 8601 with timezone offset (e.g., 2024-01-15T10:30:00+05:30)
-    if let Ok(dt) = DateTime::<FixedOffset>::parse_from_str(cleaned, "%Y-%m-%dT%H:%M:%S%z") {
-        return Some(dt.with_timezone(&Utc));
+    // Second: a date-time with an offset in a form the reader above does not
+    // take, `T`- or space-separated, with or without a colon in the offset.
+    const OFFSET_FORMATS: &[&str] = &[
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%S%:z",
+        "%Y-%m-%d %H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S%:z",
+    ];
+    if let Some(instant) = OFFSET_FORMATS
+        .iter()
+        .find_map(|fmt| dates::parse_with_offset(fmt, cleaned))
+    {
+        return Some(instant);
     }
 
-    // Third: try space-separated datetime with timezone offset (e.g., 2024-01-15 10:30:00+05:30)
-    if let Ok(dt) = DateTime::<FixedOffset>::parse_from_str(cleaned, "%Y-%m-%d %H:%M:%S%z") {
-        return Some(dt.with_timezone(&Utc));
-    }
-
-    // Then a local time with a trailing UTC offset in a form chrono's `%z`
-    // does not take — `+03` (Hostmaster .ua), `GMT+1` (ATI .tn), `(UTC+8)`
+    // Then a local time with a trailing UTC offset in a form `%z` does not
+    // take — `+03` (Hostmaster .ua), `GMT+1` (ATI .tn), `(UTC+8)`
     // (TWNIC .tw): parse the local part with the formats below, then shift.
     // Exactly one offset is split off: the local part goes straight to the
     // naive formats, so a chain of offsets (`1:00-1:00-1:00…`) fails there
     // instead of recursing once per link.
     if let Some((local, offset)) = split_utc_offset(cleaned) {
-        return parse_naive_date(local, order)?.checked_sub_signed(offset);
+        return parse_naive_date(local, order)?.checked_sub(offset).ok();
     }
-    // Last resort: chrono's own lenient ISO 8601 reader. Kept out of
-    // `parse_naive_date`: it also takes an offset, so it would let a split
-    // local part carry a second one.
-    parse_naive_date(cleaned, order).or_else(|| cleaned.parse::<DateTime<Utc>>().ok())
+    // A trailing `Z` the RFC 3339 reader refused: it follows a space
+    // (`10:30:00 Z`), an unpadded field (`1997-7-11 00:00:00 UTC`) or a
+    // named month (`15-Jan-2024 10:30:00 UTC`). It still means UTC, which
+    // is how the naive formats read the rest.
+    let local = cleaned
+        .strip_suffix(['Z', 'z'])
+        .map_or(cleaned, str::trim_end);
+    parse_naive_date(local, order)
 }
 
 /// The timezone-less tail of [`parse_date_with_order`]: `cleaned` is already
 /// normalized, and its time of day is read as UTC.
-fn parse_naive_date(cleaned: &str, order: DateOrder) -> Option<DateTime<Utc>> {
-    // Fourth: try NaiveDateTime / NaiveDate formats (timezone-less dates).
+fn parse_naive_date(cleaned: &str, order: DateOrder) -> Option<Timestamp> {
+    // Timezone-less dates; a format without a time of day reads as midnight.
     // Unambiguous formats (year-first, named-month) first — these never depend
     // on the day/month order.
     const UNAMBIGUOUS_FORMATS: &[&str] = &[
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%dT%H:%M:%S%.fZ",
         // Naive ISO datetime, read as UTC (DENIC `Changed:`).
         "%Y-%m-%dT%H:%M:%S",
         // With fractional seconds: what `split_utc_offset` leaves of Java's
@@ -1212,8 +1218,6 @@ fn parse_naive_date(cleaned: &str, order: DateOrder) -> Option<DateTime<Utc>> {
         "%Y-%m-%d %H:%M:%S%.f",
         "%d-%b-%Y %H:%M:%S",
         "%d-%b-%Y %H:%M:%S%.f",
-        // " UTC" is normalized to "Z" at the top, so this also reads "... UTC".
-        "%d-%b-%Y %H:%M:%SZ",
         "%Y-%m-%d",
         "%d-%b-%Y",
         "%d-%B-%Y",
@@ -1274,11 +1278,8 @@ fn parse_naive_date(cleaned: &str, order: DateOrder) -> Option<DateTime<Utc>> {
         .chain(first_pair.iter())
         .chain(second_pair.iter())
     {
-        if let Ok(dt) = NaiveDateTime::parse_from_str(cleaned, fmt) {
-            return Some(dt.and_utc());
-        }
-        if let Ok(d) = NaiveDate::parse_from_str(cleaned, fmt) {
-            return Some(d.and_hms_opt(0, 0, 0)?.and_utc());
+        if let Some(instant) = dates::parse_utc(fmt, cleaned) {
+            return Some(instant);
         }
     }
     None
@@ -1571,7 +1572,7 @@ mod tests {
 
     #[test]
     fn fixed_offset_date_shifts_datetimes_but_not_bare_dates() {
-        let fmt = |d: Option<DateTime<Utc>>| d.map(|d| d.to_rfc3339());
+        let fmt = |d: Option<Timestamp>| d.map(|d| d.to_string());
         assert_eq!(
             fmt(parse_fixed_offset_date(
                 " 2026-11-04 00:17:02 ",
@@ -1579,22 +1580,23 @@ mod tests {
                 8
             ))
             .as_deref(),
-            Some("2026-11-03T16:17:02+00:00")
+            Some("2026-11-03T16:17:02Z")
         );
         assert_eq!(
             fmt(parse_fixed_offset_date("2026-11-04", "%Y-%m-%d", 8)).as_deref(),
-            Some("2026-11-04T00:00:00+00:00")
+            Some("2026-11-04T00:00:00Z")
         );
         assert_eq!(parse_fixed_offset_date("garbage", "%Y-%m-%d", 8), None);
     }
 
-    /// Port 43 is plaintext, so a hostile server can send chrono's minimum
-    /// datetime; subtracting the offset must drop it, not panic.
+    /// Port 43 is plaintext, so a hostile server can send the earliest
+    /// instant jiff represents; subtracting the offset must drop it, not
+    /// panic.
     #[test]
-    fn fixed_offset_date_at_chrono_min_does_not_panic() {
-        let min = NaiveDateTime::MIN.format("%Y-%m-%d %H:%M:%S").to_string();
+    fn fixed_offset_date_at_the_minimum_instant_does_not_panic() {
+        let min = Timestamp::MIN.strftime("%Y-%m-%d %H:%M:%S").to_string();
         assert!(
-            NaiveDateTime::parse_from_str(&min, "%Y-%m-%d %H:%M:%S").is_ok(),
+            dates::parse_utc("%Y-%m-%d %H:%M:%S", &min).is_some(),
             "fixture must reach the offset subtraction: {min}"
         );
         assert_eq!(parse_fixed_offset_date(&min, "%Y-%m-%d", 8), None);
@@ -1695,7 +1697,8 @@ mod tests {
         assert!(r.nameservers.is_empty(), "got {:?}", r.nameservers);
         assert_eq!(r.dnssec.as_deref(), Some("unsigned"));
         assert_eq!(
-            r.expiration_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            r.expiration_date
+                .map(|d| d.strftime("%Y-%m-%d").to_string()),
             Some("2027-03-01".to_string())
         );
     }
@@ -1741,7 +1744,7 @@ mod tests {
             "the 'Not shown' notice is not a registrant"
         );
         assert_eq!(
-            r.creation_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            r.creation_date.map(|d| d.strftime("%Y-%m-%d").to_string()),
             Some("2000-12-12".to_string()),
             "created from 'Registered: Tue Dec 12 2000'"
         );
@@ -1777,7 +1780,7 @@ mod tests {
         let r = WhoisResponse::parse("google.pl", "whois.dns.pl", raw);
         assert_eq!(r.registrar.as_deref(), Some("MarkMonitor, Inc."));
         assert_eq!(r.dnssec.as_deref(), Some("Unsigned"));
-        let fmt = |d: Option<DateTime<Utc>>| d.map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string());
+        let fmt = |d: Option<Timestamp>| d.map(|d| d.strftime("%Y-%m-%d %H:%M:%S").to_string());
         assert_eq!(
             fmt(r.creation_date).as_deref(),
             Some("2002-09-19 13:00:00"),
@@ -2276,7 +2279,7 @@ Domain Status: clientTransferProhibited
     #[test]
     fn parse_date_handles_d_b_y_with_time() {
         let parsed = parse_date("15-Jan-2024 10:30:00").expect("should parse");
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         assert_eq!(parsed.year(), 2024);
         assert_eq!(parsed.month(), 1);
         assert_eq!(parsed.day(), 15);
@@ -2285,14 +2288,14 @@ Domain Status: clientTransferProhibited
     #[test]
     fn parse_date_handles_d_b_y_with_time_utc_suffix() {
         let parsed = parse_date("15-Jan-2024 10:30:00 UTC").expect("should parse");
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         assert_eq!(parsed.year(), 2024);
     }
 
     #[test]
     fn parse_date_still_handles_d_b_y_date_only() {
         let parsed = parse_date("15-Jan-2024").expect("should parse");
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         assert_eq!(parsed.year(), 2024);
     }
 
@@ -2305,7 +2308,7 @@ Domain Status: clientTransferProhibited
         // field is > 12 the date is unambiguously MDY and was previously
         // dropped (there was no %m/%d/%Y format). Recover it rather than
         // returning None.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let parsed = parse_date("02/13/2024").expect("unambiguous MDY should parse");
         assert_eq!(parsed.year(), 2024);
         assert_eq!(parsed.month(), 2);
@@ -2318,11 +2321,43 @@ Domain Status: clientTransferProhibited
         // <= 12) are interpreted day-first (the international norm), matching
         // the %d/%m/%Y format ordering. "06/07/2024" => 6 July 2024. The
         // month-first fallback must NOT change this.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let parsed = parse_date("06/07/2024").expect("should parse");
         assert_eq!(parsed.year(), 2024);
         assert_eq!(parsed.month(), 7);
         assert_eq!(parsed.day(), 6);
+    }
+
+    /// The RFC 3339 reader refuses a `Z` after a space, an unpadded field or
+    /// a named month; the value is still UTC and must not be dropped. These
+    /// spellings were read by chrono's lenient ISO 8601 reader before the
+    /// move to jiff.
+    #[test]
+    fn a_trailing_utc_designator_is_read_in_every_spelling() {
+        let fmt = |s: &str| parse_date(s).map(|d| d.to_string());
+        for spelling in [
+            "2024-01-15T10:30:00Z",
+            "2024-01-15 10:30:00Z",
+            "2024-01-15 10:30:00 Z",
+            "2024-01-15 10:30:00 UTC",
+            "2024-01-15 10:30:00 +0000",
+            "2024-1-15 10:30:00 UTC",
+            "15-Jan-2024 10:30:00 UTC",
+            "15-Jan-2024 10:30:00Z",
+        ] {
+            assert_eq!(
+                fmt(spelling).as_deref(),
+                Some("2024-01-15T10:30:00Z"),
+                "{spelling}"
+            );
+        }
+        assert_eq!(
+            fmt("2024-01-15 10:30:00.250 Z").as_deref(),
+            Some("2024-01-15T10:30:00.25Z")
+        );
+        // A `Z` is one designator, not a licence to stack them.
+        assert_eq!(fmt("2024-01-15 10:30:00ZZ"), None);
+        assert_eq!(fmt("2024-01-15 10:30:00Z+01:00"), None);
     }
 
     #[test]
@@ -2330,7 +2365,7 @@ Domain Status: clientTransferProhibited
         // One offset still shifts; a second one makes it not a date, rather
         // than recursing into the remainder (which `%z` would then accept).
         let one = parse_date("2024-01-15 10:30:00 +01").expect("single offset");
-        assert_eq!(one.to_rfc3339(), "2024-01-15T09:30:00+00:00");
+        assert_eq!(one.to_string(), "2024-01-15T09:30:00Z");
         assert_eq!(parse_date("2024-01-15 10:30:00+01:00+01:00"), None);
     }
 
@@ -2357,7 +2392,7 @@ Domain Status: clientTransferProhibited
     fn parse_date_with_order_disambiguates_month_first() {
         // The same ambiguous string reads differently per order hint:
         // day-first => 3 April; month-first (US) => 4 March.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let dmy = parse_date_with_order("03/04/2024", DateOrder::DayFirst).expect("parse");
         assert_eq!(
             (dmy.month(), dmy.day()),
@@ -2375,7 +2410,7 @@ Domain Status: clientTransferProhibited
     #[test]
     fn parse_date_with_order_unambiguous_is_order_independent() {
         // A field > 12 disambiguates the date regardless of the hint.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         for s in ["13/04/2024", "04/13/2024"] {
             for order in [DateOrder::DayFirst, DateOrder::MonthFirst] {
                 let d = parse_date_with_order(s, order).expect("parse");
@@ -2395,7 +2430,7 @@ Domain Status: clientTransferProhibited
         // because the sibling expiry "04/15/2034" is unambiguously month-first
         // (day 15). Registries are internally consistent, so one unambiguous
         // date reveals the order for the whole response (issue #47).
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let raw = "Creation Date: 03/04/2024\nRegistry Expiry Date: 04/15/2034\n";
         let r = make_response(raw);
         let creation = r.creation_date.expect("creation parsed");
@@ -2409,7 +2444,7 @@ Domain Status: clientTransferProhibited
     #[test]
     fn parse_internal_defaults_day_first_without_disambiguating_sibling() {
         // No unambiguous sibling → the documented day-first default holds.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let raw = "Creation Date: 06/07/2024\n";
         let r = make_response(raw);
         let creation = r.creation_date.expect("creation parsed");
@@ -2423,7 +2458,7 @@ Domain Status: clientTransferProhibited
     #[test]
     fn parse_date_handles_numeric_dates_with_time_of_day() {
         let fmt = |s: &str, order| {
-            parse_date_with_order(s, order).map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+            parse_date_with_order(s, order).map(|d| d.strftime("%Y-%m-%d %H:%M:%S").to_string())
         };
         let day_first = DateOrder::DayFirst;
         // Year-first (unambiguous).
@@ -2471,7 +2506,7 @@ Domain Status: clientTransferProhibited
     fn parse_internal_infers_order_from_sibling_with_time_of_day() {
         // A US-format registry that prints times: the unambiguous expiry
         // (day 15) still reveals month-first for the ambiguous creation date.
-        use chrono::Datelike;
+        use crate::dates::UtcFields as _;
         let raw = "Creation Date: 03/04/2024 10:00:00\n\
                    Registry Expiry Date: 04/15/2034 10:00:00\n";
         let r = make_response(raw);
@@ -2680,15 +2715,15 @@ Domain Status: clientTransferProhibited
         assert_eq!(r.nameservers, vec!["ns1.google.com", "ns2.google.com"]);
         let created = r.creation_date.expect("creation from Date de création");
         assert_eq!(
-            created.format("%Y-%m-%d").to_string(),
+            created.strftime("%Y-%m-%d").to_string(),
             "2023-06-06",
             "domain creation date"
         );
         let expires = r.expiration_date.expect("expiry from Date d'expiration");
-        assert_eq!(expires.format("%Y-%m-%d").to_string(), "2027-06-06");
+        assert_eq!(expires.strftime("%Y-%m-%d").to_string(), "2027-06-06");
         let updated = r.updated_date.expect("updated from Dernière modification");
         assert_eq!(
-            updated.format("%Y-%m-%d").to_string(),
+            updated.strftime("%Y-%m-%d").to_string(),
             "2026-05-12",
             "domain-level modification must win over the contact block's"
         );
@@ -2716,7 +2751,7 @@ Domain Status: clientTransferProhibited
                    First registration date:\n01.12.2003\n";
         let r = WhoisResponse::parse_internal("example.ch", "whois.nic.ch", raw);
         assert_eq!(
-            r.creation_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            r.creation_date.map(|d| d.strftime("%Y-%m-%d").to_string()),
             Some("2003-12-01".to_string())
         );
         // SWITCH's legacy free-text value is not a date and is not guessed at.
@@ -2992,8 +3027,8 @@ Name Server: ns2.example.com
     // Each body is trimmed from a live reply; the assertions name the fields
     // the generic parser used to miss.
 
-    fn ymd(dt: Option<DateTime<Utc>>) -> Option<String> {
-        dt.map(|d| d.format("%Y-%m-%d").to_string())
+    fn ymd(dt: Option<Timestamp>) -> Option<String> {
+        dt.map(|d| d.strftime("%Y-%m-%d").to_string())
     }
 
     #[test]
@@ -3271,8 +3306,8 @@ Name Server: ns2.example.com
     #[test]
     fn space_separated_fractional_seconds_parse() {
         // NIC.ar `changed: 2023-07-17 17:23:05.989470`
-        let d = parse_date("2023-07-17 17:23:05.989470").map(|d| d.to_rfc3339());
-        assert_eq!(d.as_deref(), Some("2023-07-17T17:23:05.989470+00:00"));
+        let d = parse_date("2023-07-17 17:23:05.989470").map(|d| d.to_string());
+        assert_eq!(d.as_deref(), Some("2023-07-17T17:23:05.98947Z"));
     }
 
     // ── ccTLD dates present in the reply but not read (issue #189) ──
@@ -3280,7 +3315,7 @@ Name Server: ns2.example.com
     fn dates(domain: &str, raw: &str) -> [Option<String>; 3] {
         let r = generic(domain, raw);
         [r.creation_date, r.expiration_date, r.updated_date]
-            .map(|d| d.map(|d| d.format("%Y-%m-%d %H:%M").to_string()))
+            .map(|d| d.map(|d| d.strftime("%Y-%m-%d %H:%M").to_string()))
     }
 
     fn some(s: &str) -> Option<String> {
@@ -3388,7 +3423,7 @@ Name Server: ns2.example.com
 
     #[test]
     fn trailing_utc_offsets_convert_to_utc() {
-        let fmt = |s: &str| parse_date(s).map(|d| d.format("%Y-%m-%d %H:%M").to_string());
+        let fmt = |s: &str| parse_date(s).map(|d| d.strftime("%Y-%m-%d %H:%M").to_string());
         // Hostmaster (.ua) `+03`, ATI (.tn) `GMT+1`, a negative and a minutes offset.
         assert_eq!(fmt("2007-10-04 13:40:19+03"), some("2007-10-04 10:40"));
         assert_eq!(fmt("14-07-2009 00:00:00 GMT+1"), some("2009-07-13 23:00"));
@@ -3664,7 +3699,7 @@ Name Server: ns2.example.com
     #[test]
     fn t_separated_fractional_seconds_parse() {
         let want = Some("2024-01-15T10:30:00".to_string());
-        let fmt = |d: Option<DateTime<Utc>>| d.map(|d| d.format("%Y-%m-%dT%H:%M:%S").to_string());
+        let fmt = |d: Option<Timestamp>| d.map(|d| d.strftime("%Y-%m-%dT%H:%M:%S").to_string());
         assert_eq!(
             fmt(parse_date("2024-01-15T10:30:00.000+0000")),
             want,
@@ -3698,14 +3733,14 @@ Name Server: ns2.example.com
     fn short_years_are_refused_and_chilean_zones_are_read() {
         assert_eq!(parse_date("31-12-25"), None);
         assert_eq!(parse_date("12-31-25"), None);
-        let fmt = |s: &str| parse_date(s).map(|d| d.to_rfc3339());
+        let fmt = |s: &str| parse_date(s).map(|d| d.to_string());
         assert_eq!(
             fmt("2002-10-22 17:48:23 CLST").as_deref(),
-            Some("2002-10-22T20:48:23+00:00")
+            Some("2002-10-22T20:48:23Z")
         );
         assert_eq!(
             fmt("2002-06-22 17:48:23 CLT").as_deref(),
-            Some("2002-06-22T21:48:23+00:00")
+            Some("2002-06-22T21:48:23Z")
         );
     }
 }

@@ -55,7 +55,7 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
     let mut rows = vec![
         ("registrar", or_dash(registrar)),
         ("organization", or_dash(result.organization())),
-        ("expires", or_dash(expiry.map(|d| d.date_naive()))),
+        ("expires", or_dash(expiry.map(|d| d.strftime("%Y-%m-%d")))),
         ("source", source_row),
     ];
     if let LookupResult::Available { data, .. } = result.as_ref() {

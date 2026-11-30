@@ -115,7 +115,7 @@ impl MarkdownFormatter {
                     i,
                     MdSafe(&cert.subject),
                     MdSafe(&cert.issuer),
-                    cert.valid_until.format("%Y-%m-%d"),
+                    cert.valid_until.strftime("%Y-%m-%d"),
                     key_info
                 ));
             }

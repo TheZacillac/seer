@@ -85,8 +85,7 @@ Created:                      2017-09-01\n";
     #[test]
     fn domain_dates_are_not_taken_from_contact_blocks() {
         let r = parse("nic.sk", "whois.sk-nic.sk", NIC_SK);
-        let ymd =
-            |d: Option<chrono::DateTime<chrono::Utc>>| d.map(|d| d.format("%Y-%m-%d").to_string());
+        let ymd = |d: Option<jiff::Timestamp>| d.map(|d| d.strftime("%Y-%m-%d").to_string());
         assert_eq!(ymd(r.creation_date).as_deref(), Some("2003-09-30"));
         assert_eq!(ymd(r.expiration_date).as_deref(), Some("2027-09-30"));
         assert_eq!(ymd(r.updated_date).as_deref(), Some("2026-09-08"));

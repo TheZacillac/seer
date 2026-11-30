@@ -59,8 +59,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Days, Utc};
 use futures::stream::{self, StreamExt};
+use jiff::{SignedDuration, Timestamp};
 use seer_core::whois::{all_tlds, get_whois_server};
 use seer_core::{
     DnsResolver, RdapClient, RdapResponse, RecordType, SeerError, WhoisClient, WhoisResponse,
@@ -263,7 +263,7 @@ fn norm(s: &str) -> String {
 
 /// Whether some common rendering of `date` (or the day either side, for a
 /// registry that prints local time) appears in the normalized raw reply.
-fn date_in_raw(raw: &str, date: DateTime<Utc>) -> bool {
+fn date_in_raw(raw: &str, date: Timestamp) -> bool {
     const FORMATS: &[&str] = &[
         "%Y-%m-%d",
         "%d.%m.%Y",
@@ -291,27 +291,27 @@ fn date_in_raw(raw: &str, date: DateTime<Utc>) -> bool {
         "%Y-%b-%d",
     ];
     // Nominet (.gg/.je) `24th April 1997`, `01st January`
-    let ordinal = |d: DateTime<Utc>| {
-        let suffix = match d.format("%d").to_string().as_str() {
+    let ordinal = |d: Timestamp| {
+        let suffix = match d.strftime("%d").to_string().as_str() {
             "01" | "21" | "31" => "st",
             "02" | "22" => "nd",
             "03" | "23" => "rd",
             _ => "th",
         };
         [
-            norm(&d.format(&format!("%d{suffix} %B %Y")).to_string()),
-            norm(&d.format(&format!("%-d{suffix} %B %Y")).to_string()),
+            norm(&d.strftime(&format!("%d{suffix} %B %Y")).to_string()),
+            norm(&d.strftime(&format!("%-d{suffix} %B %Y")).to_string()),
         ]
     };
     let days = [
         Some(date),
-        date.checked_sub_days(Days::new(1)),
-        date.checked_add_days(Days::new(1)),
+        date.checked_sub(SignedDuration::from_hours(24)).ok(),
+        date.checked_add(SignedDuration::from_hours(24)).ok(),
     ];
     days.into_iter().flatten().any(|d| {
         FORMATS
             .iter()
-            .map(|f| norm(&d.format(f).to_string()))
+            .map(|f| norm(&d.strftime(f).to_string()))
             .chain(ordinal(d))
             .any(|rendered| raw.contains(&rendered))
     })
@@ -339,7 +339,7 @@ fn unsourced(r: &WhoisResponse) -> Vec<String> {
     for (name, date) in dates {
         if let Some(d) = date {
             if !date_in_raw(&raw, d) {
-                out.push(format!("{name}={}", d.format("%Y-%m-%d")));
+                out.push(format!("{name}={}", d.strftime("%Y-%m-%d")));
             }
         }
     }
@@ -361,11 +361,11 @@ fn rdap_mismatches(w: &WhoisResponse, r: &RdapResponse) -> Vec<String> {
     ];
     for (name, wd, rd) in dates {
         if let (Some(wd), Some(rd)) = (wd, rd) {
-            if (wd - rd).num_hours().abs() > 36 {
+            if wd.duration_since(rd).as_hours().abs() > 36 {
                 out.push(format!(
                     "{name}: whois={} rdap={}",
-                    wd.format("%Y-%m-%d"),
-                    rd.format("%Y-%m-%d")
+                    wd.strftime("%Y-%m-%d"),
+                    rd.strftime("%Y-%m-%d")
                 ));
             }
         }

@@ -156,8 +156,8 @@ mod tests {
         ">>> Last update of WHOIS database: 2026-10-13T16:30:42.159104Z <<<\n",
     );
 
-    fn ymd(d: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
-        d.map(|d| d.format("%Y-%m-%d").to_string())
+    fn ymd(d: Option<jiff::Timestamp>) -> Option<String> {
+        d.map(|d| d.strftime("%Y-%m-%d").to_string())
     }
 
     #[test]

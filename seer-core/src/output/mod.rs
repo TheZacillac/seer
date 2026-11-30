@@ -118,7 +118,7 @@ pub use human::HumanFormatter;
 pub use json::JsonFormatter;
 pub use markdown::MarkdownFormatter;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::dns::{AuthenticationTier, PropagationResult, PropagationVerdict};
@@ -173,8 +173,8 @@ pub fn sanitize_line(s: &str) -> String {
 /// Whole days from now until `when` — see [`crate::dates::days_until`]: an
 /// expiry any time in the past is negative, so it never renders as
 /// "expires in 0 days".
-fn days_until(when: DateTime<Utc>) -> i64 {
-    crate::dates::days_until(when, Utc::now())
+fn days_until(when: Timestamp) -> i64 {
+    crate::dates::days_until(when, Timestamp::now())
 }
 
 /// `1 day` / `N days`.
@@ -283,9 +283,9 @@ pub(crate) fn dns_delegation_differs(ns: &crate::DnsNameservers) -> bool {
     !ns.in_sync && !ns.whois_lists_none()
 }
 
-/// Formats a [`TimeDelta`] as a compact duration (`Ns` / `Nm Ns` / `Nh Nm`).
-fn format_duration(duration: TimeDelta) -> String {
-    let total_secs = duration.num_seconds();
+/// Formats a [`SignedDuration`] as a compact duration (`Ns` / `Nm Ns` / `Nh Nm`).
+fn format_duration(duration: SignedDuration) -> String {
+    let total_secs = duration.as_secs();
     if total_secs < 60 {
         format!("{total_secs}s")
     } else if total_secs < 3600 {

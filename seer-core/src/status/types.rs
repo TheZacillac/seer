@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::caa::CaaPolicy;
@@ -48,9 +48,9 @@ pub struct CertificateInfo {
     /// Certificate subject (the domain it's issued for)
     pub subject: String,
     /// Certificate validity start date
-    pub valid_from: DateTime<Utc>,
+    pub valid_from: Timestamp,
     /// Certificate expiration date
-    pub valid_until: DateTime<Utc>,
+    pub valid_until: Timestamp,
     /// Days until certificate expires
     pub days_until_expiry: i64,
     /// Whether the certificate is currently valid
@@ -69,7 +69,7 @@ pub struct CertificateInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainExpiration {
     /// Domain expiration date
-    pub expiration_date: DateTime<Utc>,
+    pub expiration_date: Timestamp,
     /// Days until domain expires
     pub days_until_expiry: i64,
     /// Domain registrar name
@@ -170,12 +170,12 @@ mod tests {
 
     #[test]
     fn test_certificate_info_serialization() {
-        use chrono::Utc;
+        use jiff::Timestamp;
         let cert = CertificateInfo {
             issuer: "Let's Encrypt".to_string(),
             subject: "example.com".to_string(),
-            valid_from: Utc::now(),
-            valid_until: Utc::now(),
+            valid_from: Timestamp::now(),
+            valid_until: Timestamp::now(),
             days_until_expiry: 90,
             is_valid: true,
             hostname_verified: true,
