@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a
+  bare `Expiry` (`Expiry : 2027-01-30`), which no pattern read.
+- **WHOIS: Nominet (`.uk`) nameservers kept a trailing dot** when the reply
+  listed them fully qualified with glue addresses
+  (`dns1.nic.uk.  213.248.216.1`), so they never matched the same host from
+  RDAP or DNS. They now go through the shared nameserver cleaner.
+
 ## [0.60.0] - 2026-11-30
 
 ### Changed
