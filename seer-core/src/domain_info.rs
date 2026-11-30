@@ -592,6 +592,7 @@ mod tests {
             dnssec: Some("signedDelegation".to_string()),
             whois_server: "whois.example.com".to_string(),
             raw_response: "raw whois data".to_string(),
+            block: None,
         }
     }
 

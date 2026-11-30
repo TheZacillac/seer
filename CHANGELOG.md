@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "globalblock-unspecified", "source": "whois" | "rdap"}`; the verdict
   string (`availability_verdict` in `seer info`, the `Verdict` row of
   `seer lookup`) gains the value `blocked`. `seer whois` says so in place
-  of an empty record. The notice is read from the registry's WHOIS reply
+  of an empty record and carries the same `block` object in its JSON. The notice is read from the registry's WHOIS reply
   and from the `Blocked Domain` notice in its RDAP 404, so either leg
   alone is enough. Registries BSA calls "specialized" (`.de`, `.cn`)
   publish no notice and are not detected.
