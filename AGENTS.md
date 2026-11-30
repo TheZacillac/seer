@@ -206,7 +206,7 @@ informational coverage. Python test failures block merges like Rust ones.
   address/server is allowed; re-sending the same query is not. One
   deliberate exception: `resolver::lookup_with_tcp_fallback` asks once
   more over TCP when a lookup ends truncated (RFC 7766 §5), because
-  hickory-resolver 0.26.3 can abandon a truncated answer without doing so.
+  hickory-resolver 0.26.3–0.26.4 can abandon a truncated answer without doing so.
   It is a protocol step, not a retry — keep it to that single TCP query,
   route every hickory-resolver lookup that may draw a large answer through
   it (`resolve()`, the DNSSEC checker), and remove it when

@@ -1570,7 +1570,8 @@ mod tests {
     };
 
     fn txt(value: &str) -> MockReply {
-        MockReply::Answer(vec![RData::TXT(wire::TXT::new(vec![value.to_string()]))])
+        let txt = wire::TXT::try_new([value.as_bytes()].into_iter()).unwrap();
+        MockReply::Answer(vec![RData::TXT(txt)])
     }
 
     fn mx(preference: u16, exchange: &str) -> RData {

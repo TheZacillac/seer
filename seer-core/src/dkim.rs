@@ -217,12 +217,8 @@ mod tests {
 
     /// A TXT answer split into 255-byte character-strings, as DNS requires.
     fn txt(value: &str) -> MockReply {
-        let chunks = value
-            .as_bytes()
-            .chunks(255)
-            .map(|c| String::from_utf8(c.to_vec()).unwrap())
-            .collect();
-        MockReply::Answer(vec![RData::TXT(wire::TXT::new(chunks))])
+        let txt = wire::TXT::try_new(value.as_bytes().chunks(255)).unwrap();
+        MockReply::Answer(vec![RData::TXT(txt)])
     }
 
     fn key(state: &SelectorState) -> (DkimKeyType, Option<u32>, bool) {
