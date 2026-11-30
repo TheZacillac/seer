@@ -39,7 +39,7 @@ in `seer-core`. The other four parse input, call core and present results.
 |------|-------|
 | Registration | `lookup.rs` (RDAP-first, WHOIS fallback), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
 | DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
-| Probes | `ssl.rs` + `tls.rs` (inspection-only rustls), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs` |
+| Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs` |
 | Assessment | `audit/` (finding model, scorer, `CHECKS` adapters), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
 | Infra | `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging.rs`, `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |

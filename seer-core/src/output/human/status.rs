@@ -138,6 +138,14 @@ impl HumanFormatter {
         }
 
         rows.opt("Protocol", &report.protocol_version);
+        if let Some(summary) = report.legacy_tls.summary() {
+            let summary = if report.legacy_tls.accepted().is_empty() {
+                self.success(&summary)
+            } else {
+                self.error(&summary)
+            };
+            rows.kv("Legacy TLS", summary);
+        }
         if !report.san_names.is_empty() {
             let sans: Vec<String> = report.san_names.iter().map(|s| sanitize_line(s)).collect();
             rows.kv("SANs", self.value(&sans.join(", ")));

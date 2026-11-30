@@ -56,7 +56,7 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 
 **🛡️ Security & Health**
 - **Domain Status** — HTTP status, title, SSL, and expiration
-- **SSL Chain Inspection** — full chain, SANs, key details, validity
+- **SSL Chain Inspection** — full chain, SANs, key details, validity, legacy TLS 1.0/1.1 support
 - **CAA Policy** — who may issue certs, vs. actual issuer
 - **Email Posture** — SPF, DMARC, MTA-STS, TLS-RPT, BIMI, and DANE checks
 - **Security Audit** — one graded A+–F assessment across email, web, TLS, DNS, takeover and registration, with a CI gate
@@ -309,7 +309,8 @@ evidence behind it and a remediation hint:
 - **Email** — SPF, DMARC, DKIM (common selectors are probed), MX hosts
   (aliases, hosts with no address), MTA-STS, TLS-RPT, DANE, BIMI
 - **Web** — security headers, cookie flags, HTTP-to-HTTPS redirect, `security.txt`
-- **TLS** — certificate chain and expiry, CAA
+- **TLS** — certificate chain and expiry, deprecated protocol versions
+  (TLS 1.0/1.1), CAA
 - **DNS** — DNSSEC, delegation health, nameservers that all sit in one network
 - **Takeover** — dangling-CNAME exposure of the apex and `www`
 - **Registration** — whether the name is registered at all, expiry and registrar locks

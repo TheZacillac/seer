@@ -1,7 +1,10 @@
 //! SSL certificate chain inspection.
 //!
 //! Provides detailed SSL/TLS certificate information including the certificate
-//! chain, Subject Alternative Names (SANs), key details, and validity status.
+//! chain, Subject Alternative Names (SANs), key details, and validity status,
+//! plus whether the server still accepts TLS 1.0 or 1.1
+//! ([`SslReport::legacy_tls`], probed alongside the handshake by
+//! `legacy_tls`).
 //!
 //! Retry boundary (deliberate): single-attempt, like [`crate::status`] — a
 //! certificate inspection is a point-in-time observation, and retrying would
@@ -19,6 +22,7 @@ use x509_parser::prelude::*;
 use crate::caa::{self, CaaPolicy};
 use crate::dns::DnsResolver;
 use crate::error::{Result, SeerError};
+use crate::legacy_tls::LegacyTls;
 use crate::net::resolve_public_host;
 use crate::tls::PresentedChain;
 use crate::validation::normalize_host;
@@ -176,6 +180,10 @@ pub struct SslReport {
     /// and algorithms.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<CertWarning>,
+    /// Whether the server still accepts the deprecated TLS 1.0 and 1.1
+    /// (RFC 8996). A version is `null` when its probe got no usable answer.
+    #[serde(default)]
+    pub legacy_tls: LegacyTls,
 }
 
 /// Severity of a [`CertWarning`].
@@ -339,10 +347,14 @@ impl SslChecker {
         // Handshake against the pre-resolved (SSRF-vetted) addresses so DNS
         // cannot rebind between validation and connect. Any presented chain
         // is accepted so broken certificates can still be inspected.
-        let presented =
-            crate::tls::inspect(&domain, &socket_addrs, self.timeout, SeerError::SslError).await?;
+        // The legacy-version probe runs beside it on the same addresses; it
+        // never fails the report.
+        let (presented, legacy_tls) = tokio::join!(
+            crate::tls::inspect(&domain, &socket_addrs, self.timeout, SeerError::SslError),
+            crate::legacy_tls::probe(&domain, &socket_addrs, self.timeout),
+        );
 
-        build_report(domain, presented, caa_policy)
+        build_report(domain, presented?, caa_policy, legacy_tls)
     }
 }
 
@@ -352,6 +364,7 @@ fn build_report(
     domain: String,
     presented: PresentedChain,
     mut caa_policy: CaaPolicy,
+    legacy_tls: LegacyTls,
 ) -> Result<SslReport> {
     // Parse leaf certificate with x509-parser
     let (_, x509) = X509Certificate::from_der(&presented.leaf)
@@ -408,6 +421,7 @@ fn build_report(
         days_until_expiry,
         caa: Some(caa_policy),
         warnings,
+        legacy_tls,
     })
 }
 
@@ -602,7 +616,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let report = build_report("chain.test".to_string(), presented, CaaPolicy::empty()).unwrap();
+        let report = build_report(
+            "chain.test".to_string(),
+            presented,
+            CaaPolicy::empty(),
+            LegacyTls::default(),
+        )
+        .unwrap();
 
         let subjects: Vec<&str> = report.chain.iter().map(|c| c.subject.as_str()).collect();
         assert_eq!(subjects, ["CN=chain.test", "CN=Seer Test CA"]);
@@ -626,8 +646,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let report =
-            build_report("weak-rsa.test".to_string(), presented, CaaPolicy::empty()).unwrap();
+        let report = build_report(
+            "weak-rsa.test".to_string(),
+            presented,
+            CaaPolicy::empty(),
+            LegacyTls::default(),
+        )
+        .unwrap();
 
         assert_eq!(report.chain[0].key_type.as_deref(), Some("RSA"));
         assert_eq!(report.chain[0].key_bits, Some(1024));
@@ -664,6 +689,7 @@ mod tests {
             days_until_expiry: 90,
             caa: None,
             warnings: vec![],
+            legacy_tls: LegacyTls::default(),
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("example.com"));
@@ -799,8 +825,13 @@ mod tests {
             intermediates: vec![],
             protocol: None,
         };
-        let report =
-            build_report("victim.example".to_string(), presented, CaaPolicy::empty()).unwrap();
+        let report = build_report(
+            "victim.example".to_string(),
+            presented,
+            CaaPolicy::empty(),
+            LegacyTls::default(),
+        )
+        .unwrap();
         assert!(report.hostname_verified);
         assert_eq!(report.san_names, ["203.0.113.7"]);
     }
