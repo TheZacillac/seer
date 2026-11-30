@@ -79,7 +79,7 @@ seer_delegation to check parent vs child NS records.
 - Security: seer_audit for an overall answer — one graded (A+ to F) report \
 with findings, evidence and fixes across email, web, TLS, DNS, takeover and \
 registration; checks it could not run are listed as incomplete, not failed. \
-For one layer in depth: seer_posture (SPF, DMARC, MTA-STS, BIMI, DANE), \
+For one layer in depth: seer_posture (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE), \
 seer_headers, seer_ssl, seer_takeover, seer_confusables (look-alike domains).
 - Many domains: use the seer_bulk_* tools (up to {MAX_BULK_DOMAINS} names) \
 rather than one call per domain.
@@ -644,9 +644,10 @@ _TOOLS: dict[str, _Tool] = {
         _single("caa"),
     ),
     "seer_posture": _Tool(
-        "Inspect a domain's email/DNS security posture: SPF, DMARC, MTA-STS, BIMI, and "
-        "DANE (TLSA), with per-mechanism verdicts and advisories. A lax/absent DMARC "
-        "means the domain is spoofable.",
+        "Inspect a domain's email/DNS security posture: SPF, DMARC, MTA-STS, TLS-RPT, "
+        "BIMI, and DANE (TLSA), with per-mechanism verdicts and advisories, plus MX hosts "
+        "that are aliases or resolve to nothing. A lax/absent DMARC means the domain is "
+        "spoofable.",
         _DOMAIN_SCHEMA,
         _single("posture"),
     ),
@@ -660,8 +661,9 @@ _TOOLS: dict[str, _Tool] = {
     ),
     "seer_audit": _Tool(
         "Graded security audit of a domain. Runs email (SPF, DMARC, DKIM selector probing, "
-        "MTA-STS, DANE, BIMI), web (security headers, cookies, HTTP-to-HTTPS redirect, "
-        "security.txt), TLS (certificate, CAA), DNS (DNSSEC, delegation), takeover (apex and "
+        "MX hosts, MTA-STS, TLS-RPT, DANE, BIMI), web (security headers, cookies, "
+        "HTTP-to-HTTPS redirect, security.txt), TLS (certificate, CAA), DNS (DNSSEC, "
+        "delegation, nameserver network diversity), takeover (apex and "
         "www) and registration (expiry, registrar locks) checks, and returns findings with "
         "severity, evidence and remediation plus an A+ to F grade per category and overall. "
         "A critical finding caps the overall grade at F, a high one at C. Checks that could "

@@ -150,6 +150,7 @@ impl HumanFormatter {
                 .as_deref(),
         ));
         out.push(line("MTA-STS", posture.mta_sts.verdict, None));
+        out.push(line("TLS-RPT", posture.tls_rpt.verdict, None));
         out.push(line("BIMI", posture.bimi.verdict, None));
         out.push(line(
             "DANE",

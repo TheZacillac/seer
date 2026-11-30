@@ -1,15 +1,16 @@
 //! Email / DNS security-posture inspection.
 //!
 //! Resolves and interprets the DNS-published mail-security policies for a
-//! domain — SPF, DMARC, MTA-STS, BIMI, and DANE (TLSA) — and returns a
-//! per-mechanism verdict with advisory notes. A lax or absent DMARC policy is
+//! domain — SPF, DMARC, MTA-STS, TLS-RPT, BIMI, and DANE (TLSA) — and returns
+//! a per-mechanism verdict with advisory notes. A lax or absent DMARC policy is
 //! the single strongest signal that a domain is spoofable, which directly feeds
 //! phishing-risk assessment.
 //!
 //! This mirrors [`crate::caa`]'s tree-walk-plus-advisory shape and reuses the
 //! [`DnsResolver`] TXT/MX/TLSA path — no new network protocol. The follow-up
 //! lookups the RFCs require (SPF `redirect=`, DMARC's organizational-domain
-//! fallback, DANE at the MX hosts) are DNS-only and bounded. All parsing is
+//! fallback, DANE at the MX hosts) and the MX hosts' own address and alias
+//! lookups ([`EmailPosture::mx_issues`]) are DNS-only and bounded. All parsing is
 //! pure and unit-tested; only the record fetch is async.
 //!
 //! Beyond verdicts and notes, the result carries structured signals for
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dns::{DnsResolver, RecordData, RecordType};
+use crate::dns::{DnsResolver, DnsStatus, RecordData, RecordType};
 use crate::error::Result;
 use crate::validation::{normalize_domain, normalize_host};
 
@@ -157,6 +158,67 @@ pub struct MtaStsPolicy {
     pub verdict: PostureVerdict,
 }
 
+/// SMTP TLS Reporting posture (RFC 8460): where senders report MTA-STS and
+/// DANE delivery failures. Without it those failures are silent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TlsRptPolicy {
+    /// A `v=TLSRPTv1` record is published (usable or not).
+    pub present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+    /// Report (`rua=`) destinations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub report_uris: Vec<String>,
+    /// `Present` only for one record with a `rua=` destination: senders
+    /// ignore several records, or one without `rua=` (RFC 8460 §3), and
+    /// those grade `Absent`.
+    pub verdict: PostureVerdict,
+}
+
+impl Default for TlsRptPolicy {
+    /// Not looked up (a report stored before TLS-RPT was checked).
+    fn default() -> Self {
+        Self {
+            present: false,
+            record: None,
+            report_uris: Vec::new(),
+            verdict: PostureVerdict::Unknown,
+        }
+    }
+}
+
+/// What is wrong with one MX host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MxIssueKind {
+    /// The host is a CNAME alias, which RFC 2181 §10.3 forbids for an MX
+    /// target; some senders refuse to deliver to it.
+    Alias,
+    /// The host has no A or AAAA record, so nothing can deliver to it.
+    Unresolvable,
+    /// A lookup for the host failed, so its state is not known.
+    LookupFailed,
+}
+
+impl MxIssueKind {
+    /// Short plain-English description, for notes and evidence lines.
+    pub fn describe(self) -> &'static str {
+        match self {
+            MxIssueKind::Alias => "is a CNAME alias (RFC 2181 §10.3 forbids it for an MX target)",
+            MxIssueKind::Unresolvable => "has no A or AAAA record",
+            MxIssueKind::LookupFailed => "could not be looked up",
+        }
+    }
+}
+
+/// One MX host with a problem (see [`EmailPosture::mx_issues`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MxIssue {
+    /// The MX host (lowercase, no trailing dot).
+    pub host: String,
+    pub kind: MxIssueKind,
+}
+
 /// BIMI posture.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BimiPolicy {
@@ -207,12 +269,20 @@ pub struct EmailPosture {
     pub spf: SpfPolicy,
     pub dmarc: DmarcPolicy,
     pub mta_sts: MtaStsPolicy,
+    /// SMTP TLS Reporting (`_smtp._tls`).
+    #[serde(default)]
+    pub tls_rpt: TlsRptPolicy,
     pub bimi: BimiPolicy,
     pub dane: DanePolicy,
     /// MX state, read once for DANE and reused by consumers (the audit's
     /// "receives mail?" questions).
     #[serde(default)]
     pub mx: MailExchangers,
+    /// MX hosts that are aliases, resolve to nothing, or could not be
+    /// checked (the first five in preference order).
+    /// Empty when every checked host is sound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mx_issues: Vec<MxIssue>,
     /// Human-readable advisory findings (e.g. "domain is spoofable").
     pub notes: Vec<String>,
 }
@@ -230,8 +300,9 @@ const MAX_SPF_LOOKUPS: usize = 10;
 /// (the walk also never leaves the organizational domain).
 const MAX_DMARC_WALK: usize = 7;
 
-/// Maximum MX hosts (in preference order) probed for SMTP DANE records.
-const MAX_DANE_MX_HOSTS: usize = 5;
+/// Maximum MX hosts (in preference order) probed for SMTP DANE records and
+/// for their own address and alias records.
+const MAX_MX_HOSTS: usize = 5;
 
 // --- Pure parsers -------------------------------------------------------
 
@@ -792,6 +863,62 @@ fn build_mta_sts(txt: &TxtLookup) -> MtaStsPolicy {
     }
 }
 
+/// Assembles the TLS-RPT policy from the TXT set at `_smtp._tls.<domain>`.
+/// Senders treat several records, or one without `rua=`, as no TLS-RPT at
+/// all (RFC 8460 §3).
+fn build_tls_rpt(txt: &TxtLookup) -> Assessed<TlsRptPolicy> {
+    let policy = |present, record: Option<&str>, report_uris, verdict| TlsRptPolicy {
+        present,
+        record: record.map(str::to_string),
+        report_uris,
+        verdict,
+    };
+    let Ok(txt) = txt else {
+        return Assessed {
+            policy: TlsRptPolicy::default(),
+            notes: vec!["TLS-RPT lookup failed — its state is unknown.".to_string()],
+        };
+    };
+    match select(txt, "v=TLSRPTv1", true) {
+        Selection::None => Assessed {
+            policy: policy(false, None, Vec::new(), PostureVerdict::Absent),
+            notes: Vec::new(),
+        },
+        Selection::Multiple(count) => Assessed {
+            policy: policy(true, None, Vec::new(), PostureVerdict::Absent),
+            notes: vec![format!(
+                "{count} TLS-RPT records — senders ignore TLS-RPT when more than one is \
+                 published (RFC 8460 §3). Publish exactly one."
+            )],
+        },
+        Selection::One(record) => {
+            let report_uris: Vec<String> = parse_tag_value(record)
+                .get("rua")
+                .map(|rua| {
+                    rua.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if report_uris.is_empty() {
+                Assessed {
+                    policy: policy(true, Some(record), report_uris, PostureVerdict::Absent),
+                    notes: vec![
+                        "TLS-RPT record has no rua= destination — senders ignore it (RFC 8460 §3)."
+                            .to_string(),
+                    ],
+                }
+            } else {
+                Assessed {
+                    policy: policy(true, Some(record), report_uris, PostureVerdict::Present),
+                    notes: Vec::new(),
+                }
+            }
+        }
+    }
+}
+
 fn build_bimi(txt: &TxtLookup) -> BimiPolicy {
     let absent = |verdict| BimiPolicy {
         present: false,
@@ -873,8 +1000,10 @@ fn build_notes(
     spf: &Assessed<SpfPolicy>,
     dmarc: &Assessed<DmarcPolicy>,
     mta_sts: &MtaStsPolicy,
+    tls_rpt: &Assessed<TlsRptPolicy>,
     bimi: &BimiPolicy,
     dane: &DanePolicy,
+    mx_issues: &[MxIssue],
 ) -> Vec<String> {
     let mut notes = dmarc.notes.clone();
     notes.extend(spf.notes.iter().cloned());
@@ -902,6 +1031,22 @@ fn build_notes(
             .flatten()
             .map(str::to_string),
     );
+    notes.extend(tls_rpt.notes.iter().cloned());
+    // Reporting only matters once there is a policy to report on.
+    let smtp_dane = dane.records.iter().any(|r| r.scope.starts_with("_25._tcp"));
+    if tls_rpt.policy.verdict == PostureVerdict::Absent
+        && !tls_rpt.policy.present
+        && (mta_sts.present || smtp_dane)
+    {
+        notes.push(
+            "TLS-RPT is not configured — MTA-STS/DANE delivery failures go unreported.".to_string(),
+        );
+    }
+    notes.extend(
+        mx_issues
+            .iter()
+            .map(|issue| format!("MX host {} {}.", issue.host, issue.kind.describe())),
+    );
     notes
 }
 
@@ -923,6 +1068,17 @@ impl Dns<'_> {
     ) -> Result<Vec<crate::dns::DnsRecord>> {
         self.resolver
             .resolve(name, record_type, self.nameserver)
+            .await
+    }
+
+    /// The server's own answer for `name` (status and CNAME chain kept).
+    async fn query(
+        &self,
+        name: &str,
+        record_type: RecordType,
+    ) -> Result<crate::dns::DnsQueryResult> {
+        self.resolver
+            .query_unprobed(name, record_type, self.nameserver)
             .await
     }
 
@@ -1149,8 +1305,94 @@ fn mail_exchangers(mx: &Result<Vec<crate::dns::DnsRecord>>) -> MailExchangers {
     MailExchangers::Hosts(hosts.into_iter().map(|(_, h)| h).collect())
 }
 
+/// What one address query for an MX host showed.
+struct AddressAnswer {
+    /// Records of the queried type came back; `None` when the query failed
+    /// or the server answered with an error code.
+    has_address: Option<bool>,
+    /// The answer starts with a CNAME: the host is an alias.
+    alias: bool,
+}
+
+impl AddressAnswer {
+    fn read(result: Result<crate::dns::DnsQueryResult>) -> Self {
+        let failed = Self {
+            has_address: None,
+            alias: false,
+        };
+        let Ok(answer) = result else {
+            return failed;
+        };
+        // Only NOERROR and NXDOMAIN say anything about the name.
+        if !matches!(answer.status, DnsStatus::NoError | DnsStatus::NxDomain) {
+            return failed;
+        }
+        let has_address = answer.records().next().is_some();
+        let alias = answer.cname_chain().next().is_some();
+        Self {
+            has_address: Some(has_address),
+            alias,
+        }
+    }
+}
+
+/// Checks the first [`MAX_MX_HOSTS`] MX hosts for the two faults that stop
+/// delivery: a host that is a CNAME alias, and one with no address record.
+/// All lookups run concurrently; a host is reported once, by its worst
+/// fault. A failed lookup is reported as such, never as a fault.
+///
+/// The alias is read from the address answers' own CNAME chain. Asking for
+/// the CNAME type instead is not reliable: Exchange Online's servers answer
+/// that query with SERVFAIL for a host that has none.
+async fn mx_host_issues(dns: Dns<'_>, mx: &MailExchangers) -> Vec<MxIssue> {
+    let MailExchangers::Hosts(hosts) = mx else {
+        return Vec::new();
+    };
+    let checks = hosts.iter().take(MAX_MX_HOSTS).map(|host| async move {
+        let (a, aaaa) = tokio::join!(
+            Box::pin(dns.query(host, RecordType::A)),
+            Box::pin(dns.query(host, RecordType::AAAA)),
+        );
+        let (a, aaaa) = (AddressAnswer::read(a), AddressAnswer::read(aaaa));
+        // Either answer shows the chain; with neither, the alias is unknown.
+        let alias = if a.alias || aaaa.alias {
+            Some(true)
+        } else if a.has_address.is_some() || aaaa.has_address.is_some() {
+            Some(false)
+        } else {
+            None
+        };
+        let kind = mx_issue_kind(a.has_address, aaaa.has_address, alias)?;
+        Some(MxIssue {
+            host: host.clone(),
+            kind,
+        })
+    });
+    futures::future::join_all(checks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Classifies one MX host from its lookups: `Some(true)` = found (an
+/// address of that family, a CNAME at the host), `Some(false)` = answered
+/// with none, `None` = not known.
+fn mx_issue_kind(a: Option<bool>, aaaa: Option<bool>, cname: Option<bool>) -> Option<MxIssueKind> {
+    let has_address = a == Some(true) || aaaa == Some(true);
+    if !has_address && a == Some(false) && aaaa == Some(false) {
+        Some(MxIssueKind::Unresolvable)
+    } else if cname == Some(true) {
+        Some(MxIssueKind::Alias)
+    } else if !has_address || cname.is_none() {
+        Some(MxIssueKind::LookupFailed)
+    } else {
+        None
+    }
+}
+
 /// SMTP DANE records per RFC 7672 §2.2: TLSA lives at `_25._tcp.<MX host>`,
-/// not at the mail domain. Probes the first [`MAX_DANE_MX_HOSTS`] exchanges
+/// not at the mail domain. Probes the first [`MAX_MX_HOSTS`] exchanges
 /// (preference order) concurrently; a domain with no MX falls back to its
 /// implicit MX, the domain itself (RFC 5321 §5.1). A null MX (RFC 7505)
 /// accepts no mail, so there is nothing to pin. A failed MX lookup leaves
@@ -1185,7 +1427,7 @@ async fn smtp_tlsa_records(
     } else {
         hosts
             .into_iter()
-            .take(MAX_DANE_MX_HOSTS)
+            .take(MAX_MX_HOSTS)
             .map(|host| {
                 let owner = format!("_25._tcp.{host}");
                 (owner.clone(), owner)
@@ -1234,16 +1476,18 @@ pub async fn lookup_email_posture(
 
     let dmarc_name = format!("_dmarc.{domain}");
     let mta_sts_name = format!("_mta-sts.{domain}");
+    let tls_rpt_name = format!("_smtp._tls.{domain}");
     let bimi_name = format!("default._bimi.{domain}");
     let https_tlsa_name = format!("_443._tcp.{domain}");
 
     // Resolve every independent record set concurrently. Futures are boxed so
     // the combined `join!` frame stays small (avoids the large-future debug
     // stack pressure seen in diff.rs).
-    let (apex_txt, dmarc, mta_sts, bimi, mx, https_tlsa) = tokio::join!(
+    let (apex_txt, dmarc, mta_sts, tls_rpt, bimi, mx, https_tlsa) = tokio::join!(
         Box::pin(dns.txt(&domain)),
         Box::pin(dns.txt(&dmarc_name)),
         Box::pin(dns.txt(&mta_sts_name)),
+        Box::pin(dns.txt(&tls_rpt_name)),
         Box::pin(dns.txt(&bimi_name)),
         Box::pin(dns.resolve(&domain, RecordType::MX)),
         Box::pin(dns.resolve(&https_tlsa_name, RecordType::TLSA)),
@@ -1252,12 +1496,13 @@ pub async fn lookup_email_posture(
     let mx_state = mail_exchangers(&mx);
 
     // Second round: steps that depend on a first-round answer (SPF redirect
-    // and lookup count, DMARC inheritance, TLSA at the MX hosts), again
-    // concurrently.
-    let (spf, dmarc_discovery, mut tlsa) = tokio::join!(
+    // and lookup count, DMARC inheritance, TLSA at the MX hosts, the MX
+    // hosts' own records), again concurrently.
+    let (spf, dmarc_discovery, mut tlsa, mx_issues) = tokio::join!(
         Box::pin(assess_spf(dns, &apex_txt)),
         Box::pin(discover_dmarc(dns, &domain, dmarc)),
         Box::pin(smtp_tlsa_records(dns, &domain, mx)),
+        Box::pin(mx_host_issues(dns, &mx_state)),
     );
     match https_tlsa {
         Ok(set) => tlsa.sets.push(("_443._tcp".to_string(), set)),
@@ -1266,18 +1511,21 @@ pub async fn lookup_email_posture(
 
     let dmarc = build_dmarc(&domain, &dmarc_discovery);
     let mta_sts = build_mta_sts(&mta_sts);
+    let tls_rpt = build_tls_rpt(&tls_rpt);
     let bimi = build_bimi(&bimi);
     let dane = build_dane(&tlsa);
-    let notes = build_notes(&spf, &dmarc, &mta_sts, &bimi, &dane);
+    let notes = build_notes(&spf, &dmarc, &mta_sts, &tls_rpt, &bimi, &dane, &mx_issues);
 
     Ok(EmailPosture {
         domain,
         spf: spf.policy,
         dmarc: dmarc.policy,
         mta_sts,
+        tls_rpt: tls_rpt.policy,
         bimi,
         dane,
         mx: mx_state,
+        mx_issues,
         notes,
     })
 }
@@ -1552,7 +1800,13 @@ mod tests {
         let dmarc = build_dmarc("x.test", &DmarcDiscovery::NotFound);
         let mta = build_mta_sts(&Ok(Vec::new()));
         let dane = build_dane(&TlsaSets::default());
-        let notes = build_notes(&spf, &dmarc, &mta, &build_bimi(&Ok(Vec::new())), &dane);
+        let tls_rpt = build_tls_rpt(&Ok(Vec::new()));
+        let bimi = build_bimi(&Ok(Vec::new()));
+        let notes = build_notes(&spf, &dmarc, &mta, &tls_rpt, &bimi, &dane, &[]);
+        assert!(
+            !notes.iter().any(|n| n.contains("TLS-RPT")),
+            "nothing to report on without MTA-STS or DANE: {notes:?}"
+        );
         assert!(notes[0].contains("No DMARC"), "DMARC first: {notes:?}");
         assert!(notes.iter().any(|n| n.contains("No SPF")));
         assert!(notes.iter().any(|n| n.contains("MTA-STS")));
@@ -1613,6 +1867,146 @@ mod tests {
             posture.mx,
             MailExchangers::Hosts(vec!["mx1.mail.test".into(), "mx2.mail.test".into()])
         );
+    }
+
+    #[test]
+    fn tls_rpt_needs_exactly_one_record_with_a_destination() {
+        let build = |txts: &[&str]| build_tls_rpt(&Ok(strings(txts)));
+
+        let ok = build(&[
+            "unrelated",
+            "v=TLSRPTv1; rua=mailto:a@x.test, https://r.x.test/v1",
+        ]);
+        assert_eq!(ok.policy.verdict, PostureVerdict::Present);
+        assert_eq!(
+            ok.policy.report_uris,
+            strings(&["mailto:a@x.test", "https://r.x.test/v1"])
+        );
+        assert!(ok.notes.is_empty());
+
+        let none = build(&["v=spf1 -all"]);
+        assert!(!none.policy.present);
+        assert_eq!(none.policy.verdict, PostureVerdict::Absent);
+
+        // Senders ignore both of these (RFC 8460 §3): published, not usable.
+        for txts in [
+            &["v=TLSRPTv1"][..],
+            &[
+                "v=TLSRPTv1; rua=mailto:a@x.test",
+                "v=TLSRPTv1; rua=mailto:b@x.test",
+            ],
+        ] {
+            let ignored = build(txts);
+            assert!(ignored.policy.present, "{txts:?}");
+            assert_eq!(ignored.policy.verdict, PostureVerdict::Absent, "{txts:?}");
+            assert_eq!(ignored.notes.len(), 1, "{txts:?}");
+        }
+
+        let failed = build_tls_rpt(&Err("timeout".into()));
+        assert_eq!(failed.policy.verdict, PostureVerdict::Unknown);
+    }
+
+    #[test]
+    fn mx_issue_classification() {
+        use MxIssueKind::*;
+        let (found, none, failed) = (Some(true), Some(false), None);
+        // A sound host: an address, and answered "no CNAME".
+        assert_eq!(mx_issue_kind(found, none, none), None);
+        assert_eq!(mx_issue_kind(none, found, none), None);
+        // One family failing does not matter once the other has an address.
+        assert_eq!(mx_issue_kind(found, failed, none), None);
+        assert_eq!(mx_issue_kind(none, none, none), Some(Unresolvable));
+        assert_eq!(mx_issue_kind(found, none, found), Some(Alias));
+        // A dangling alias is reported by its worse fault.
+        assert_eq!(mx_issue_kind(none, none, found), Some(Unresolvable));
+        // Unknown is never a fault.
+        assert_eq!(mx_issue_kind(failed, none, none), Some(LookupFailed));
+        assert_eq!(mx_issue_kind(failed, failed, failed), Some(LookupFailed));
+        assert_eq!(mx_issue_kind(found, found, failed), Some(LookupFailed));
+    }
+
+    /// TLS-RPT is read at `_smtp._tls`, and each MX host is checked for an
+    /// address and for being an alias.
+    #[tokio::test]
+    async fn tls_rpt_and_mx_host_faults_are_reported() {
+        use crate::dns::test_support::{a_rdata, cname_rdata, record};
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("mail.test", WireType::MX) => MockReply::Answer(vec![
+                mx(10, "ok.mail.test."),
+                mx(20, "alias.mail.test."),
+                mx(30, "gone.mail.test."),
+                mx(40, "flaky.mail.test."),
+            ]),
+            ("_mta-sts.mail.test", WireType::TXT) => txt("v=STSv1; id=1"),
+            ("_smtp._tls.mail.test", WireType::TXT) => txt("v=TLSRPTv1; rua=mailto:t@mail.test"),
+            ("ok.mail.test", WireType::A) => MockReply::Answer(vec![a_rdata([192, 0, 2, 1])]),
+            // As a recursive resolver relays an alias: the chain, then the
+            // target's address.
+            ("alias.mail.test", WireType::A) => MockReply::Records(vec![
+                record("alias.mail.test.", 60, cname_rdata("ok.mail.test.")),
+                record("ok.mail.test.", 60, a_rdata([192, 0, 2, 1])),
+            ]),
+            // Regression: asking for the CNAME type drew SERVFAIL from
+            // Exchange Online for a host without one, so a sound host read
+            // as "could not be looked up". The type is no longer asked.
+            (_, WireType::CNAME) => MockReply::Rcode(ResponseCode::ServFail),
+            ("gone.mail.test", _) => MockReply::NxDomain,
+            ("flaky.mail.test", _) => MockReply::Rcode(ResponseCode::ServFail),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let posture = lookup_email_posture(&mock_dns_resolver_default(port), "mail.test", None)
+            .await
+            .unwrap();
+        assert_eq!(posture.tls_rpt.verdict, PostureVerdict::Present);
+        assert_eq!(
+            posture.tls_rpt.report_uris,
+            strings(&["mailto:t@mail.test"])
+        );
+        let issue = |host: &str, kind| MxIssue {
+            host: host.into(),
+            kind,
+        };
+        assert_eq!(
+            posture.mx_issues,
+            vec![
+                issue("alias.mail.test", MxIssueKind::Alias),
+                issue("gone.mail.test", MxIssueKind::Unresolvable),
+                issue("flaky.mail.test", MxIssueKind::LookupFailed),
+            ]
+        );
+        assert!(
+            posture.notes.iter().any(|n| n.contains("gone.mail.test")),
+            "{:?}",
+            posture.notes
+        );
+        assert!(!posture.notes.iter().any(|n| n.contains("TLS-RPT")));
+    }
+
+    /// MTA-STS without TLS-RPT draws the advisory; a failed TLS-RPT lookup
+    /// is unknown, not absent.
+    #[tokio::test]
+    async fn missing_and_failed_tls_rpt_are_distinguished() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("_mta-sts.a.test" | "_mta-sts.b.test", WireType::TXT) => txt("v=STSv1; id=1"),
+            ("_smtp._tls.b.test", WireType::TXT) => MockReply::Rcode(ResponseCode::ServFail),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let resolver = mock_dns_resolver_default(port);
+        let a = lookup_email_posture(&resolver, "a.test", None)
+            .await
+            .unwrap();
+        assert_eq!(a.tls_rpt.verdict, PostureVerdict::Absent);
+        assert!(a
+            .notes
+            .iter()
+            .any(|n| n.contains("TLS-RPT is not configured")));
+        let b = lookup_email_posture(&resolver, "b.test", None)
+            .await
+            .unwrap();
+        assert_eq!(b.tls_rpt.verdict, PostureVerdict::Unknown);
+        assert!(b.notes.iter().any(|n| n.contains("TLS-RPT lookup failed")));
     }
 
     /// A domain with no MX is its own (implicit) MX: TLSA at the domain.

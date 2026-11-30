@@ -11,6 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`seer posture` reads TLS-RPT** (`_smtp._tls`, RFC 8460), the record that
+  tells senders where to report MTA-STS and DANE delivery failures. The
+  report gains a `tls_rpt` object (`present`, `record`, `report_uris`,
+  `verdict`) and a `TLS-RPT` row. Several records, or one without `rua=`,
+  grade `absent`, because senders ignore them.
+- **`seer posture` checks the MX hosts themselves.** `mx_issues` lists each
+  of the first five MX hosts that is a CNAME alias (`alias`, forbidden by
+  RFC 2181 §10.3), has no A or AAAA record (`unresolvable`), or could not be
+  looked up (`lookup-failed`). Each also appears as an advisory.
+- **`seer delegation` reports nameserver addresses.** `nameserver_addresses`
+  lists the public addresses each probed nameserver resolved to.
+- **Four new `seer audit` findings:**
+  - `email.tls-rpt.missing` (Low) — MTA-STS or SMTP DANE is published with
+    no usable TLS-RPT record. Not asked of a domain with neither.
+  - `email.mx.unresolvable` (Medium) and `email.mx.alias` (Low).
+  - `dns.ns.same-network` (Low) — every nameserver is inside one IPv4 /24
+    (and one IPv6 /48), so one routing failure takes the zone offline.
+
+  A domain that had none of these faults scores as before; one that has
+  them loses 3 points per Low and 10 per Medium in its category. The audit
+  now lists one more check, `email.tls-rpt`, in `runs`.
+
 ### Fixed
 - **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a
   bare `Expiry` (`Expiry : 2027-01-30`), which no pattern read.

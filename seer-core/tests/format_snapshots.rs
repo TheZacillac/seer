@@ -38,7 +38,7 @@ use seer_core::lookup::LookupResult;
 use seer_core::output::{get_formatter, OutputFormat, OutputFormatter};
 use seer_core::posture::{
     BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture, MailExchangers, MtaStsPolicy,
-    PostureVerdict, SpfPolicy, TlsaRecord,
+    PostureVerdict, SpfPolicy, TlsRptPolicy, TlsaRecord,
 };
 use seer_core::rdap::RdapResponse;
 use seer_core::ssl::{CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslReport};
@@ -397,6 +397,12 @@ fn fixture_posture() -> EmailPosture {
             id: None,
             verdict: PostureVerdict::Absent,
         },
+        tls_rpt: TlsRptPolicy {
+            present: true,
+            record: Some("v=TLSRPTv1; rua=mailto:tls@example.com".into()),
+            report_uris: vec!["mailto:tls@example.com".into()],
+            verdict: PostureVerdict::Present,
+        },
         bimi: BimiPolicy {
             present: true,
             record: Some("v=BIMI1; l=https://example.com/logo.svg".into()),
@@ -417,6 +423,7 @@ fn fixture_posture() -> EmailPosture {
             smtp_lookup_failed: false,
         },
         mx: MailExchangers::Hosts(vec!["mx.example.com".into()]),
+        mx_issues: vec![],
         notes: vec![
             "DMARC pct=50 applies the policy to only half of spoofed mail".into(),
             "MTA-STS is not configured".into(),
@@ -608,6 +615,7 @@ fn fixture_delegation_healthy() -> DelegationReport {
         missing_from_parent: Vec::new(),
         lame: Vec::new(),
         warnings: Vec::new(),
+        nameserver_addresses: Vec::new(),
     }
 }
 
@@ -629,6 +637,7 @@ fn fixture_delegation_broken() -> DelegationReport {
             reason: "refused the query (REFUSED)".into(),
         }],
         warnings: vec!["skipped parent server b.gtld-servers.net: could not resolve".into()],
+        nameserver_addresses: Vec::new(),
     }
 }
 

@@ -1134,6 +1134,7 @@ mod tests {
                 id: Some("2024".to_string()),
                 verdict: PostureVerdict::Present,
             },
+            tls_rpt: seer_core::TlsRptPolicy::default(),
             bimi: BimiPolicy {
                 present: false,
                 record: None,
@@ -1148,6 +1149,7 @@ mod tests {
                 smtp_lookup_failed: false,
             },
             mx: MailExchangers::Hosts(vec!["mx.example.com".to_string()]),
+            mx_issues: vec![],
             notes: vec!["strong posture".to_string()],
         }
     }

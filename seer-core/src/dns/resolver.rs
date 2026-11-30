@@ -809,6 +809,24 @@ impl DnsResolver {
         Ok(exchange.into_result(name, record_type, nameserver, wildcard, query_time))
     }
 
+    /// [`query`](Self::query) for one record type without the wildcard
+    /// probe, for callers inside the crate that read the answer's status or
+    /// CNAME chain and have no use for the probe. Not for `ANY`, which
+    /// `query` fans out.
+    pub(crate) async fn query_unprobed(
+        &self,
+        domain: &str,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+    ) -> Result<DnsQueryResult> {
+        let domain = prepare_query(domain, record_type)?;
+        let name = wire_query_name(&domain, record_type)?;
+        let upstream = self.query_upstream(&name, nameserver).await?;
+        let started = Instant::now();
+        let exchange = upstream.exchange(&name, record_type).await?;
+        Ok(exchange.into_result(name, record_type, nameserver, None, started.elapsed()))
+    }
+
     /// One server's view of a name, for propagation checks:
     /// [`query`](Self::query) sent to `nameserver` alone, without the
     /// wildcard probe, and with a transport failure reported as

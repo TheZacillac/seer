@@ -6,6 +6,10 @@
 //! (REFUSED, non-authoritative, referral, …) is definitive and High; one
 //! that gave no usable response may be dead or may be a lost probe, so it is
 //! Medium and never caps the grade.
+//!
+//! Two or more nameservers inside one routed network
+//! (`DelegationReport::shared_network`) are one point of failure with
+//! extra names: Low, since the zone still resolves today.
 
 use futures::future::BoxFuture;
 
@@ -35,6 +39,7 @@ pub(crate) const IDS: &[&str] = &[
     "dns.delegation.unresponsive",
     "dns.delegation.out-of-sync",
     "dns.ns.single",
+    "dns.ns.same-network",
 ];
 
 fn run_dnssec<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
@@ -132,13 +137,24 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
                 .fix("Delegate to at least two nameservers on separate networks."),
         );
     }
+    if let Some(network) = r.shared_network() {
+        out.push(
+            new(
+                "dns.ns.same-network",
+                Severity::Low,
+                "All nameservers are on one network",
+            )
+            .evidence(network)
+            .fix("Host at least one nameserver in a separate network (RFC 2182 §3.1), so one routing or provider failure cannot take the zone offline."),
+        );
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dns::{AuthenticationTier, LameKind, LameNs};
+    use crate::dns::{AuthenticationTier, LameKind, LameNs, NsAddresses};
 
     fn dnssec(status: &str) -> DnssecReport {
         DnssecReport {
@@ -166,7 +182,32 @@ mod tests {
             missing_from_parent: vec![],
             lame: vec![],
             warnings: vec![],
+            nameserver_addresses: vec![
+                ns_at("ns1.example.com", "192.0.2.53"),
+                ns_at("ns2.example.com", "198.51.100.53"),
+            ],
         }
+    }
+    fn ns_at(host: &str, ip: &str) -> NsAddresses {
+        NsAddresses {
+            host: host.into(),
+            addresses: vec![ip.parse().unwrap()],
+        }
+    }
+
+    #[test]
+    fn nameservers_in_one_network_are_low() {
+        let mut d = delegation();
+        d.nameserver_addresses[1] = ns_at("ns2.example.com", "192.0.2.54");
+        let f = assess_delegation("example.com", &d);
+        assert_eq!(ids(&f), vec!["dns.ns.same-network"]);
+        assert_eq!(f[0].severity, Severity::Low);
+        assert_eq!(f[0].evidence.as_deref(), Some("192.0.2.0/24"));
+        assert!(IDS.contains(&f[0].id));
+
+        // Addresses not known: no claim either way.
+        d.nameserver_addresses.clear();
+        assert!(assess_delegation("example.com", &d).is_empty());
     }
     fn ids(f: &[Finding]) -> Vec<&'static str> {
         f.iter().map(|f| f.id).collect()

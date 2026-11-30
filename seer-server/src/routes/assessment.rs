@@ -85,7 +85,7 @@ pub async fn caa(call: Call, PathParams(domain): PathParams<String>) -> Result<R
     .await
 }
 
-/// `GET /posture/{domain}`: SPF, DMARC, MTA-STS, BIMI and DANE.
+/// `GET /posture/{domain}`: SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE.
 pub async fn posture(
     call: Call,
     PathParams(domain): PathParams<String>,

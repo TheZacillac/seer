@@ -63,7 +63,7 @@ pub enum BulkOperation {
     Ssl {
         domain: String,
     },
-    /// Email/DNS security posture (SPF, DMARC, MTA-STS, BIMI, DANE).
+    /// Email/DNS security posture (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE).
     Posture {
         domain: String,
     },

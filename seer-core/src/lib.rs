@@ -107,7 +107,7 @@ pub use history::{HistoryEntry, LookupHistory};
 pub use output::{OutputFormat, OutputFormatter};
 pub use posture::{
     lookup_email_posture, BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture, MailExchangers,
-    MtaStsPolicy, PostureVerdict, SpfPermerror, SpfPolicy,
+    MtaStsPolicy, MxIssue, MxIssueKind, PostureVerdict, SpfPermerror, SpfPolicy, TlsRptPolicy,
 };
 pub use ssl::{
     CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslChecker, SslReport,

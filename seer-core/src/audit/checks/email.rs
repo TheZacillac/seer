@@ -1,22 +1,26 @@
-//! Email anti-spoofing posture (SPF, DMARC, MX, MTA-STS, DANE, BIMI), one
+//! Email anti-spoofing posture (SPF, DMARC, MX, MTA-STS, TLS-RPT, DANE, BIMI), one
 //! check per mechanism so a failed lookup marks only that mechanism
 //! incomplete. Reads `posture`'s structured fields (verdict, qualifiers,
 //! `permerror`, `mx`), never its notes. DMARC is judged on posture's
 //! `effective_policy` (the inherited `sp=` rule lives there only), and a
 //! record set receivers ignore (several records) counts as no DMARC.
+//! TLS-RPT is asked for only where there is something to report on: a
+//! domain with MX hosts that publishes MTA-STS or SMTP DANE.
 
 use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::posture::{
-    lookup_email_posture, DmarcPolicy, EmailPosture, MailExchangers, PostureVerdict, SpfPolicy,
+    lookup_email_posture, DmarcPolicy, EmailPosture, MailExchangers, MxIssue, MxIssueKind,
+    PostureVerdict, SpfPolicy,
 };
 
 const SPF: &str = "email.spf";
 const DMARC: &str = "email.dmarc";
 const MX: &str = "email.mx";
 const MTA_STS: &str = "email.mta-sts";
+const TLS_RPT: &str = "email.tls-rpt";
 const DANE: &str = "email.dane";
 const BIMI: &str = "email.bimi";
 const E: Category = Category::Email;
@@ -27,6 +31,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
         (DMARC, E),
         (MX, E),
         (MTA_STS, E),
+        (TLS_RPT, E),
         (DANE, E),
         (BIMI, E),
     ],
@@ -42,7 +47,10 @@ pub(crate) const IDS: &[&str] = &[
     "email.dmarc.policy-none",
     "email.dmarc.partial",
     "email.parked.spoofable",
+    "email.mx.unresolvable",
+    "email.mx.alias",
     "email.mta-sts.missing",
+    "email.tls-rpt.missing",
     "email.dane.missing",
     "email.bimi.missing",
 ];
@@ -91,7 +99,18 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
     let receives_mail = matches!(p.mx, MailExchangers::Hosts(_));
     match &p.mx {
         MailExchangers::Unknown => out.incomplete(MX, E, "MX lookup failed"),
-        MailExchangers::Hosts(_) => out.ran(MX, E, Vec::new()),
+        MailExchangers::Hosts(_) => {
+            let findings = mx_findings(domain, &p.mx_issues);
+            let unchecked = p
+                .mx_issues
+                .iter()
+                .any(|i| i.kind == MxIssueKind::LookupFailed);
+            if findings.is_empty() && unchecked {
+                out.incomplete(MX, E, "an MX host lookup failed");
+            } else {
+                out.ran(MX, E, findings);
+            }
+        }
         MailExchangers::Null | MailExchangers::Absent => {
             let locked = p.spf.all_qualifier.as_deref() == Some("-")
                 && dmarc_policy(&p.dmarc).as_deref() == Some("reject");
@@ -164,6 +183,40 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
         }
     }
 
+    // TLS-RPT reports on MTA-STS and DANE failures, so it is owed only
+    // where one of them is published.
+    let reportable = p.mta_sts.present || smtp_tlsa;
+    let policy_unknown =
+        p.mta_sts.verdict == PostureVerdict::Unknown || (p.dane.smtp_lookup_failed && !smtp_tlsa);
+    match &p.mx {
+        MailExchangers::Unknown => out.incomplete(TLS_RPT, E, "MX lookup failed"),
+        _ if !receives_mail => out.not_applicable(TLS_RPT, E, "domain receives no mail"),
+        _ if p.tls_rpt.verdict == PostureVerdict::Present => out.ran(TLS_RPT, E, Vec::new()),
+        _ if p.tls_rpt.verdict == PostureVerdict::Unknown => {
+            out.incomplete(TLS_RPT, E, "TLS-RPT lookup failed");
+        }
+        _ if !reportable && policy_unknown => {
+            out.incomplete(TLS_RPT, E, "MTA-STS or DANE lookup failed");
+        }
+        _ if !reportable => {
+            out.not_applicable(TLS_RPT, E, "no MTA-STS or DANE policy to report on");
+        }
+        _ => {
+            let mut f = Finding::new(
+                "email.tls-rpt.missing",
+                E,
+                Severity::Low,
+                domain,
+                "No usable TLS-RPT record",
+            )
+            .fix("Publish one `v=TLSRPTv1; rua=mailto:…` TXT record at _smtp._tls so senders report TLS delivery failures.");
+            if let Some(record) = &p.tls_rpt.record {
+                f = f.evidence(record.clone());
+            }
+            out.ran(TLS_RPT, E, vec![f]);
+        }
+    }
+
     if matches!(p.mx, MailExchangers::Null | MailExchangers::Absent) {
         out.not_applicable(BIMI, E, "domain receives no mail");
     } else if !enforcing(&p.dmarc) {
@@ -187,6 +240,48 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
         );
     }
 
+    out
+}
+
+/// Findings for the MX hosts themselves: one per fault kind, naming every
+/// host that has it. A failed lookup is never a finding.
+fn mx_findings(domain: &str, issues: &[MxIssue]) -> Vec<Finding> {
+    let hosts = |kind| {
+        issues
+            .iter()
+            .filter(|i| i.kind == kind)
+            .map(|i| i.host.as_str())
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    let unresolvable = hosts(MxIssueKind::Unresolvable);
+    if !unresolvable.is_empty() {
+        out.push(
+            Finding::new(
+                "email.mx.unresolvable",
+                E,
+                Severity::Medium,
+                domain,
+                "MX host has no address record",
+            )
+            .evidence(unresolvable.join(", "))
+            .fix("Point the MX record at a host with an A or AAAA record, or remove it."),
+        );
+    }
+    let aliases = hosts(MxIssueKind::Alias);
+    if !aliases.is_empty() {
+        out.push(
+            Finding::new(
+                "email.mx.alias",
+                E,
+                Severity::Low,
+                domain,
+                "MX host is a CNAME alias",
+            )
+            .evidence(aliases.join(", "))
+            .fix("Point the MX record at the canonical host name: RFC 2181 forbids an alias, and some senders refuse it."),
+        );
+    }
     out
 }
 
@@ -294,7 +389,9 @@ fn dmarc_findings(domain: &str, d: &DmarcPolicy) -> Vec<Finding> {
 mod tests {
     use super::*;
     use crate::audit::finding::CheckStatus;
-    use crate::posture::{BimiPolicy, DanePolicy, MtaStsPolicy, SpfPermerror, TlsaRecord};
+    use crate::posture::{
+        BimiPolicy, DanePolicy, MtaStsPolicy, SpfPermerror, TlsRptPolicy, TlsaRecord,
+    };
 
     /// A fully hardened mail domain: no findings.
     fn hardened() -> EmailPosture {
@@ -323,6 +420,12 @@ mod tests {
                 id: Some("1".into()),
                 verdict: PostureVerdict::Present,
             },
+            tls_rpt: TlsRptPolicy {
+                present: true,
+                record: Some("v=TLSRPTv1; rua=mailto:tls@example.com".into()),
+                report_uris: vec!["mailto:tls@example.com".into()],
+                verdict: PostureVerdict::Present,
+            },
             bimi: BimiPolicy {
                 present: true,
                 record: Some("v=BIMI1".into()),
@@ -343,8 +446,109 @@ mod tests {
                 smtp_lookup_failed: false,
             },
             mx: MailExchangers::Hosts(vec!["mx.example.com".into()]),
+            mx_issues: vec![],
             notes: vec![],
         }
+    }
+
+    fn status(out: &CheckOutput, check: &str) -> CheckStatus {
+        let run = out.runs.iter().find(|r| r.check == check);
+        run.unwrap_or_else(|| panic!("{check} did not run"))
+            .status
+            .clone()
+    }
+
+    #[test]
+    fn tls_rpt_is_owed_only_where_there_is_a_policy_to_report_on() {
+        let absent = TlsRptPolicy {
+            verdict: PostureVerdict::Absent,
+            ..TlsRptPolicy::default()
+        };
+
+        // MTA-STS and DANE published, no TLS-RPT: a Low finding.
+        let mut p = hardened();
+        p.tls_rpt = absent.clone();
+        let out = assess("example.com", &p);
+        assert_eq!(ids(&out), vec!["email.tls-rpt.missing"]);
+        assert_eq!(out.findings[0].severity, Severity::Low);
+
+        // A record senders ignore (no rua=) is the same finding, quoted.
+        p.tls_rpt.present = true;
+        p.tls_rpt.record = Some("v=TLSRPTv1".into());
+        let out = assess("example.com", &p);
+        assert_eq!(ids(&out), vec!["email.tls-rpt.missing"]);
+        assert_eq!(out.findings[0].evidence.as_deref(), Some("v=TLSRPTv1"));
+
+        // Neither policy: nothing to report on.
+        let mut p = hardened();
+        p.tls_rpt = absent.clone();
+        p.mta_sts.present = false;
+        p.mta_sts.verdict = PostureVerdict::Absent;
+        p.dane.records.clear();
+        p.dane.present = false;
+        let out = assess("example.com", &p);
+        assert!(!ids(&out).contains(&"email.tls-rpt.missing"));
+        assert!(matches!(
+            status(&out, TLS_RPT),
+            CheckStatus::NotApplicable { .. }
+        ));
+
+        // ... unless that is only because a lookup failed.
+        p.mta_sts.verdict = PostureVerdict::Unknown;
+        assert!(matches!(
+            status(&assess("example.com", &p), TLS_RPT),
+            CheckStatus::Incomplete { .. }
+        ));
+
+        // A failed TLS-RPT lookup is unknown, never missing.
+        let mut p = hardened();
+        p.tls_rpt = TlsRptPolicy::default();
+        let out = assess("example.com", &p);
+        assert!(out.findings.is_empty());
+        assert!(matches!(
+            status(&out, TLS_RPT),
+            CheckStatus::Incomplete { .. }
+        ));
+
+        // No mail, no TLS-RPT question.
+        let mut p = hardened();
+        p.tls_rpt = absent;
+        p.mx = MailExchangers::Null;
+        assert!(matches!(
+            status(&assess("example.com", &p), TLS_RPT),
+            CheckStatus::NotApplicable { .. }
+        ));
+    }
+
+    #[test]
+    fn mx_host_faults_are_findings_and_failed_lookups_are_not() {
+        let issue = |host: &str, kind| MxIssue {
+            host: host.into(),
+            kind,
+        };
+        let mut p = hardened();
+        p.mx_issues = vec![
+            issue("mx1.example.com", MxIssueKind::Unresolvable),
+            issue("mx2.example.com", MxIssueKind::Alias),
+            issue("mx3.example.com", MxIssueKind::Unresolvable),
+            issue("mx4.example.com", MxIssueKind::LookupFailed),
+        ];
+        let out = assess("example.com", &p);
+        assert_eq!(ids(&out), vec!["email.mx.unresolvable", "email.mx.alias"]);
+        assert_eq!(
+            out.findings[0].evidence.as_deref(),
+            Some("mx1.example.com, mx3.example.com")
+        );
+        assert_eq!(out.findings[0].severity, Severity::Medium);
+        assert_eq!(out.findings[1].severity, Severity::Low);
+        assert_eq!(status(&out, MX), CheckStatus::Ran);
+        assert!(out.findings.iter().all(|f| IDS.contains(&f.id)));
+
+        // Only a failed lookup: the check did not finish, and found nothing.
+        p.mx_issues = vec![issue("mx4.example.com", MxIssueKind::LookupFailed)];
+        let out = assess("example.com", &p);
+        assert!(out.findings.is_empty());
+        assert!(matches!(status(&out, MX), CheckStatus::Incomplete { .. }));
     }
 
     fn ids(out: &CheckOutput) -> Vec<&'static str> {
@@ -355,7 +559,7 @@ mod tests {
     fn hardened_domain_is_clean_and_every_check_ran() {
         let out = assess("example.com", &hardened());
         assert!(out.findings.is_empty(), "{:?}", out.findings);
-        assert_eq!(out.runs.len(), 6);
+        assert_eq!(out.runs.len(), 7);
         assert!(out.runs.iter().all(|r| r.status == CheckStatus::Ran));
     }
 

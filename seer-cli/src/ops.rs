@@ -30,7 +30,10 @@ pub const BULK_OPS: &[(&str, &str)] = &[
     ("rdap", "Query RDAP registry data"),
     ("ssl", "Inspect SSL certificate chain (deep)"),
     ("prop", "Check DNS propagation (alias: propagation)"),
-    ("posture", "SPF, DMARC, MTA-STS, BIMI, DANE posture"),
+    (
+        "posture",
+        "SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE posture",
+    ),
     ("confusables", "Look-alike scan (costly per domain)"),
     ("caa", "Look up CAA (cert authority) policy"),
 ];

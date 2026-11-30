@@ -171,7 +171,7 @@ posture_router = APIRouter()
 @posture_router.get("/{domain}")
 @limiter.limit(STANDARD_LIMIT)
 async def posture(request: Request, domain: Domain):
-    """Email/DNS security posture (SPF, DMARC, MTA-STS, BIMI, DANE)."""
+    """Email/DNS security posture (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE)."""
     return await as_http(run_seer(seer.posture, domain), "Posture check failed")
 
 
