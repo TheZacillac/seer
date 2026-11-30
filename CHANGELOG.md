@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-11-30
+
 ### Changed
 - **Breaking (seer-core embedders): dates are `jiff::Timestamp`, not
   `chrono::DateTime<Utc>`.** `chrono` was declared unmaintained
@@ -39,9 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without seconds beside an offset (`2024-01-15 10:30+00:00`) and a named
   or slash-separated date followed by `UTC`.
 
+- **Dependencies:** `hickory-resolver` 0.26.4, `pyo3` 0.30.1, `tower-http`
+  0.7.1, `hyper` 1.13.0, `clap` 4.6.10 and `psl` 2.1.268, with the usual
+  patch bumps. The truncated-answer race the TCP fallback covers is still
+  present in hickory 0.26.4, so the fallback stays.
+
 ### Security
-- Removed the `cargo-deny` exception for RUSTSEC-2026-0543 (added while the
-  migration was pending); the advisory list is empty again.
+- **`url` 2.5.9 (RUSTSEC-2026-0592).** 2.5.8 could overflow the stack in
+  `Url::origin()` on a deeply nested `blob:` URL. seer does not call
+  `origin()` itself; the crate comes in through hickory and reqwest.
+- **`chrono` is gone (RUSTSEC-2026-0543, unmaintained).** `cargo-deny`'s
+  advisory list has no exceptions.
 
 ## [0.59.0] - 2026-11-12
 
@@ -2438,7 +2448,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.59.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.60.0...HEAD
+[0.60.0]: https://github.com/TheZacillac/seer/compare/v0.59.0...v0.60.0
 [0.59.0]: https://github.com/TheZacillac/seer/compare/v0.58.0...v0.59.0
 [0.58.0]: https://github.com/TheZacillac/seer/compare/v0.57.0...v0.58.0
 [0.57.0]: https://github.com/TheZacillac/seer/compare/v0.56.0...v0.57.0
