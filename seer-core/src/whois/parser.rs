@@ -171,6 +171,8 @@ static EXPIRATION_DATE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         "Expiration",
         // Register.si (.si)
         "expire",
+        // TMNIC (.tm): `Expiry : 2027-01-30`
+        "Expiry",
     ]));
     // TWNIC (.tw): `Record expires on 2027-10-31 12:47:54 (UTC+8)`, no colon.
     patterns.push(compile(r"(?im)^[ \t]*Record expires on[ \t]+(.+)$"));
@@ -1389,7 +1391,7 @@ pub(crate) fn is_nameserver_placeholder(name: &str) -> bool {
 /// root dot TCI (.ru/.su) and UZINFOCOM (.uz) print (`ns5.nic.ru.`), so it
 /// compares equal to the same host from RDAP or DNS. `None` for a
 /// placeholder.
-fn clean_nameserver(token: &str) -> Option<String> {
+pub(super) fn clean_nameserver(token: &str) -> Option<String> {
     let ns = token.trim_end_matches('.').to_lowercase();
     (!ns.is_empty() && !is_nameserver_placeholder(&ns)).then_some(ns)
 }
@@ -3476,6 +3478,24 @@ Name Server: ns2.example.com
             ns("nic.tn", "DNS servers\nName................: ns4.ati.tn.\nName................: ns6.ati.tn.\n"),
             vec!["ns4.ati.tn", "ns6.ati.tn"]
         );
+    }
+
+    /// Regression: TMNIC (.tm) labels its expiry with a bare `Expiry`, which
+    /// no pattern read, so every .tm domain lost its expiration date.
+    #[test]
+    fn a_bare_expiry_label_is_read() {
+        // Live whois.nic.tm reply for google.tm (2026-11-30), trimmed.
+        let raw = "Domain : google.tm\nStatus : Client Updt+Delt Lock\nExpiry : 2027-01-30\n\nNS 1   : ns1.google.com\nNS 2   : ns2.google.com\n\nOwner Name    : Domain Administrator\nOwner OrgName : Google LLC\n";
+        let r = generic("google.tm", raw);
+        assert_eq!(
+            r.expiration_date.map(|d| d.to_string()).as_deref(),
+            Some("2027-01-30T00:00:00Z")
+        );
+        assert_eq!(r.nameservers, vec!["ns1.google.com", "ns2.google.com"]);
+
+        // The registry's own names never expire; that is not a date.
+        let reserved = "Domain : nic.tm\nStatus : Permanent/Reserved\nExpiry : Never\n";
+        assert_eq!(generic("nic.tm", reserved).expiration_date, None);
     }
 
     #[test]

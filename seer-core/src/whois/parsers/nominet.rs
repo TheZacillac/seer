@@ -30,7 +30,7 @@ use crate::dates;
 use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 // Regex patterns for Nominet-specific fields.
 static_regex! {
@@ -201,11 +201,12 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                     }
                 }
                 Section::NameServers => {
-                    // Hosts in the zone carry glue after the name
-                    // (`ns1.example.co.uk   192.0.2.1  2001:db8::1`);
-                    // keep only the hostname.
-                    if let Some(host) = value.split_whitespace().next() {
-                        push_bounded(&mut nameservers, host.to_lowercase(), MAX_NAMESERVERS);
+                    // Hosts in the zone carry glue after the name, and are
+                    // printed fully qualified
+                    // (`ns1.example.co.uk.   192.0.2.1  2001:db8::1`); keep
+                    // only the hostname, in the shared canonical form.
+                    if let Some(host) = value.split_whitespace().next().and_then(clean_nameserver) {
+                        push_bounded(&mut nameservers, host, MAX_NAMESERVERS);
                     }
                 }
                 Section::Status => {
@@ -572,6 +573,17 @@ WHOIS lookup made on Thu, 1 Oct 2026 at 19:14:26 BST\n";
             relevant_date_without_colon("Expiry date: 01-Jan-2025"),
             None
         );
+    }
+
+    /// Regression: a host inside the zone is printed fully qualified, with
+    /// its glue (`dns1.nic.uk.  213.248.216.1  2a01:618:400::1`), and kept
+    /// its trailing dot — so it never compared equal to RDAP's or DNS's.
+    #[test]
+    fn nameservers_with_glue_lose_their_trailing_dot() {
+        // Live whois.nic.uk reply for nic.uk (2026-11-30), trimmed.
+        let raw = "    Domain name:\n        nic.uk\n\n    Name servers:\n        dns1.nic.uk.        213.248.216.1       2a01:618:400::1\n        NSA.nic.uk.        156.154.100.3       2001:502:ad09::3\n\n    WHOIS lookup made at 20:07:28 30-Nov-2026\n";
+        let r = parse("nic.uk", "whois.nic.uk", raw);
+        assert_eq!(r.nameservers, vec!["dns1.nic.uk", "nsa.nic.uk"]);
     }
 
     #[test]
