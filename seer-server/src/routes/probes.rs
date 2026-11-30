@@ -13,8 +13,7 @@ pub async fn ssl(call: Call, PathParams(domain): PathParams<String>) -> Result<R
     edge::domain(&domain)?;
     edge::public_literal(&domain, 443).await?;
     let host = normalize_host(&domain)?;
-    call.respond(&[&host], call.state.clients.ssl.check(&domain))
-        .await
+    call.respond(&[&host], call.state.core.ssl(&domain)).await
 }
 
 /// `GET /status/{domain}`: HTTP status, title, certificate and expiry.
@@ -25,6 +24,6 @@ pub async fn status(
     edge::domain(&domain)?;
     edge::public_literal(&domain, 443).await?;
     let host = normalize_host(&domain)?;
-    call.respond(&[&host], call.state.clients.status.check(&domain))
+    call.respond(&[&host], call.state.core.status(&domain))
         .await
 }

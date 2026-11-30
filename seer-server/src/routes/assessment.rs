@@ -6,7 +6,6 @@
 
 use axum::response::Response;
 use seer_core::validation::{normalize_domain, normalize_host};
-use seer_core::{AuditOptions, SeerError};
 use serde::Deserialize;
 
 use crate::call::Call;
@@ -33,24 +32,16 @@ pub async fn subdomains(
     edge::domain(&domain)?;
     let concurrency = edge::concurrency(query.concurrency)?;
     let name = normalize_domain(&domain)?;
-    let clients = &call.state.clients;
+    let core = &call.state.core;
     if query.resolve.unwrap_or(false) {
         // A different answer shape, so a different cache entry.
-        call.respond(&[&name, "resolved"], async {
-            let found = clients.subdomains.enumerate(&domain).await?;
-            Ok::<_, SeerError>(
-                seer_core::classify_subdomains(
-                    &clients.dns,
-                    &found.domain,
-                    found.subdomains,
-                    concurrency,
-                )
-                .await,
-            )
-        })
+        call.respond(
+            &[&name, "resolved"],
+            core.subdomains_resolved(&domain, concurrency),
+        )
         .await
     } else {
-        call.respond(&[&name, "names"], clients.subdomains.enumerate(&domain))
+        call.respond(&[&name, "names"], core.subdomains(&domain))
             .await
     }
 }
@@ -67,22 +58,15 @@ pub async fn diff(
     edge::public_literal(&domain_b, 443).await?;
     let a = normalize_host(&domain_a)?;
     let b = normalize_host(&domain_b)?;
-    call.respond(
-        &[&a, &b],
-        call.state.clients.differ.diff(&domain_a, &domain_b),
-    )
-    .await
+    call.respond(&[&a, &b], call.state.core.diff(&domain_a, &domain_b))
+        .await
 }
 
 /// `GET /caa/{domain}`: the CAA policy that applies to the exact host.
 pub async fn caa(call: Call, PathParams(domain): PathParams<String>) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let host = normalize_host(&domain)?;
-    call.respond(
-        &[&host],
-        seer_core::caa::lookup_caa(&call.state.clients.dns, &domain, None),
-    )
-    .await
+    call.respond(&[&host], call.state.core.caa(&domain)).await
 }
 
 /// `GET /posture/{domain}`: SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE.
@@ -92,11 +76,8 @@ pub async fn posture(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
-    call.respond(
-        &[&name],
-        seer_core::lookup_email_posture(&call.state.clients.dns, &domain, None),
-    )
-    .await
+    call.respond(&[&name], call.state.core.posture(&domain))
+        .await
 }
 
 /// `GET /headers/{domain}`: HTTP security headers, cookie flags and
@@ -108,11 +89,8 @@ pub async fn headers(
     edge::domain(&domain)?;
     edge::public_literal(&domain, 443).await?;
     let host = normalize_host(&domain)?;
-    call.respond(
-        &[&host],
-        seer_core::audit_headers(&domain, call.state.clients.http_timeout),
-    )
-    .await
+    call.respond(&[&host], call.state.core.headers(&domain))
+        .await
 }
 
 /// `GET /audit/{domain}`: the graded security audit. Around forty
@@ -125,14 +103,7 @@ pub async fn audit(
     edge::public_literal(&domain, 443).await?;
     // The host is the finer of the two names an audit uses.
     let host = normalize_host(&domain)?;
-    call.respond(
-        &[&host],
-        call.state
-            .clients
-            .auditor
-            .audit(&domain, AuditOptions::default()),
-    )
-    .await
+    call.respond(&[&host], call.state.core.audit(&domain)).await
 }
 
 /// Query parameters of the scans that fan out over many hosts.
@@ -152,21 +123,10 @@ pub async fn takeover(
     edge::domain(&domain)?;
     let concurrency = edge::concurrency(query.concurrency)?;
     let name = normalize_domain(&domain)?;
-    let clients = &call.state.clients;
     // `concurrency` is not part of the key: it changes how fast the answer
     // arrives, not the answer.
-    call.respond(&[&name], async {
-        let found = clients.subdomains.enumerate(&domain).await?;
-        seer_core::scan_takeover(
-            &clients.dns,
-            &found.domain,
-            found.subdomains,
-            concurrency,
-            clients.http_timeout,
-        )
+    call.respond(&[&name], call.state.core.takeover(&domain, concurrency))
         .await
-    })
-    .await
 }
 
 /// `GET /confusables/{domain}`: registered look-alike domains.
@@ -178,9 +138,6 @@ pub async fn confusables(
     edge::domain(&domain)?;
     let concurrency = edge::concurrency(query.concurrency)?;
     let name = normalize_domain(&domain)?;
-    call.respond(
-        &[&name],
-        seer_core::find_confusables(&call.state.clients.lookup, &domain, concurrency),
-    )
-    .await
+    call.respond(&[&name], call.state.core.confusables(&domain, concurrency))
+        .await
 }

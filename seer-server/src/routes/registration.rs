@@ -16,7 +16,7 @@ pub async fn lookup(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
-    call.respond(&[&name], call.state.clients.lookup.lookup(&domain))
+    call.respond(&[&name], call.state.core.lookup(&domain))
         .await
 }
 
@@ -29,7 +29,7 @@ pub async fn info(
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
     call.respond(&[&name], async {
-        let result = call.state.clients.lookup.lookup(&domain).await?;
+        let result = call.state.core.lookup(&domain).await?;
         Ok::<_, SeerError>(DomainInfo::from_lookup_result(&result))
     })
     .await
@@ -42,8 +42,7 @@ pub async fn whois(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
-    call.respond(&[&name], call.state.clients.whois.lookup(&domain))
-        .await
+    call.respond(&[&name], call.state.core.whois(&domain)).await
 }
 
 /// `GET /rdap/domain/{domain}`.
@@ -53,7 +52,7 @@ pub async fn rdap_domain(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
-    call.respond(&[&name], call.state.clients.rdap.lookup_domain(&domain))
+    call.respond(&[&name], call.state.core.rdap_domain(&domain))
         .await
 }
 
@@ -62,8 +61,7 @@ pub async fn rdap_ip(call: Call, PathParams(ip): PathParams<String>) -> Result<R
     edge::domain(&ip)?;
     edge::public_literal(&ip, 443).await?;
     let name = ip.trim().to_ascii_lowercase();
-    call.respond(&[&name], call.state.clients.rdap.lookup_ip(&ip))
-        .await
+    call.respond(&[&name], call.state.core.rdap_ip(&ip)).await
 }
 
 /// `GET /rdap/asn/{asn}`.
@@ -72,7 +70,7 @@ pub async fn rdap_asn(
     PathParams(asn): PathParams<String>,
 ) -> Result<Response, ApiError> {
     let asn = edge::asn(&asn)?;
-    call.respond(&[&asn.to_string()], call.state.clients.rdap.lookup_asn(asn))
+    call.respond(&[&asn.to_string()], call.state.core.rdap_asn(asn))
         .await
 }
 
@@ -83,7 +81,7 @@ pub async fn availability(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
-    call.respond(&[&name], call.state.clients.availability.check(&domain))
+    call.respond(&[&name], call.state.core.availability(&domain))
         .await
 }
 
@@ -101,8 +99,5 @@ pub async fn tld_info(
 ) -> Result<Response, ApiError> {
     edge::tld(&tld)?;
     let name = tld.trim_start_matches('.').to_ascii_lowercase();
-    call.respond(&[&name], async {
-        Ok::<_, SeerError>(seer_core::lookup_tld_with(&tld, &call.state.clients.rdap).await)
-    })
-    .await
+    call.respond(&[&name], call.state.core.tld_info(&tld)).await
 }

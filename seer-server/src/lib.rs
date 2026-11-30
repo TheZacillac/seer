@@ -24,6 +24,7 @@ pub mod app;
 pub mod cache;
 pub mod call;
 pub mod client_ip;
+pub mod core;
 pub mod edge;
 pub mod error;
 pub mod limit;
@@ -85,7 +86,7 @@ pub async fn serve_on(
         max_connections: state.settings.max_connections,
         // The longest a request already in flight may still run: a wait
         // for a slot, then an audit.
-        grace: state.settings.request_timeout + state.clients.audit_deadline + SHUTDOWN_MARGIN,
+        grace: state.settings.request_timeout + state.core.audit_deadline() + SHUTDOWN_MARGIN,
     };
     run(listener, app::assemble(state, routes), listening, shutdown).await
 }

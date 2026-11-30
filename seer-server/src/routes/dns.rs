@@ -29,7 +29,7 @@ pub async fn dig(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let record_type = edge::record_type(&record_type)?;
-    let resolver = &call.state.clients.dns;
+    let core = &call.state.core;
     match query.nameserver.as_deref() {
         Some(spec) => {
             // Choosing where Seer sends packets is not an anonymous
@@ -41,7 +41,7 @@ pub async fn dig(
             }
             edge::nameserver(spec).await?;
             // Asking one named server is asking what it says now.
-            call.respond_fresh(resolver.query(&domain, record_type, Some(spec)))
+            call.respond_fresh(core.dig(&domain, record_type, Some(spec)))
                 .await
         }
         None => {
@@ -50,7 +50,7 @@ pub async fn dig(
             let name = domain.to_ascii_lowercase();
             call.respond(
                 &[&name, record_type.as_str()],
-                resolver.query(&domain, record_type, None),
+                core.dig(&domain, record_type, None),
             )
             .await
         }
@@ -65,7 +65,7 @@ pub async fn dnssec(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let host = normalize_host(&domain)?;
-    call.respond(&[&host], call.state.clients.dnssec.check(&domain))
+    call.respond(&[&host], call.state.core.dnssec(&domain))
         .await
 }
 
@@ -77,7 +77,7 @@ pub async fn delegation(
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
     let name = normalize_domain(&domain)?;
-    call.respond(&[&name], call.state.clients.delegation.check(&domain))
+    call.respond(&[&name], call.state.core.delegation(&domain))
         .await
 }
 
@@ -92,7 +92,7 @@ pub async fn propagation(
     let name = domain.to_ascii_lowercase();
     call.respond(
         &[&name, record_type.as_str()],
-        call.state.clients.propagation.check(&domain, record_type),
+        call.state.core.propagation(&domain, record_type),
     )
     .await
 }
@@ -117,7 +117,7 @@ pub async fn trace(
     let name = domain.to_ascii_lowercase();
     call.respond(
         &[&name, record_type.as_str()],
-        call.state.clients.tracer.trace(&domain, record_type),
+        call.state.core.trace(&domain, record_type),
     )
     .await
 }
@@ -149,11 +149,10 @@ pub async fn compare(
     // Both are connect targets.
     edge::nameserver(server_a).await?;
     edge::nameserver(server_b).await?;
-    call.respond_fresh(call.state.clients.comparator.compare(
-        &domain,
-        record_type,
-        server_a,
-        server_b,
-    ))
+    call.respond_fresh(
+        call.state
+            .core
+            .compare(&domain, record_type, server_a, server_b),
+    )
     .await
 }
