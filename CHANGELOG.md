@@ -51,8 +51,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`baseline` in JSON, a `Baseline` row otherwise). `--fail-under` still
   applies when given. In Rust: `AuditBaseline` and
   `AuditReport::with_baseline`.
+- **BSA GlobalBlock and GlobalBlock+ are recognized.** A name under one of
+  these registry-level brand blocks is reported as `BLOCKED`: nobody has
+  registered it, and nobody can. `seer avail` (and REST, MCP, Python, bulk)
+  returns `available: false`, confidence `high` and a new `block` object,
+  `{"program": "globalblock" | "globalblock-plus" |
+  "globalblock-unspecified", "source": "whois" | "rdap"}`; the verdict
+  string (`availability_verdict` in `seer info`, the `Verdict` row of
+  `seer lookup`) gains the value `blocked`. `seer whois` says so in place
+  of an empty record. The notice is read from the registry's WHOIS reply
+  and from the `Blocked Domain` notice in its RDAP 404, so either leg
+  alone is enough. Registries BSA calls "specialized" (`.de`, `.cn`)
+  publish no notice and are not detected.
 
 ### Fixed
+- **A GlobalBlock-blocked name was reported as available with high
+  confidence.** A block has no registry object, so RDAP answers 404, which
+  read as "no such domain". Seen live on `microsoft.work`.
 - **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a
   bare `Expiry` (`Expiry : 2027-01-30`), which no pattern read.
 - **WHOIS: Nominet (`.uk`) nameservers kept a trailing dot** when the reply

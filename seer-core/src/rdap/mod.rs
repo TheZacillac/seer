@@ -111,9 +111,57 @@ pub fn rdap_error_is_404(err: &SeerError) -> bool {
     }
 }
 
+/// The registry-level block a 404 carried, if any: the registry has no
+/// object for the name because nobody may register it (see
+/// [`crate::block`]). Reads the marker `client::query_rdap_attempt` appends
+/// to the 404 message, through the same wrappers as [`rdap_error_is_404`].
+pub fn rdap_error_block(err: &SeerError) -> Option<crate::block::BlockProgram> {
+    match err {
+        SeerError::RdapError(msg) if rdap_error_is_404(err) => crate::block::detect(msg),
+        SeerError::RetryExhausted { last_error, .. } => rdap_error_block(last_error),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_404_carries_its_block_notice_through_the_wrappers() {
+        use crate::block::BlockProgram;
+        let blocked = || {
+            SeerError::RdapError(
+                "query failed with status 404 Not Found; blocked by a GlobalBlock+ service".into(),
+            )
+        };
+        assert!(rdap_error_is_404(&blocked()));
+        assert_eq!(
+            rdap_error_block(&blocked()),
+            Some(BlockProgram::GlobalBlockPlus)
+        );
+        let retried = SeerError::RetryExhausted {
+            attempts: 3,
+            last_error: Box::new(blocked()),
+        };
+        assert_eq!(
+            rdap_error_block(&retried),
+            Some(BlockProgram::GlobalBlockPlus)
+        );
+        // A plain 404, and the wording outside a 404, are not blocks.
+        assert_eq!(
+            rdap_error_block(&SeerError::RdapError(
+                "query failed with status 404 Not Found".into()
+            )),
+            None
+        );
+        assert_eq!(
+            rdap_error_block(&SeerError::RdapError(
+                "query failed with status 500; blocked by a GlobalBlock+ service".into()
+            )),
+            None
+        );
+    }
 
     #[test]
     fn classifies_ipv4() {

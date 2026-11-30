@@ -526,6 +526,17 @@ impl WhoisResponse {
         })
     }
 
+    /// The registry-level block this reply announces, if any (see
+    /// [`crate::block`]): the name is not registered and cannot be. Only a
+    /// reply without registration data can be one.
+    pub fn registry_block(&self) -> Option<crate::block::RegistryBlock> {
+        if !self.is_thin() {
+            return None;
+        }
+        crate::block::detect(&self.raw_response)
+            .map(|program| crate::block::RegistryBlock::new(program, "whois"))
+    }
+
     pub fn is_available(&self) -> bool {
         // A response carrying concrete registration data is registered, full
         // stop — never let an unanchored substring match (a "not found" /

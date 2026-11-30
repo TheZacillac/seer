@@ -1,0 +1,10 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_availability (& fixture_availability_blocked())
+---
+## Availability: brand.work
+
+- **Result**: **BLOCKED**
+- **Confidence**: high
+- **Method**: whois
+- **Details**: Blocked by BSA GlobalBlock+: not registered, and not available for registration

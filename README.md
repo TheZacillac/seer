@@ -34,7 +34,8 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 - **Reverse DNS** — PTR lookups for IP addresses
 - **TLD Info** — WHOIS server, RDAP endpoint, and registry
 - **Subdomain Enumeration** — CT logs, with live/dead + takeover-risk classification and baseline diffing
-- **Domain Availability** — check if a domain is registered
+- **Domain Availability** — check if a domain is registered, or blocked from
+  registration by BSA GlobalBlock / GlobalBlock+
 
 </td>
 <td width="50%">
@@ -447,7 +448,7 @@ Check commands exit `1` on a negative result even when the command itself ran fi
 | Command | Exits `1` when… |
 |---------|-----------------|
 | `seer status` | HTTP status is missing or non-2xx, the SSL cert is invalid or expires within 30 days, or the domain expires within 30 days |
-| `seer avail` | The domain is **not** available (already registered) |
+| `seer avail` | The domain is **not** available (already registered, or blocked by GlobalBlock) |
 | `seer dnssec` | The zone's status is anything other than `signed` (i.e. `unsigned`, `partial`, or `misconfigured`) |
 | `seer compare` | The two nameservers give different answers (response code, CNAME chain or record set) |
 | `seer delegation` | The parent's delegation NS set and the zone's own NS RRset are out of sync, or any delegated server answers lamely |

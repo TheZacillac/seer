@@ -156,6 +156,9 @@ impl HumanFormatter {
     ) -> String {
         let status = if result.available {
             self.success("AVAILABLE")
+        } else if result.block.is_some() {
+            // Nobody holds it, and nobody can register it.
+            self.warning("BLOCKED")
         } else {
             self.error("TAKEN")
         };
@@ -199,6 +202,7 @@ mod tests {
                 confidence: confidence.to_string(),
                 method: "whois".to_string(),
                 details: None,
+                block: None,
             }),
             rdap_error: "bootstrap failed".to_string(),
             whois_error: String::new(),
@@ -274,6 +278,7 @@ mod tests {
                 confidence: "low".to_string(),
                 method: "none".to_string(),
                 details: None,
+                block: None,
             }),
             rdap_error: evil.to_string(),
             whois_error: evil.to_string(),

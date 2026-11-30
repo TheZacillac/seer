@@ -599,7 +599,9 @@ _TOOLS: dict[str, _Tool] = {
     ),
     "seer_availability": _Tool(
         "Check whether a domain appears to be available for registration (RDAP-404 + DNS "
-        "+ WHOIS signals).",
+        "+ WHOIS signals). A name under a registry-level brand block (BSA GlobalBlock or "
+        "GlobalBlock+) is reported as not available with a `block` object: nobody holds "
+        "it, and nobody can register it.",
         _DOMAIN_SCHEMA,
         _single("availability"),
     ),

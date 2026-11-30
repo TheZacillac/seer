@@ -4,6 +4,14 @@ impl HumanFormatter {
     pub(super) fn format_whois(&self, response: &WhoisResponse) -> String {
         let mut output = vec![self.header(&format!("WHOIS: {}", sanitize_line(&response.domain)))];
 
+        if let Some(block) = response.registry_block() {
+            output.push(format!(
+                "  {} {}",
+                self.warning("⚠"),
+                sanitize_line(&block.describe())
+            ));
+            return output.join("\n");
+        }
         if response.is_available() {
             output.push(format!("  {} Domain is available", self.success("✓")));
             return output.join("\n");

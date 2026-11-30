@@ -150,6 +150,8 @@ impl MarkdownFormatter {
         let mut b = Bullets(&mut output);
         let verdict = if result.available {
             "**AVAILABLE**"
+        } else if result.block.is_some() {
+            "**BLOCKED**"
         } else {
             "**TAKEN**"
         };
@@ -174,6 +176,7 @@ mod tests {
             confidence: "high".to_string(),
             method: "RDAP+WHOIS".to_string(),
             details: Some("Domain not found".to_string()),
+            block: None,
         };
         let formatter = MarkdownFormatter::new();
         let output = formatter.format_availability(&result);
@@ -196,6 +199,7 @@ mod tests {
                 confidence: "high".to_string(),
                 method: "dns_present".to_string(),
                 details: Some("Domain is registered (delegated in DNS).".to_string()),
+                block: None,
             }),
             rdap_error: String::new(),
             whois_error: String::new(),

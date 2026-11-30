@@ -15,6 +15,7 @@ macro_rules! static_regex {
 
 pub mod audit;
 pub mod availability;
+pub mod block;
 pub mod bulk;
 pub mod caa;
 pub mod cache;
@@ -68,6 +69,7 @@ pub mod whois;
 
 pub use audit::{AuditBaseline, AuditOptions, AuditReport, Auditor};
 pub use availability::{AvailabilityChecker, AvailabilityResult};
+pub use block::{BlockProgram, RegistryBlock};
 pub use cache::TtlCache;
 pub use config::SeerConfig;
 pub use error::{ErrorCategory, Result, SeerError};

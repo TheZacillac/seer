@@ -664,6 +664,10 @@ impl RdapClient {
 /// Maximum RDAP response body size (10 MB, matching CT log response limit).
 const MAX_RDAP_RESPONSE_SIZE: usize = 10 * 1024 * 1024;
 
+/// How much of a 404's body is read for a block notice. GoDaddy Registry's
+/// 404 (help, terms of service and the notice) is about 5 KB.
+const MAX_RDAP_ERROR_BODY_SIZE: usize = 64 * 1024;
+
 /// Parses an RDAP URL and enforces the https-only scheme, returning the
 /// (unbracketed) host and effective port.
 ///
@@ -1049,6 +1053,26 @@ async fn query_rdap_attempt(
         // generic RDAP failure.
         let error = if status.as_u16() == 429 {
             SeerError::RateLimited(format!("RDAP query failed with status {}", status))
+        } else if status.as_u16() == 404 {
+            // A registry-level block (BSA GlobalBlock) is a 404 too: there
+            // is no domain object. The body's notice is the only thing
+            // that tells it from a free name, so it is read (bounded, and
+            // only the detected product is kept, never the remote text).
+            let blocked = read_body_capped(
+                response,
+                MAX_RDAP_ERROR_BODY_SIZE,
+                timeout,
+                Overflow::Truncate,
+            )
+            .await
+            .ok()
+            .and_then(|body| crate::block::detect(&String::from_utf8_lossy(&body)));
+            SeerError::RdapError(match blocked {
+                Some(program) => {
+                    format!("query failed with status {}; {}", status, program.notice())
+                }
+                None => format!("query failed with status {}", status),
+            })
         } else {
             SeerError::RdapError(format!("query failed with status {}", status))
         };
@@ -1757,6 +1781,55 @@ mod tests {
             matches!(err, SeerError::RdapError(ref m) if m.contains("404")),
             "got: {err:?}"
         );
+    }
+
+    /// GoDaddy Registry answers 404 for a GlobalBlock name and says why in
+    /// a notice. The error keeps the product, and none of the remote text.
+    #[tokio::test]
+    async fn mock_rdap_404_block_notice_is_kept() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!({
+            "errorCode": 404,
+            "title": "Not found",
+            "description": ["No data found"],
+            "notices": [{
+                "title": "Blocked Domain",
+                "description": ["This name has been blocked by a GlobalBlock+ service."],
+            }],
+        });
+        Mock::given(method("GET"))
+            .and(path("/domain/blocked.work"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(body))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/domain/free.work"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(
+                serde_json::json!({"errorCode": 404, "description": ["No data found"]}),
+            ))
+            .mount(&server)
+            .await;
+
+        let client = RdapClient::new()
+            .without_retries()
+            .allowing_reserved_for_tests();
+        let err = client
+            .query_rdap_with_retry(&format!("{}/domain/blocked.work", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(crate::rdap::rdap_error_is_404(&err), "got: {err:?}");
+        assert_eq!(
+            crate::rdap::rdap_error_block(&err),
+            Some(crate::block::BlockProgram::GlobalBlockPlus)
+        );
+        assert!(!err.to_string().contains("This name has been"), "{err}");
+
+        let err = client
+            .query_rdap_with_retry(&format!("{}/domain/free.work", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(crate::rdap::rdap_error_is_404(&err));
+        assert_eq!(crate::rdap::rdap_error_block(&err), None);
     }
 
     #[tokio::test]
