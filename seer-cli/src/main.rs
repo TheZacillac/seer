@@ -396,13 +396,22 @@ enum Commands {
     /// takeover, registrar locks and expiry) and grades each category A+–F.
     /// A Critical finding caps the overall grade at F, a High at C. Exits 1
     /// on any Critical finding, when no category could be graded, or when
-    /// the grade is below --fail-under.
+    /// the grade is below --fail-under. With --baseline, accepted findings
+    /// no longer fail it and any new finding above Info does.
     Audit {
         /// Domain to audit
         domain: String,
         /// Exit 1 when the overall grade is below this (A+, A, B, C, D, E, F)
         #[arg(long, value_name = "GRADE")]
         fail_under: Option<seer_core::grade::Letter>,
+        /// Compare with the findings accepted in this baseline file: exit 1
+        /// on a new finding above Info, not on an accepted one
+        #[arg(long, value_name = "FILE")]
+        baseline: Option<std::path::PathBuf>,
+        /// Write the fresh findings to the --baseline file after reporting
+        /// (creates it on the first run)
+        #[arg(long, requires = "baseline")]
+        record: bool,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
     ///
@@ -762,7 +771,17 @@ async fn execute_command(
         Commands::Caa { domain } => Query::Caa(domain),
         Commands::Posture { domain } => Query::Posture(domain),
         Commands::Headers { domain } => Query::Headers(domain),
-        Commands::Audit { domain, fail_under } => Query::Audit { domain, fail_under },
+        Commands::Audit {
+            domain,
+            fail_under,
+            baseline,
+            record,
+        } => Query::Audit {
+            domain,
+            fail_under,
+            baseline,
+            record,
+        },
         Commands::Takeover { domain, hosts } => Query::Takeover { domain, hosts },
         Commands::Confusables { domain } => Query::Confusables(domain),
         Commands::Doctor => Query::Doctor,
@@ -1361,7 +1380,10 @@ mod feature_suite_cli_tests {
         assert!(Cli::try_parse_from(["seer", "audit"]).is_err());
         let cli = Cli::try_parse_from(["seer", "audit", "example.com", "--fail-under", "A+"])
             .expect("audit should parse");
-        let Some(Commands::Audit { domain, fail_under }) = cli.command else {
+        let Some(Commands::Audit {
+            domain, fail_under, ..
+        }) = cli.command
+        else {
             panic!("expected Audit command");
         };
         assert_eq!(domain, "example.com");
@@ -1369,6 +1391,26 @@ mod feature_suite_cli_tests {
         assert!(
             Cli::try_parse_from(["seer", "audit", "example.com", "--fail-under", "Z"]).is_err()
         );
+
+        // --record names no file of its own: it needs --baseline.
+        assert!(Cli::try_parse_from(["seer", "audit", "example.com", "--record"]).is_err());
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--baseline",
+            "audit.json",
+            "--record",
+        ])
+        .expect("baseline flags should parse");
+        let Some(Commands::Audit {
+            baseline, record, ..
+        }) = cli.command
+        else {
+            panic!("expected Audit command");
+        };
+        assert_eq!(baseline, Some(std::path::PathBuf::from("audit.json")));
+        assert!(record);
     }
 
     #[test]
@@ -1786,6 +1828,7 @@ mod exit_code_tests {
             complete: true,
             fail_under: None,
             passed,
+            baseline: None,
         }))
     }
 

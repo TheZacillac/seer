@@ -183,6 +183,8 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
         "audit" => Query::Audit {
             domain: arg()?,
             fail_under: None,
+            baseline: None,
+            record: false,
         },
         "takeover" => {
             let TakeoverArgs { domain, hosts } = parse_takeover_args(args)?;

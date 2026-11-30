@@ -1827,6 +1827,7 @@ fn fixture_audit() -> AuditReport {
         complete: false,
         fail_under: Some(Letter::B),
         passed: false,
+        baseline: None,
     }
 }
 

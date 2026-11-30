@@ -325,13 +325,22 @@ incomplete and is never counted as a failure.
 ```bash
 seer audit example.com                    # Findings + per-category grades
 seer audit example.com --fail-under B     # CI gate: exit 1 below a B
+seer audit example.com --baseline audit.json --record   # Accept today's findings
+seer audit example.com --baseline audit.json            # CI gate: exit 1 on a new one
 seer --format json audit example.com      # Machine-readable report
 ```
 
 `seer audit` exits `1` on any Critical finding, when nothing could be graded,
 or when the overall grade is below `--fail-under`. The JSON report carries
 `overall`, `categories`, `findings`, `runs` (every check's outcome), `complete`
-(false if any check was incomplete) and `passed` (the gate result). Finding
+(false if any check was incomplete) and `passed` (the gate result).
+
+With `--baseline FILE` the gate changes: a finding the baseline accepts no
+longer fails it, whatever its severity, and any new finding above Info does
+(`--fail-under` still applies when given). The report gains a `baseline`
+object listing the `new` and `resolved` findings. The file is small JSON
+keyed by finding id and host, meant to be committed beside the pipeline
+that reads it; `--record` rewrites it after reporting. Finding
 ids (`<category>.<check>.<condition>`) are stable, so they are safe to match
 on in scripts. The overall deadline is `timeouts.audit_secs` (see
 [Timeouts](#timeouts)).

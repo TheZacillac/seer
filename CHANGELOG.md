@@ -42,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **New `seer audit` finding `tls.protocol.legacy` (Medium)** when either
   version is accepted, under a new `tls.protocol` check. A probe with no
   answer is incomplete, never a finding.
+- **`seer audit --baseline FILE` gates on new findings only.** A domain
+  with long-standing findings could never pass the grade gate, so the gate
+  was no use as a regression check. `--baseline FILE --record` writes the
+  current findings (id and host) to a JSON file; later runs with
+  `--baseline FILE` exit 1 only when a finding above Info appears that the
+  file does not accept, and report `new`, `resolved` and unchanged counts
+  (`baseline` in JSON, a `Baseline` row otherwise). `--fail-under` still
+  applies when given. In Rust: `AuditBaseline` and
+  `AuditReport::with_baseline`.
 
 ### Fixed
 - **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a

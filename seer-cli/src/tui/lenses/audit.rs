@@ -223,6 +223,7 @@ mod tests {
             complete: false,
             fail_under: None,
             passed: true,
+            baseline: None,
         }
     }
 

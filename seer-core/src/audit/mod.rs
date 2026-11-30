@@ -8,6 +8,7 @@
 //!
 //! - [`finding`] — the model. Ids are a stable contract.
 //! - [`score`] — category grades, overall grade, severity caps, pass gate.
+//! - [`baseline`] — accepted findings, so the gate fails only on new ones.
 //! - `checks` — the adapter table; every adapter maps its source's typed
 //!   report through a pure function, reading structured fields only.
 //!
@@ -17,6 +18,7 @@
 //! ([`crate::config::SeerConfig::audit_timeout`]). Retry, SSRF and IPv4-first
 //! rules are the sources' own, unchanged.
 
+pub mod baseline;
 pub(crate) mod checks;
 pub mod finding;
 pub mod score;
@@ -25,6 +27,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+pub use baseline::{AuditBaseline, BaselineDiff, FindingKey};
 pub use finding::{Category, CheckRun, CheckStatus, Finding, Severity};
 pub use score::{CategoryGrade, CategoryState, OverallGrade};
 
@@ -65,7 +68,12 @@ pub struct AuditReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_under: Option<Letter>,
     /// The gate: graded, no Critical finding, and at least `fail_under`.
+    /// Compared with a baseline ([`AuditReport::with_baseline`]): graded,
+    /// no new finding above Info, and at least `fail_under`.
     pub passed: bool,
+    /// The comparison with a baseline, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineDiff>,
 }
 
 impl AuditReport {
@@ -108,6 +116,7 @@ impl AuditReport {
             complete,
             fail_under,
             passed,
+            baseline: None,
         }
     }
 }

@@ -3152,6 +3152,7 @@ mod tests {
             complete: true,
             fail_under: None,
             passed: true,
+            baseline: None,
         };
         report.findings = (0..3)
             .map(|_| seer_core::audit::Finding {
