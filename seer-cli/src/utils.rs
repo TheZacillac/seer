@@ -1011,6 +1011,7 @@ mod tests {
             days_until_expiry: 89,
             caa: None,
             warnings: vec![],
+            legacy_tls: seer_core::LegacyTls::default(),
         }
     }
 

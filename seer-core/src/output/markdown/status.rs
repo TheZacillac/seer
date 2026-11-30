@@ -83,6 +83,9 @@ impl MarkdownFormatter {
         b.raw("Hostname Match", yes_no(report.hostname_verified));
         b.raw("Days Until Expiry", expiry_phrase(report.days_until_expiry));
         b.opt("Protocol", &report.protocol_version);
+        if let Some(summary) = report.legacy_tls.summary() {
+            b.raw("Legacy TLS", &summary);
+        }
         b.code_list("SANs", &report.san_names);
 
         if !report.warnings.is_empty() {

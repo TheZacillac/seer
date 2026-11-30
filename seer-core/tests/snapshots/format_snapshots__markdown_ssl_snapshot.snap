@@ -9,6 +9,7 @@ expression: markdown ().format_ssl (& fixture_ssl_report_with_warnings())
 - **Hostname Match**: no
 - **Days Until Expiry**: expires in [N] days
 - **Protocol**: TLSv1.3
+- **Legacy TLS**: accepts TLSv1.0, TLSv1.1 (deprecated)
 - **SANs**: `example.com`, `www.example.com`
 
 ### Warnings

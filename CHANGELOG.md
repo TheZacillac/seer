@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A domain that had none of these faults scores as before; one that has
   them loses 3 points per Low and 10 per Medium in its category. The audit
   now lists one more check, `email.tls-rpt`, in `runs`.
+- **`seer ssl` reports whether a server still accepts TLS 1.0 or 1.1**, both
+  deprecated by RFC 8996. The report gains `legacy_tls` (`tls1_0`, `tls1_1`:
+  `true`, `false`, or `null` when the probe got no usable answer) and a
+  `Legacy TLS` row. rustls speaks only TLS 1.2 and 1.3, so the probe sends
+  one hand-built ClientHello per version beside the normal handshake and
+  reads the server's first reply; it completes no handshake.
+- **New `seer audit` finding `tls.protocol.legacy` (Medium)** when either
+  version is accepted, under a new `tls.protocol` check. A probe with no
+  answer is incomplete, never a finding.
 
 ### Fixed
 - **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a

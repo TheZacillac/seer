@@ -1,0 +1,455 @@
+//! Legacy TLS version probe: does a server still accept TLS 1.0 or 1.1?
+//!
+//! Both versions are deprecated (RFC 8996). [`crate::tls`] cannot answer
+//! this: rustls speaks only TLS 1.2 and 1.3, by design. So the probe sends
+//! one hand-built ClientHello that offers an old version as its highest and
+//! reads the first bytes of the reply — a ServerHello naming the version the
+//! server picked, or an alert. Nothing else is sent: the connection is
+//! dropped before any key exchange, so no cryptography from the old
+//! protocols is needed (or linked).
+//!
+//! Two offers per host, run concurrently: "up to 1.1" and "up to 1.0". The
+//! hello carries no `supported_versions` extension, so a server negotiates
+//! down from the offered maximum, and no `TLS_FALLBACK_SCSV`, which would
+//! make a server that also speaks 1.2 refuse and so hide the answer.
+//!
+//! A server that closes or resets the connection has refused too — many
+//! balancers answer an unsupported version that way. Only a failed connect,
+//! a timeout or bytes that are not TLS leave the answer unknown, and unknown
+//! is reported as such ([`LegacyTls`] fields are `None`), never as refused.
+//!
+//! Single attempt, like the rest of the probes; `addrs` must already be
+//! SSRF-vetted, as for [`crate::tls`]'s `inspect`.
+
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::net::connect_any;
+
+const TLS_1_0: u16 = 0x0301;
+const TLS_1_1: u16 = 0x0302;
+
+const RECORD_HANDSHAKE: u8 = 0x16;
+const RECORD_ALERT: u8 = 0x15;
+const HANDSHAKE_CLIENT_HELLO: u8 = 0x01;
+const HANDSHAKE_SERVER_HELLO: u8 = 0x02;
+
+/// The suites servers of the TLS 1.0/1.1 era offer, most common first. A
+/// server that accepts the version but shares none of these answers with a
+/// handshake-failure alert, which reads as refused: no ordinary client of
+/// that era could connect either.
+const CIPHER_SUITES: &[u16] = &[
+    0xC013, // ECDHE-RSA-AES128-SHA
+    0xC014, // ECDHE-RSA-AES256-SHA
+    0xC009, // ECDHE-ECDSA-AES128-SHA
+    0xC00A, // ECDHE-ECDSA-AES256-SHA
+    0x002F, // RSA-AES128-SHA
+    0x0035, // RSA-AES256-SHA
+    0x0033, // DHE-RSA-AES128-SHA
+    0x0039, // DHE-RSA-AES256-SHA
+    0xC012, // ECDHE-RSA-3DES-EDE-SHA
+    0x000A, // RSA-3DES-EDE-SHA
+    0x0005, // RSA-RC4-128-SHA
+    0x00FF, // TLS_EMPTY_RENEGOTIATION_INFO_SCSV
+];
+
+/// x25519, secp256r1, secp384r1.
+const GROUPS: &[u16] = &[0x001D, 0x0017, 0x0018];
+
+/// Which deprecated TLS versions (RFC 8996) a server accepts. `None` means
+/// the probe got no usable answer — never read it as "refused".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyTls {
+    /// The server completes a hello at TLS 1.0.
+    pub tls1_0: Option<bool>,
+    /// The server completes a hello at TLS 1.1.
+    pub tls1_1: Option<bool>,
+}
+
+impl LegacyTls {
+    /// The deprecated versions the server accepts, oldest first.
+    pub fn accepted(&self) -> Vec<&'static str> {
+        [(self.tls1_0, "TLSv1.0"), (self.tls1_1, "TLSv1.1")]
+            .into_iter()
+            .filter(|(accepted, _)| *accepted == Some(true))
+            .map(|(_, name)| name)
+            .collect()
+    }
+
+    /// True when both versions got an answer.
+    pub fn is_known(&self) -> bool {
+        self.tls1_0.is_some() && self.tls1_1.is_some()
+    }
+
+    /// One phrase for a report row: the accepted versions, `not accepted`
+    /// once both are known to be refused, `None` while that is not known.
+    pub fn summary(&self) -> Option<String> {
+        let accepted = self.accepted();
+        if !accepted.is_empty() {
+            Some(format!("accepts {} (deprecated)", accepted.join(", ")))
+        } else if self.is_known() {
+            Some("not accepted".to_string())
+        } else {
+            None
+        }
+    }
+}
+
+/// What a server did with one offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// A ServerHello naming this version.
+    Selected(u16),
+    /// An alert, or the connection closed or reset.
+    Refused,
+    /// No connection, no reply in time, or a reply that is not TLS.
+    Unknown,
+}
+
+/// Probes `host` (the SNI name) at `addrs` for TLS 1.0 and 1.1. The connect
+/// and the exchange of each offer are each bounded by `timeout`. Never
+/// fails: what could not be learned is `None`.
+pub(crate) async fn probe(host: &str, addrs: &[SocketAddr], timeout: Duration) -> LegacyTls {
+    let (up_to_1_1, up_to_1_0) = tokio::join!(
+        offer(host, addrs, TLS_1_1, timeout),
+        offer(host, addrs, TLS_1_0, timeout),
+    );
+    combine(up_to_1_1, up_to_1_0)
+}
+
+/// Reads the two offers together: a server offered "up to 1.1" that picks
+/// 1.0 has answered for both versions.
+fn combine(up_to_1_1: Offer, up_to_1_0: Offer) -> LegacyTls {
+    let tls1_1 = match up_to_1_1 {
+        Offer::Selected(TLS_1_1) => Some(true),
+        Offer::Selected(_) | Offer::Refused => Some(false),
+        Offer::Unknown => None,
+    };
+    let tls1_0 = match (up_to_1_0, up_to_1_1) {
+        (Offer::Selected(TLS_1_0), _) | (_, Offer::Selected(TLS_1_0)) => Some(true),
+        (Offer::Selected(_) | Offer::Refused, _) => Some(false),
+        (Offer::Unknown, _) => None,
+    };
+    LegacyTls { tls1_0, tls1_1 }
+}
+
+/// Sends one ClientHello whose highest version is `max_version` and reads
+/// the server's first reply.
+async fn offer(host: &str, addrs: &[SocketAddr], max_version: u16, timeout: Duration) -> Offer {
+    let Ok(mut stream) = connect_any(addrs, timeout, TcpStream::connect).await else {
+        return Offer::Unknown;
+    };
+    let hello = client_hello(host, max_version, rand::random());
+    let exchange = async {
+        stream.write_all(&hello).await?;
+        read_reply(&mut stream).await
+    };
+    match tokio::time::timeout(timeout, exchange).await {
+        Ok(Ok(offer)) => offer,
+        Ok(Err(e)) if is_hang_up(&e) => Offer::Refused,
+        Ok(Err(_)) | Err(_) => Offer::Unknown,
+    }
+}
+
+/// The peer ended the connection instead of answering.
+fn is_hang_up(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(
+        e.kind(),
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe
+    )
+}
+
+/// Reads the reply's record header and, for a handshake record, the six
+/// bytes that carry the message type and the version the server picked.
+async fn read_reply(stream: &mut TcpStream) -> std::io::Result<Offer> {
+    let mut record = [0u8; 5];
+    stream.read_exact(&mut record).await?;
+    match record[0] {
+        RECORD_ALERT => Ok(Offer::Refused),
+        RECORD_HANDSHAKE => {
+            // type (1), length (3), server_version (2).
+            let mut head = [0u8; 6];
+            stream.read_exact(&mut head).await?;
+            Ok(if head[0] == HANDSHAKE_SERVER_HELLO {
+                Offer::Selected(u16::from_be_bytes([head[4], head[5]]))
+            } else {
+                Offer::Unknown
+            })
+        }
+        _ => Ok(Offer::Unknown),
+    }
+}
+
+/// Appends `body` behind a big-endian length prefix of `width` bytes. Every
+/// body here is far below the prefix's range (the longest is the hello
+/// itself: a host name of at most 253 bytes plus fixed fields).
+fn length_prefixed(out: &mut Vec<u8>, width: usize, body: &[u8]) {
+    let len = (body.len() as u64).to_be_bytes();
+    out.extend_from_slice(&len[len.len() - width..]);
+    out.extend_from_slice(body);
+}
+
+fn extension(out: &mut Vec<u8>, kind: u16, body: &[u8]) {
+    out.extend_from_slice(&kind.to_be_bytes());
+    length_prefixed(out, 2, body);
+}
+
+fn u16_list(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_be_bytes()).collect()
+}
+
+/// A ClientHello record offering `max_version` as its highest version
+/// (RFC 4346 §7.4.1.2), with SNI unless `host` is an IP literal.
+fn client_hello(host: &str, max_version: u16, random: [u8; 32]) -> Vec<u8> {
+    let mut extensions = Vec::new();
+    if host.parse::<IpAddr>().is_err() {
+        // server_name: a list of one host_name (type 0) entry.
+        let mut entry = vec![0u8];
+        length_prefixed(&mut entry, 2, host.as_bytes());
+        let mut list = Vec::new();
+        length_prefixed(&mut list, 2, &entry);
+        extension(&mut extensions, 0x0000, &list);
+    }
+    let mut groups = Vec::new();
+    length_prefixed(&mut groups, 2, &u16_list(GROUPS));
+    extension(&mut extensions, 0x000A, &groups);
+    // ec_point_formats: uncompressed only.
+    extension(&mut extensions, 0x000B, &[1, 0]);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&max_version.to_be_bytes());
+    body.extend_from_slice(&random);
+    body.push(0); // no session id
+    length_prefixed(&mut body, 2, &u16_list(CIPHER_SUITES));
+    body.extend_from_slice(&[1, 0]); // one compression method: null
+    length_prefixed(&mut body, 2, &extensions);
+
+    let mut handshake = vec![HANDSHAKE_CLIENT_HELLO];
+    length_prefixed(&mut handshake, 3, &body);
+
+    // The record layer names TLS 1.0 whatever the hello offers, as clients
+    // of every version do for a first flight.
+    let mut record = vec![RECORD_HANDSHAKE];
+    record.extend_from_slice(&TLS_1_0.to_be_bytes());
+    length_prefixed(&mut record, 2, &handshake);
+    record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    const TLS_1_2: u16 = 0x0303;
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// What the fake server does with a hello offering `max_version`.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        /// A ServerHello picking the lower of the offer and this version.
+        UpTo(u16),
+        Alert,
+        Close,
+        /// Accept, read, and never answer.
+        Silent,
+        NotTls,
+    }
+
+    /// A loopback server that answers every connection per `reply`, after
+    /// checking the hello is well formed.
+    async fn serve(reply: Reply) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut record = [0u8; 5];
+                    stream.read_exact(&mut record).await.unwrap();
+                    let len = usize::from(u16::from_be_bytes([record[3], record[4]]));
+                    let mut hello = vec![0u8; len];
+                    stream.read_exact(&mut hello).await.unwrap();
+                    assert_eq!(hello[0], HANDSHAKE_CLIENT_HELLO);
+                    let offered = u16::from_be_bytes([hello[4], hello[5]]);
+                    match reply {
+                        Reply::UpTo(max) => {
+                            let picked = offered.min(max).to_be_bytes();
+                            let bytes = [
+                                RECORD_HANDSHAKE,
+                                3,
+                                1,
+                                0,
+                                6,
+                                HANDSHAKE_SERVER_HELLO,
+                                0,
+                                0,
+                                2,
+                                picked[0],
+                                picked[1],
+                            ];
+                            stream.write_all(&bytes).await.unwrap();
+                        }
+                        // Fatal protocol_version alert.
+                        Reply::Alert => stream
+                            .write_all(&[RECORD_ALERT, 3, 1, 0, 2, 2, 70])
+                            .await
+                            .unwrap(),
+                        Reply::Close => {}
+                        Reply::Silent => std::future::pending().await,
+                        Reply::NotTls => stream.write_all(b"HTTP/1.1 400 Bad\r\n").await.unwrap(),
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    async fn probed(reply: Reply) -> LegacyTls {
+        probe("legacy.test", &[serve(reply).await], TIMEOUT).await
+    }
+
+    fn known(tls1_0: bool, tls1_1: bool) -> LegacyTls {
+        LegacyTls {
+            tls1_0: Some(tls1_0),
+            tls1_1: Some(tls1_1),
+        }
+    }
+
+    #[tokio::test]
+    async fn each_version_is_reported_on_its_own() {
+        assert_eq!(probed(Reply::UpTo(TLS_1_2)).await, known(true, true));
+        assert_eq!(probed(Reply::UpTo(TLS_1_1)).await, known(true, true));
+        // A 1.0-only server answers the "up to 1.1" offer with 1.0.
+        assert_eq!(probed(Reply::UpTo(TLS_1_0)).await, known(true, false));
+        assert_eq!(
+            known(true, false).accepted(),
+            vec!["TLSv1.0"],
+            "oldest first, accepted only"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_alert_or_a_hang_up_is_a_refusal() {
+        assert_eq!(probed(Reply::Alert).await, known(false, false));
+        assert_eq!(probed(Reply::Close).await, known(false, false));
+        assert!(known(false, false).accepted().is_empty());
+    }
+
+    /// Unknown is never "refused": a silent server, bytes that are not TLS
+    /// and a port nothing listens on all leave both answers open.
+    #[tokio::test]
+    async fn no_usable_answer_is_unknown() {
+        let silent = serve(Reply::Silent).await;
+        let short = Duration::from_millis(150);
+        assert_eq!(
+            probe("legacy.test", &[silent], short).await,
+            LegacyTls::default()
+        );
+        assert_eq!(probed(Reply::NotTls).await, LegacyTls::default());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = listener.local_addr().unwrap();
+        drop(listener);
+        let unreachable = probe("legacy.test", &[closed], TIMEOUT).await;
+        assert_eq!(unreachable, LegacyTls::default());
+        assert!(!unreachable.is_known());
+    }
+
+    #[test]
+    fn offers_combine_per_version() {
+        use Offer::*;
+        assert_eq!(
+            combine(Selected(TLS_1_1), Selected(TLS_1_0)),
+            known(true, true)
+        );
+        assert_eq!(combine(Refused, Refused), known(false, false));
+        // 1.1 only: the "up to 1.0" offer is refused.
+        assert_eq!(combine(Selected(TLS_1_1), Refused), known(false, true));
+        // SSL 3.0 picked: neither TLS version.
+        assert_eq!(
+            combine(Selected(0x0300), Selected(0x0300)),
+            known(false, false)
+        );
+        // One offer lost: the other still answers what it can.
+        assert_eq!(
+            combine(Unknown, Selected(TLS_1_0)),
+            LegacyTls {
+                tls1_0: Some(true),
+                tls1_1: None
+            }
+        );
+        assert_eq!(
+            combine(Selected(TLS_1_0), Unknown),
+            known(true, false),
+            "an 'up to 1.1' offer answered with 1.0 settles both"
+        );
+        assert_eq!(
+            combine(Refused, Unknown),
+            LegacyTls {
+                tls1_0: None,
+                tls1_1: Some(false)
+            }
+        );
+    }
+
+    /// Every length prefix in the hello matches what follows it, and the
+    /// fields sit where RFC 4346 §7.4.1.2 puts them.
+    #[test]
+    fn client_hello_is_well_formed() {
+        let hello = client_hello("example.com", TLS_1_1, [7; 32]);
+        assert_eq!(&hello[..3], &[RECORD_HANDSHAKE, 3, 1]);
+        let record_len = usize::from(u16::from_be_bytes([hello[3], hello[4]]));
+        assert_eq!(record_len, hello.len() - 5);
+        let handshake = &hello[5..];
+        assert_eq!(handshake[0], HANDSHAKE_CLIENT_HELLO);
+        let body_len = u32::from_be_bytes([0, handshake[1], handshake[2], handshake[3]]) as usize;
+        assert_eq!(body_len, handshake.len() - 4);
+        let body = &handshake[4..];
+        assert_eq!(&body[..2], &TLS_1_1.to_be_bytes());
+        assert_eq!(&body[2..34], &[7; 32]);
+        assert_eq!(body[34], 0, "no session id");
+        let suites_len = usize::from(u16::from_be_bytes([body[35], body[36]]));
+        assert_eq!(suites_len, CIPHER_SUITES.len() * 2);
+        let suites = &body[37..37 + suites_len];
+        assert!(
+            !suites.chunks(2).any(|s| s == [0x56, 0x00]),
+            "TLS_FALLBACK_SCSV would make a 1.2 server refuse"
+        );
+        let rest = &body[37 + suites_len..];
+        assert_eq!(&rest[..2], &[1, 0], "null compression only");
+        let ext_len = usize::from(u16::from_be_bytes([rest[2], rest[3]]));
+        assert_eq!(ext_len, rest.len() - 4);
+        // First extension: server_name, carrying the host.
+        assert_eq!(&rest[4..6], &[0, 0]);
+        assert!(hello
+            .windows(b"example.com".len())
+            .any(|w| w == b"example.com"));
+
+        // An IP literal carries no SNI (RFC 6066 §3).
+        let ip = client_hello("192.0.2.1", TLS_1_0, [0; 32]);
+        assert!(!ip.windows(9).any(|w| w == b"192.0.2.1"));
+        assert_eq!(&ip[9..11], &TLS_1_0.to_be_bytes());
+    }
+
+    /// Live check of the hand-built hello against servers known to speak
+    /// each version (badssl.com's dedicated ports).
+    #[tokio::test]
+    #[ignore = "live network"]
+    async fn live_badssl_legacy_ports() {
+        async fn at(host: &str, port: u16) -> LegacyTls {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .unwrap()
+                .collect();
+            probe(host, &addrs, Duration::from_secs(10)).await
+        }
+        assert_eq!(at("tls-v1-0.badssl.com", 1010).await.tls1_0, Some(true));
+        assert_eq!(at("tls-v1-1.badssl.com", 1011).await.tls1_1, Some(true));
+        assert_eq!(at("tls-v1-2.badssl.com", 1012).await, known(false, false));
+    }
+}

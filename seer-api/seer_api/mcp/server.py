@@ -591,8 +591,9 @@ _TOOLS: dict[str, _Tool] = {
     ),
     "seer_ssl": _Tool(
         "Inspect the SSL/TLS certificate chain for a domain. Returns the chain, SANs, key "
-        "details, and derived security-posture warnings (weak key, deprecated signature, "
-        "self-signed, expiry, hostname mismatch).",
+        "details, derived security-posture warnings (weak key, deprecated signature, "
+        "self-signed, expiry, hostname mismatch), and whether the server still accepts "
+        "the deprecated TLS 1.0 or 1.1.",
         _DOMAIN_SCHEMA,
         _single("ssl", guard=True),
     ),
@@ -662,7 +663,8 @@ _TOOLS: dict[str, _Tool] = {
     "seer_audit": _Tool(
         "Graded security audit of a domain. Runs email (SPF, DMARC, DKIM selector probing, "
         "MX hosts, MTA-STS, TLS-RPT, DANE, BIMI), web (security headers, cookies, "
-        "HTTP-to-HTTPS redirect, security.txt), TLS (certificate, CAA), DNS (DNSSEC, "
+        "HTTP-to-HTTPS redirect, security.txt), TLS (certificate, legacy "
+        "protocol versions, CAA), DNS (DNSSEC, "
         "delegation, nameserver network diversity), takeover (apex and "
         "www) and registration (expiry, registrar locks) checks, and returns findings with "
         "severity, evidence and remediation plus an A+ to F grade per category and overall. "

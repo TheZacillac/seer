@@ -1,6 +1,6 @@
-//! Certificate and CAA, from one `SslChecker` inspection. Reads
-//! `CertWarning.kind`, `days_until_expiry` and the embedded CAA policy —
-//! never warning text. Chain trust is not verified by `ssl` (inspection
+//! Certificate, protocol versions and CAA, from one `SslChecker`
+//! inspection. Reads `CertWarning.kind`, `days_until_expiry`, `legacy_tls`
+//! and the embedded CAA policy — never warning text. Chain trust is not verified by `ssl` (inspection
 //! only), so there is no "untrusted chain" finding; self-signed is the
 //! structured signal. A failed handshake is the Web check's finding.
 
@@ -13,10 +13,11 @@ use crate::ssl::{CertWarningKind, SslReport};
 
 const T: Category = Category::Tls;
 const CERT: &str = "tls.certificate";
+const PROTOCOL: &str = "tls.protocol";
 const CAA: &str = "tls.caa";
 
 pub(crate) const SPEC: CheckSpec = CheckSpec {
-    checks: &[(CERT, T), (CAA, T)],
+    checks: &[(CERT, T), (PROTOCOL, T), (CAA, T)],
     run,
 };
 
@@ -31,6 +32,7 @@ pub(crate) const IDS: &[&str] = &[
     "tls.cert.ca-leaf",
     "tls.cert.expiring-14d",
     "tls.cert.expiring-30d",
+    "tls.protocol.legacy",
     "tls.caa.missing",
     "tls.caa.issuer-not-listed",
 ];
@@ -41,8 +43,9 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             Ok(report) => assess(ctx.host, &report),
             Err(e) => {
                 let mut out = CheckOutput::default();
-                out.failed(CERT, T, &e);
-                out.failed(CAA, T, &e);
+                for &(check, category) in SPEC.checks {
+                    out.failed(check, category, &e);
+                }
                 out
             }
         }
@@ -145,6 +148,28 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
     }
     out.ran(CERT, T, cert);
 
+    // An accepted version is a finding even when the other went unanswered.
+    let legacy = r.legacy_tls.accepted();
+    if !legacy.is_empty() {
+        out.ran(
+            PROTOCOL,
+            T,
+            vec![new(
+                "tls.protocol.legacy",
+                Severity::Medium,
+                "Server accepts a deprecated TLS version",
+            )
+            .evidence(legacy.join(", "))
+            .fix(
+                "Disable TLS 1.0 and 1.1 (RFC 8996); every current client speaks TLS 1.2 or 1.3.",
+            )],
+        );
+    } else if r.legacy_tls.is_known() {
+        out.ran(PROTOCOL, T, Vec::new());
+    } else {
+        out.incomplete(PROTOCOL, T, "legacy TLS probe got no answer");
+    }
+
     match &r.caa {
         Some(p) if p.has_policy => {
             let mismatch = p.issuer_match == Some(IssuerCaaMatch::Mismatch);
@@ -182,6 +207,7 @@ mod tests {
     use super::*;
     use crate::audit::finding::CheckStatus;
     use crate::caa::CaaPolicy;
+    use crate::legacy_tls::LegacyTls;
     use crate::ssl::{CertWarning, CertWarningSeverity};
 
     fn report() -> SslReport {
@@ -198,7 +224,35 @@ mod tests {
                 ..CaaPolicy::empty()
             }),
             warnings: vec![],
+            legacy_tls: LegacyTls {
+                tls1_0: Some(false),
+                tls1_1: Some(false),
+            },
         }
+    }
+
+    #[test]
+    fn an_accepted_legacy_version_is_medium_and_unknown_is_incomplete() {
+        let status = |out: &CheckOutput| {
+            let run = out.runs.iter().find(|r| r.check == PROTOCOL).unwrap();
+            run.status.clone()
+        };
+        let mut r = report();
+        assert_eq!(status(&assess("example.com", &r)), CheckStatus::Ran);
+
+        r.legacy_tls.tls1_0 = Some(true);
+        r.legacy_tls.tls1_1 = None;
+        let out = assess("example.com", &r);
+        assert_eq!(ids(&out), vec!["tls.protocol.legacy"]);
+        assert_eq!(out.findings[0].severity, Severity::Medium);
+        assert_eq!(out.findings[0].evidence.as_deref(), Some("TLSv1.0"));
+        assert!(IDS.contains(&out.findings[0].id));
+
+        // Nothing accepted, one version unanswered: not known, no finding.
+        r.legacy_tls.tls1_0 = Some(false);
+        let out = assess("example.com", &r);
+        assert!(out.findings.is_empty());
+        assert!(matches!(status(&out), CheckStatus::Incomplete { .. }));
     }
     fn warning(kind: CertWarningKind) -> CertWarning {
         CertWarning {
@@ -215,7 +269,7 @@ mod tests {
     fn a_good_certificate_with_caa_is_clean() {
         let out = assess("example.com", &report());
         assert!(out.findings.is_empty());
-        assert_eq!(out.runs.len(), 2);
+        assert_eq!(out.runs.len(), 3);
     }
 
     #[test]

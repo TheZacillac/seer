@@ -41,6 +41,7 @@ pub mod headers;
 pub mod history;
 mod http;
 pub mod https_upgrade;
+mod legacy_tls;
 #[cfg(feature = "cli")]
 pub mod logging;
 pub mod lookup;
@@ -103,6 +104,7 @@ pub use headers::{
 };
 #[cfg(feature = "cli")]
 pub use history::{HistoryEntry, LookupHistory};
+pub use legacy_tls::LegacyTls;
 #[cfg(feature = "cli")]
 pub use output::{OutputFormat, OutputFormatter};
 pub use posture::{

@@ -594,6 +594,10 @@ fn fixture_ssl_report_with_warnings() -> SslReport {
                 message: "Certificate does not match the requested hostname".into(),
             },
         ],
+        legacy_tls: seer_core::LegacyTls {
+            tls1_0: Some(true),
+            tls1_1: Some(true),
+        },
     }
 }
 
