@@ -70,6 +70,7 @@ pub fn routes() -> Vec<Route> {
 mod tests {
     use super::*;
     use crate::app::{assemble, router};
+    use crate::core::recording::RecordingCore;
     use crate::settings::Settings;
     use crate::state::{AppState, Clients};
     use crate::test_support::{get, get_with_key, KEY};
@@ -218,6 +219,200 @@ mod tests {
         assert_eq!(state.permits.heavy_available(), heavy);
         assert_eq!(state.permits.available().0, 0);
         assert_eq!(state.per_client.clients(), 0);
+    }
+
+    /// The real routes over a recorder, and the recorder.
+    fn recorded_app() -> (Router, std::sync::Arc<RecordingCore>) {
+        let server = ServerConfig {
+            public: true,
+            ..ServerConfig::default()
+        };
+        let settings = Settings::new(&server, Some(KEY.to_string())).unwrap();
+        let core = RecordingCore::new();
+        let table = routes();
+        let state = AppState::with_core(settings, core.clone(), &table);
+        (assemble(state, table), core)
+    }
+
+    /// What each route asks core for: (route, request, the one call).
+    /// Names go to core as the caller spelled them (core normalizes), and
+    /// every query parameter that selects the work reaches it.
+    const CALLS: &[(&str, &str, &str)] = &[
+        (
+            "/lookup/{domain}",
+            "/lookup/WWW.Example.com",
+            "lookup WWW.Example.com",
+        ),
+        // `info` is the lookup, reshaped.
+        ("/info/{domain}", "/info/example.com", "lookup example.com"),
+        ("/whois/{domain}", "/whois/example.com", "whois example.com"),
+        (
+            "/rdap/domain/{domain}",
+            "/rdap/domain/example.com",
+            "rdap_domain example.com",
+        ),
+        ("/rdap/ip/{ip}", "/rdap/ip/1.1.1.1", "rdap_ip 1.1.1.1"),
+        ("/rdap/asn/{asn}", "/rdap/asn/13335", "rdap_asn 13335"),
+        (
+            "/availability/{domain}",
+            "/availability/example.com",
+            "availability example.com",
+        ),
+        ("/tld/{tld}", "/tld/.COM", "tld_info .COM"),
+        (
+            "/dns/{domain}/{record_type}",
+            "/dns/Example.com/MX",
+            "dig Example.com MX @default",
+        ),
+        (
+            "/dns/{domain}/{record_type}",
+            "/dns/example.com/TXT?nameserver=9.9.9.9",
+            "dig example.com TXT @9.9.9.9",
+        ),
+        (
+            "/ssl/{domain}",
+            "/ssl/www.example.com",
+            "ssl www.example.com",
+        ),
+        (
+            "/status/{domain}",
+            "/status/www.example.com",
+            "status www.example.com",
+        ),
+        (
+            "/dnssec/{domain}",
+            "/dnssec/example.com",
+            "dnssec example.com",
+        ),
+        (
+            "/delegation/{domain}",
+            "/delegation/example.com",
+            "delegation example.com",
+        ),
+        (
+            "/propagation/{domain}/{record_type}",
+            "/propagation/example.com/AAAA",
+            "propagation example.com AAAA",
+        ),
+        // The record type defaults to A on the routes that take it as a
+        // query parameter.
+        (
+            "/dns/trace/{domain}",
+            "/dns/trace/Example.com",
+            "trace Example.com A",
+        ),
+        (
+            "/dns/trace/{domain}",
+            "/dns/trace/example.com?record_type=NS",
+            "trace example.com NS",
+        ),
+        (
+            "/dns/compare/{domain}",
+            "/dns/compare/example.com?server_a=8.8.8.8&server_b=1.1.1.1&record_type=MX",
+            "compare example.com MX @8.8.8.8 @1.1.1.1",
+        ),
+        (
+            "/subdomains/{domain}",
+            "/subdomains/example.com",
+            "subdomains example.com",
+        ),
+        (
+            "/subdomains/{domain}",
+            "/subdomains/example.com?resolve=true&concurrency=7",
+            "subdomains_resolved example.com x7",
+        ),
+        (
+            "/subdomains/{domain}",
+            "/subdomains/example.com?resolve=true",
+            "subdomains_resolved example.com x10",
+        ),
+        (
+            "/diff/{domain_a}/{domain_b}",
+            "/diff/example.com/example.org",
+            "diff example.com example.org",
+        ),
+        ("/caa/{domain}", "/caa/example.com", "caa example.com"),
+        (
+            "/posture/{domain}",
+            "/posture/example.com",
+            "posture example.com",
+        ),
+        (
+            "/headers/{domain}",
+            "/headers/example.com",
+            "headers example.com",
+        ),
+        ("/audit/{domain}", "/audit/example.com", "audit example.com"),
+        (
+            "/takeover/{domain}",
+            "/takeover/example.com?concurrency=3",
+            "takeover example.com x3",
+        ),
+        (
+            "/confusables/{domain}",
+            "/confusables/example.com?concurrency=50",
+            "confusables example.com x50",
+        ),
+    ];
+
+    /// Regression guard for the gap the seam closes: a handler's arguments
+    /// to core were covered by live tests only, so one passing the wrong
+    /// name, type, server or width would have passed CI.
+    #[tokio::test]
+    async fn each_route_makes_its_one_core_call_with_the_callers_arguments() {
+        let (app, core) = recorded_app();
+        for (route, uri, call) in CALLS {
+            let reply = get_with_key(&app, uri, KEY).await;
+            assert_eq!(core.take(), [*call], "{route}: {uri}");
+            // The recorder fails every call with a timeout: the status
+            // shows the call's result is what the route answers with.
+            assert_eq!(reply.status, StatusCode::GATEWAY_TIMEOUT, "{uri}");
+        }
+    }
+
+    #[test]
+    fn every_route_that_calls_core_is_in_the_call_table() {
+        for route in routes() {
+            // The TLD list is embedded data: no core call to record.
+            let covered = route.path == "/tld/" || CALLS.iter().any(|c| c.0 == route.path);
+            assert!(covered, "{} has no row in CALLS", route.path);
+        }
+    }
+
+    /// The edge checks run before core is asked anything.
+    #[tokio::test]
+    async fn a_refused_request_never_reaches_core() {
+        let (app, core) = recorded_app();
+        for uri in [
+            "/lookup/a..b",
+            "/dns/example.com/NOPE",
+            "/ssl/127.0.0.1",
+            "/dns/example.com/A?nameserver=10.0.0.1",
+            "/takeover/example.com?concurrency=51",
+            "/dns/compare/example.com?server_a=8.8.8.8",
+        ] {
+            let reply = get_with_key(&app, uri, KEY).await;
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
+            assert!(core.take().is_empty(), "{uri} reached core");
+        }
+        // Anonymous on a keyed route, and anonymous choosing a nameserver.
+        for uri in [
+            "/audit/example.com",
+            "/dns/example.com/A?nameserver=9.9.9.9",
+        ] {
+            assert_eq!(get(&app, uri).await.status, StatusCode::UNAUTHORIZED);
+            assert!(core.take().is_empty(), "{uri} reached core");
+        }
+    }
+
+    /// A cached answer is served without asking core again.
+    #[tokio::test]
+    async fn a_cache_hit_makes_no_core_call() {
+        let (app, core) = recorded_app();
+        let first = get(&app, "/tld/").await;
+        assert_eq!(first.status, StatusCode::OK);
+        assert_eq!(get(&app, "/tld/").await.status, StatusCode::OK);
+        assert!(core.take().is_empty());
     }
 
     #[tokio::test]

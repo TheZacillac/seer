@@ -32,7 +32,7 @@ use crate::tier::Caller;
 /// The context of one gated request: the shared state, who is calling, and
 /// which route matched.
 pub struct Call {
-    /// The shared state, for the seer-core clients.
+    /// The shared state, for the seer-core calls ([`AppState::core`]).
     pub state: AppState,
     /// Who is calling, as the gate decided.
     pub caller: Caller,
@@ -148,7 +148,7 @@ impl Call {
             // An audit returns a useful report at its own timeout, so its
             // budget starts once it runs: time spent queued must not turn
             // that report into a 504.
-            Deadline::Audit => Instant::now() + self.state.clients.audit_deadline,
+            Deadline::Audit => Instant::now() + self.state.core.audit_deadline(),
         };
         let value = timeout_at(deadline, work)
             .await

@@ -85,6 +85,9 @@ in `seer-core`. The other four parse input, call core and present results.
   handlers are edge checks → one core call handed to `Call::respond`.
 - `app.rs` — builds the router: the gate (tier, then rate limit, both
   read from the table), panic capture, `nosniff`, CORS, request log.
+- `core.rs` — the `Core` trait: one method per seer-core call the routes
+  make. `Clients` is the production implementation; the tests' `RecordingCore`
+  records each call instead of running it.
 - `call.rs` — `Call::respond`: cache lookup → permit → core call, the
   last two under the row's deadline (the audit's is the audit timeout plus
   5 s). `respond_fresh` skips the cache.
@@ -346,6 +349,10 @@ step). The tables:
   `trusted_proxies` lists proxies, never client networks. A handler must
   go through `Call::respond` / `respond_fresh` — returning `Json`
   directly skips the cache, the permits and the deadline.
+- **seer-server handlers call core through `call.state.core`** (the `Core`
+  trait), never a client directly. A new route adds a `Core` method, its
+  `Clients` and `RecordingCore` implementations, and a row in the `CALLS`
+  table in `routes/mod.rs` (a test fails without one).
 - **seer-server does not use `axum::serve`.** It sets no header timeout
   and no connection limit, so `lib.rs` runs its own accept loop on
   hyper. Keep `header_read_timeout` and the connection semaphore if

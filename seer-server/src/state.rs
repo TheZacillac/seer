@@ -20,6 +20,7 @@ use tokio::sync::{AcquireError, Semaphore, SemaphorePermit};
 
 use crate::app::Route;
 use crate::cache::ResponseCache;
+use crate::core::Core;
 use crate::limit::Limits;
 use crate::settings::Settings;
 use crate::tier::{Caller, Tier};
@@ -257,8 +258,9 @@ pub struct RouteMeta {
 pub struct AppState {
     /// Validated server settings.
     pub settings: Arc<Settings>,
-    /// The seer-core clients.
-    pub clients: Arc<Clients>,
+    /// The seer-core calls, behind the [`Core`] seam ([`Clients`] outside
+    /// tests).
+    pub core: Arc<dyn Core>,
     /// Each route pattern's tier and cost class, for the gate.
     pub(crate) rows: Arc<HashMap<&'static str, RouteMeta>>,
     /// The rate limiters.
@@ -274,6 +276,12 @@ pub struct AppState {
 impl AppState {
     /// Builds the shared state for a server exposing `routes`.
     pub fn new(settings: Settings, clients: Clients, routes: &[Route]) -> Self {
+        Self::with_core(settings, Arc::new(clients), routes)
+    }
+
+    /// [`new`](Self::new) over any [`Core`]: the tests' way in for a
+    /// recorder.
+    pub(crate) fn with_core(settings: Settings, core: Arc<dyn Core>, routes: &[Route]) -> Self {
         let rows = routes
             .iter()
             .map(|route| {
@@ -292,7 +300,7 @@ impl AppState {
             permits: Arc::new(Permits::new(settings.max_in_flight)),
             per_client: Arc::new(PerClient::new(settings.max_in_flight_per_client)),
             settings: Arc::new(settings),
-            clients: Arc::new(clients),
+            core,
         }
     }
 }
