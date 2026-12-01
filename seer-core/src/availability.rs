@@ -1,14 +1,17 @@
 //! Domain availability checking.
 //!
 //! Determines if a domain is available for registration by interpreting
-//! WHOIS/RDAP "not found" responses.
+//! WHOIS/RDAP "not found" responses. A name under a registry-level block
+//! ([`crate::block`], BSA GlobalBlock) draws the same "not found" and is
+//! not available: the block is checked before anything else.
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
+use crate::block::RegistryBlock;
 use crate::dns::{DnsPresence, DnsResolver};
 use crate::error::{Result, SeerError};
-use crate::rdap::{rdap_error_is_404, RdapClient};
+use crate::rdap::{rdap_error_block, rdap_error_is_404, RdapClient};
 use crate::whois::{WhoisClient, WhoisResponse};
 
 /// Result of a domain availability check.
@@ -24,6 +27,11 @@ pub struct AvailabilityResult {
     pub method: String,
     /// Additional details about the check.
     pub details: Option<String>,
+    /// Set when the registry blocks the name from registration (BSA
+    /// GlobalBlock / GlobalBlock+): `available` is then false and the
+    /// verdict `blocked`, though nobody has registered the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<RegistryBlock>,
 }
 
 impl AvailabilityResult {
@@ -36,7 +44,22 @@ impl AvailabilityResult {
             confidence: confidence.to_string(),
             method: method.to_string(),
             details: None,
+            block: None,
         }
+    }
+
+    /// The verdict for a name the registry blocks from registration.
+    pub(crate) fn blocked(domain: &str, block: RegistryBlock) -> Self {
+        Self {
+            details: Some(block.describe()),
+            ..Self::new(domain, false, "high", &block.source.clone())
+        }
+        .with_block(block)
+    }
+
+    fn with_block(mut self, block: RegistryBlock) -> Self {
+        self.block = Some(block);
+        self
     }
 
     pub(crate) fn with_details(mut self, details: impl Into<String>) -> Self {
@@ -48,6 +71,9 @@ impl AvailabilityResult {
     /// instead of branching on `confidence` alone — a `confidence: "high"`
     /// result can still mean "registered" when `available == false`.
     pub fn verdict(&self) -> &'static str {
+        if self.block.is_some() {
+            return "blocked";
+        }
         match (self.available, self.confidence.as_str()) {
             (true, "high") => "available",
             (true, "medium") => "likely_available",
@@ -242,6 +268,10 @@ pub(crate) fn subdomain_verdict(domain: &str, parent: &AvailabilityResult) -> Av
         "registered" | "likely_registered" => {
             (parent.confidence.clone(), format!("{p} is registered"))
         }
+        "blocked" => (
+            parent.confidence.clone(),
+            format!("{p} is blocked from registration"),
+        ),
         "available" | "likely_available" => (
             "none".to_string(),
             format!("{p} appears available; register {p} to obtain {domain}"),
@@ -327,6 +357,7 @@ enum SilentRegistry {
 /// lookup's grace-truncated leg): like any non-404 failure, it is not
 /// evidence either way. Precedence, highest first:
 ///
+/// 0. Either leg carries a registry-level block notice → blocked (high).
 /// 1. WHOIS says "no match" → available (high, `whois`).
 /// 2. WHOIS carries registration data, or a status affirming the
 ///    registration → [`Fallback::Registered`].
@@ -339,6 +370,19 @@ pub(crate) fn classify_fallback(
     rdap_err: Option<&SeerError>,
     whois: std::result::Result<&WhoisResponse, &SeerError>,
 ) -> Fallback {
+    // A registry-level block looks like "no such domain" to both legs (a
+    // thin WHOIS reply, an RDAP 404), so it is read before either can be
+    // taken for availability. WHOIS first: it is the registry's own text.
+    let block = whois
+        .ok()
+        .and_then(WhoisResponse::registry_block)
+        .or_else(|| {
+            let program = rdap_err.and_then(rdap_error_block)?;
+            Some(RegistryBlock::new(program, "rdap"))
+        });
+    if let Some(block) = block {
+        return Fallback::Verdict(AvailabilityResult::blocked(domain, block));
+    }
     let rdap_404 = rdap_err.is_some_and(rdap_error_is_404);
     let rdap_404_verdict = || {
         Fallback::Verdict(
@@ -684,6 +728,104 @@ mod tests {
         assert!(!r.available);
         assert_eq!(r.confidence, "none");
         assert_eq!(r.method, "inconclusive");
+    }
+
+    // --- Registry-level blocks (BSA GlobalBlock) ----------------------
+
+    /// GoDaddy Registry's WHOIS reply for a blocked name, as served for
+    /// `microsoft.work` on 2026-11-30.
+    const BLOCKED_WHOIS: &str = "Domain Name: microsoft.work\n\
+        URL of the ICANN Whois Inaccuracy Complaint Form: https://www.icann.org/wicf/\n\
+        >>> This name is not available for registration.\n\
+        >>> This name subscribes to the GlobalBlock+ product and is not available for registration.\n\
+        >>> Last update of WHOIS database: 2026-11-30T23:11:20Z <<<\n";
+
+    /// Regression: a blocked name has no registry object, so RDAP answers
+    /// 404 — which was read as "available, high confidence".
+    #[test]
+    fn a_globalblock_name_is_blocked_not_available() {
+        use crate::block::BlockProgram;
+        let plain_404 = SeerError::RdapError("query failed with status 404 Not Found".to_string());
+        let r = decide_fallback(
+            "microsoft.work",
+            &plain_404,
+            Ok(whois_with(BLOCKED_WHOIS, None)),
+            DnsPresence::Absent,
+        );
+        assert!(!r.available);
+        assert_eq!(r.verdict(), "blocked");
+        assert_eq!(r.confidence, "high");
+        assert_eq!(r.method, "whois");
+        let block = r.block.as_ref().expect("block recorded");
+        assert_eq!(block.program, BlockProgram::GlobalBlockPlus);
+        assert!(r.details.as_deref().unwrap().contains("GlobalBlock+"));
+
+        // RDAP alone (WHOIS down, or an RDAP-only registry) is enough.
+        let blocked_404 = SeerError::RdapError(
+            "query failed with status 404 Not Found; blocked by a GlobalBlock service".to_string(),
+        );
+        let r = decide_fallback(
+            "microsoft.work",
+            &blocked_404,
+            Err(SeerError::WhoisError("connection refused".to_string())),
+            DnsPresence::Absent,
+        );
+        assert_eq!(r.verdict(), "blocked");
+        assert_eq!(r.method, "rdap");
+        assert_eq!(r.block.unwrap().program, BlockProgram::GlobalBlock);
+
+        // A free name on the same registry is still available.
+        let r = decide_fallback(
+            "zzqx-free.work",
+            &plain_404,
+            Ok(whois_with("No Data Found\n", None)),
+            DnsPresence::Absent,
+        );
+        assert_eq!(r.verdict(), "available");
+        assert!(r.block.is_none());
+    }
+
+    /// A registered domain is never a block, whatever its record quotes.
+    #[test]
+    fn registration_data_outranks_block_wording() {
+        let raw = "Domain Name: example.work\nRegistrar: Example Registrar\n\
+            Remarks: This name subscribes to the GlobalBlock+ product\n";
+        let r = decide_fallback(
+            "example.work",
+            &SeerError::RdapError("query failed with status 503".to_string()),
+            Ok(whois_with(raw, Some("Example Registrar"))),
+            DnsPresence::Present,
+        );
+        assert_eq!(r.verdict(), "registered");
+        assert!(r.block.is_none());
+    }
+
+    #[test]
+    fn a_name_under_a_blocked_parent_says_so() {
+        let parent = AvailabilityResult::blocked(
+            "microsoft.work",
+            RegistryBlock::new(crate::block::BlockProgram::GlobalBlockPlus, "whois"),
+        );
+        let r = subdomain_verdict("mail.microsoft.work", &parent);
+        assert!(!r.available);
+        assert!(r.details.unwrap().contains("blocked from registration"));
+    }
+
+    #[test]
+    fn a_block_serializes_and_an_unblocked_result_keeps_its_shape() {
+        let blocked = AvailabilityResult::blocked(
+            "microsoft.work",
+            RegistryBlock::new(crate::block::BlockProgram::GlobalBlockPlus, "whois"),
+        );
+        let json = serde_json::to_value(&blocked).unwrap();
+        assert_eq!(json["available"], false);
+        assert_eq!(
+            json["block"],
+            serde_json::json!({"program": "globalblock-plus", "source": "whois"})
+        );
+        let plain =
+            serde_json::to_value(AvailabilityResult::new("a.test", true, "high", "rdap")).unwrap();
+        assert!(plain.get("block").is_none());
     }
 
     // --- RDAP-404-is-authoritative branches (Fix #4) -----------------

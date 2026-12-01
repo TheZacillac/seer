@@ -97,6 +97,7 @@ mod tests {
                 confidence: confidence.into(),
                 method: method.into(),
                 details: None,
+                block: None,
             }),
             rdap_error: "connect timeout".into(),
             whois_error: "connect timeout".into(),

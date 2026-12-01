@@ -1667,6 +1667,7 @@ mod tests {
                 confidence: "high".to_string(),
                 method: "rdap".to_string(),
                 details: Some("No RDAP object, domain unregistered".to_string()),
+                block: None,
             }
         }
 

@@ -838,6 +838,7 @@ mod tests {
                 confidence: confidence.to_string(),
                 method: method.to_string(),
                 details: None,
+                block: None,
             }),
             rdap_error: String::new(),
             whois_error: String::new(),

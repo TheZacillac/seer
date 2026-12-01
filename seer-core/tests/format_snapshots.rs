@@ -853,7 +853,31 @@ fn fixture_availability() -> AvailabilityResult {
         confidence: "medium".into(),
         method: "whois".into(),
         details: Some("WHOIS returned registration data".into()),
+        block: None,
     }
+}
+
+/// A name under a BSA GlobalBlock+ block: unregistered, yet not available.
+fn fixture_availability_blocked() -> AvailabilityResult {
+    AvailabilityResult {
+        domain: "brand.work".into(),
+        available: false,
+        confidence: "high".into(),
+        method: "whois".into(),
+        details: Some(
+            "Blocked by BSA GlobalBlock+: not registered, and not available for registration"
+                .into(),
+        ),
+        block: Some(seer_core::RegistryBlock {
+            program: seer_core::BlockProgram::GlobalBlockPlus,
+            source: "whois".into(),
+        }),
+    }
+}
+
+snapshot_tests! {
+    human_availability_blocked_snapshot => human.format_availability(fixture_availability_blocked());
+    markdown_availability_blocked_snapshot => markdown.format_availability(fixture_availability_blocked());
 }
 
 fn fixture_lookup_available() -> LookupResult {

@@ -7,6 +7,10 @@ impl MarkdownFormatter {
             String::new(),
         ];
 
+        if let Some(block) = response.registry_block() {
+            output.push(format!("**{}.**", MdSafe(&block.describe())));
+            return output.join("\n");
+        }
         if response.is_available() {
             output.push("Domain is **available** for registration.".to_string());
             return output.join("\n");

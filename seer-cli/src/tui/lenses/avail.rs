@@ -64,6 +64,7 @@ mod tests {
             confidence: "high".into(),
             method: "rdap".into(),
             details: None,
+            block: None,
         }));
         let text = render_text(70, 10, |f| render(f, f.area(), &theme, &data));
         assert!(text.contains("available"));

@@ -230,6 +230,7 @@ pub fn availability_label(verdict: &str) -> (&'static str, Emphasis) {
         "likely_available" => ("MAY BE AVAILABLE", Emphasis::Caution),
         "registered" => ("REGISTERED", Emphasis::Neutral),
         "likely_registered" => ("LIKELY REGISTERED", Emphasis::Caution),
+        "blocked" => ("BLOCKED", Emphasis::Caution),
         _ => ("UNKNOWN", Emphasis::Bad),
     }
 }
@@ -752,6 +753,10 @@ mod tests {
         assert_eq!(
             availability_label("likely_registered").0,
             "LIKELY REGISTERED"
+        );
+        assert_eq!(
+            availability_label("blocked"),
+            ("BLOCKED", Emphasis::Caution)
         );
         assert_eq!(availability_label("unknown"), ("UNKNOWN", Emphasis::Bad));
         assert_eq!(availability_label("whatever"), ("UNKNOWN", Emphasis::Bad));

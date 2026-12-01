@@ -1704,6 +1704,7 @@ mod exit_code_tests {
                 confidence: "high".into(),
                 method: "rdap".into(),
                 details: None,
+                block: None,
             }))
         };
         assert_eq!(exit_code(&avail(true)), 0);

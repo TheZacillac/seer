@@ -319,6 +319,7 @@ mod tests {
                 confidence: "high".into(),
                 method: "rdap".into(),
                 details: None,
+                block: None,
             }),
             rdap_error: "404".into(),
             whois_error: "no match".into(),

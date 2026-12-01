@@ -319,6 +319,11 @@ pub struct WhoisResponse {
     pub status: Vec<String>,
     pub dnssec: Option<String>,
     pub whois_server: String,
+    /// Set when the registry's reply says the name is blocked from
+    /// registration (BSA GlobalBlock / GlobalBlock+, see [`crate::block`]):
+    /// the record is then otherwise empty, and the name is not available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<crate::block::RegistryBlock>,
     // Suppressed from default serialization: the raw response is up to 1 MB of
     // attacker-controlled content from third-party registries/registrars. It
     // leaking into API/MCP JSON output creates a prompt-injection vector for
@@ -340,7 +345,11 @@ impl WhoisResponse {
     /// Parses a WHOIS response with the registry-specific parser for the
     /// domain's TLD, falling back to the generic parser otherwise.
     pub fn parse(domain: &str, whois_server: &str, raw: &str) -> Self {
-        super::parsers::parse(domain, whois_server, raw)
+        let mut response = super::parsers::parse(domain, whois_server, raw);
+        // Read once here, for every parser: the raw reply is not serialized,
+        // so a stored or relayed response keeps the block only as a field.
+        response.block = response.registry_block();
+        response
     }
 
     /// The generic regex-based parser: the fallback for every TLD without a
@@ -420,6 +429,7 @@ impl WhoisResponse {
             dnssec,
             whois_server: whois_server.to_string(),
             raw_response: original.to_string(),
+            block: None,
         }
     }
 
@@ -523,6 +533,21 @@ impl WhoisResponse {
             let t = line.trim_start();
             SERVICE_ERROR_SENTINELS.iter().any(|s| t.starts_with(s))
                 || SERVICE_RETIRED_PHRASES.iter().any(|s| t.contains(s))
+        })
+    }
+
+    /// The registry-level block this reply announces, if any (see
+    /// [`crate::block`]): the name is not registered and cannot be. Only a
+    /// reply without registration data can be one. Reads the `block` field
+    /// [`parse`](Self::parse) set, or the raw reply when the response was
+    /// built another way.
+    pub fn registry_block(&self) -> Option<crate::block::RegistryBlock> {
+        if !self.is_thin() {
+            return None;
+        }
+        self.block.clone().or_else(|| {
+            crate::block::detect(&self.raw_response)
+                .map(|program| crate::block::RegistryBlock::new(program, "whois"))
         })
     }
 
@@ -2519,6 +2544,42 @@ Domain Status: clientTransferProhibited
     }
 
     // --- H3: raw_response is not serialized -----------------------------
+
+    /// The block is a serialized field, so it survives where the raw reply
+    /// does not: JSON output, the lookup cache, history.
+    #[test]
+    fn a_blocked_reply_carries_its_block_through_json() {
+        use crate::block::BlockProgram;
+        let raw = "Domain Name: microsoft.work\n\
+            >>> This name is not available for registration.\n\
+            >>> This name subscribes to the GlobalBlock+ product and is not available for registration.\n";
+        let parsed = WhoisResponse::parse("microsoft.work", "whois.nic.work", raw);
+        let block = parsed.block.clone().expect("parse sets the block");
+        assert_eq!(block.program, BlockProgram::GlobalBlockPlus);
+        assert!(!parsed.is_available());
+
+        let json = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(
+            json["block"],
+            serde_json::json!({"program": "globalblock-plus", "source": "whois"})
+        );
+        // Read back without the raw reply, the block is still there.
+        let stored: WhoisResponse = serde_json::from_value(json).unwrap();
+        assert!(stored.raw_response.is_empty());
+        assert_eq!(stored.registry_block(), Some(block));
+
+        // An ordinary record has no such key.
+        let registered = WhoisResponse::parse(
+            "example.com",
+            "whois.test",
+            "Domain Name: example.com\nRegistrar: Example Registrar\n",
+        );
+        assert!(registered.block.is_none());
+        assert!(serde_json::to_value(&registered)
+            .unwrap()
+            .get("block")
+            .is_none());
+    }
 
     #[test]
     fn raw_response_is_skipped_from_json_output() {
