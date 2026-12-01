@@ -81,6 +81,10 @@ pub enum Query {
     Audit {
         domain: String,
         fail_under: Option<seer_core::grade::Letter>,
+        /// A baseline file to compare against (see `seer_core::audit::baseline`).
+        baseline: Option<std::path::PathBuf>,
+        /// Write the fresh findings to `baseline` after reporting.
+        record: bool,
     },
     /// Non-empty `hosts` skips CT enumeration.
     Takeover {
@@ -195,6 +199,17 @@ impl Clients {
 /// Runs `query`, showing a stderr progress spinner when `spin` is set. The
 /// spinner is always cleared before this returns, so callers can print the
 /// outcome straight away.
+/// Runs blocking baseline-file I/O off the async executor.
+async fn baseline_io<T, F>(io: F) -> seer_core::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> seer_core::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(io).await.map_err(|e| {
+        seer_core::SeerError::ConfigError(format!("audit baseline task failed: {e}"))
+    })?
+}
+
 pub async fn run(
     query: Query,
     clients: &Clients,
@@ -419,11 +434,34 @@ async fn run_query(
             let report = seer_core::audit_headers(&domain, config.http_timeout()).await?;
             Payload::Headers(Box::new(report))
         }
-        Query::Audit { domain, fail_under } => {
+        Query::Audit {
+            domain,
+            fail_under,
+            baseline,
+            record,
+        } => {
             let _spinner = spinner(format!("Auditing security posture of {}", domain));
-            let report = seer_core::Auditor::from_config(config)
+            let mut report = seer_core::Auditor::from_config(config)
                 .audit(&domain, seer_core::AuditOptions { fail_under })
                 .await?;
+            if let Some(path) = baseline {
+                // The first `--record` run has no file to compare with.
+                let compare = !record || path.exists();
+                let fresh = seer_core::AuditBaseline::of(&report);
+                let previous = baseline_io(move || {
+                    let previous = compare
+                        .then(|| seer_core::AuditBaseline::load(&path))
+                        .transpose()?;
+                    if record {
+                        fresh.save(&path)?;
+                    }
+                    Ok(previous)
+                })
+                .await?;
+                if let Some(previous) = previous {
+                    report = report.with_baseline(&previous)?;
+                }
+            }
             Payload::Audit(Box::new(report))
         }
         Query::Takeover { domain, hosts } => {

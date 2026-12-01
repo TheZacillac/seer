@@ -99,6 +99,8 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
         },
         FetchReq::Headers(d) => Query::Headers(d),
         FetchReq::Audit(d) => Query::Audit {
+            baseline: None,
+            record: false,
             domain: d,
             fail_under: None,
         },

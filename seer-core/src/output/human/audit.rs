@@ -75,6 +75,28 @@ impl HumanFormatter {
             );
         }
 
+        if let Some(diff) = &report.baseline {
+            let summary = format!(
+                "{} new, {} resolved, {} unchanged since {}",
+                diff.new.len(),
+                diff.resolved.len(),
+                diff.unchanged,
+                diff.recorded_at.strftime("%Y-%m-%d")
+            );
+            let summary = if report.passed {
+                self.success(&summary)
+            } else {
+                self.error(&summary)
+            };
+            rows.kv("Baseline", summary);
+            for (label, keys) in [("New", &diff.new), ("Resolved", &diff.resolved)] {
+                if !keys.is_empty() {
+                    let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
+                    rows.kv(label, self.value(&sanitize_line(&ids.join(", "))));
+                }
+            }
+        }
+
         if report.findings.is_empty() {
             out.push(String::new());
             out.push(self.success("No findings."));

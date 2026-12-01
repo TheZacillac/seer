@@ -33,6 +33,22 @@ impl MarkdownFormatter {
                 ),
             );
         }
+        if let Some(diff) = &report.baseline {
+            b.raw(
+                "Baseline",
+                format_args!(
+                    "{} new, {} resolved, {} unchanged since {}",
+                    diff.new.len(),
+                    diff.resolved.len(),
+                    diff.unchanged,
+                    diff.recorded_at.strftime("%Y-%m-%d")
+                ),
+            );
+            for (label, keys) in [("New", &diff.new), ("Resolved", &diff.resolved)] {
+                let ids: Vec<String> = keys.iter().map(|k| k.id.clone()).collect();
+                b.code_list(label, &ids);
+            }
+        }
 
         out.push(String::new());
         table_header(&mut out, &["Category", "Grade"]);
