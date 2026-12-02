@@ -37,10 +37,12 @@
 //! the NS lookup on the synthesized parent simply fails with a typed error.
 //!
 //! **Retry boundary (deliberate):** like [`crate::dns::resolver`], this module
-//! does not wrap queries in [`crate::retry::RetryPolicy`]. hickory performs
-//! its own retransmission (`opts.attempts = 2`) within the per-query timeout;
-//! a lameness probe wrapped in an outer retry loop would only multiply
-//! worst-case latency without changing the verdict.
+//! does not wrap queries in [`crate::retry::RetryPolicy`]. hickory sends a
+//! lookup or query that ended without an answer once more — two sends in
+//! all, each under its own full per-query timeout (`opts.attempts = 1`,
+//! which counts the re-sends; see `resolver::RESOLVER_SENDS`). A lameness
+//! probe wrapped in an outer retry loop would only multiply worst-case
+//! latency without changing the verdict.
 //!
 //! **SSRF:** delegated NS hostnames come from untrusted DNS data, so every
 //! address they resolve to is checked against
@@ -81,10 +83,11 @@ use crate::error::{Result, SeerError};
 use crate::validation::normalize_domain;
 
 /// The whole check's deadline, in per-query timeouts. An address lookup is
-/// held to one timeout, but a lookup or query that hickory retransmits
-/// (`attempts = 2`) may take two: the parent NS lookup (2), then
-/// [`PARENT_SERVERS_WANTED`] parent servers that each answer only on the
-/// retransmission (3 each: lookup + query), then the concurrent probes (3).
+/// held to one timeout, but a lookup or query that hickory sends twice
+/// (`resolver::RESOLVER_SENDS`: once, and once more when that send times
+/// out, each under a full timeout) may take two: the parent NS lookup (2),
+/// then [`PARENT_SERVERS_WANTED`] parent servers that each answer only on
+/// the second send (3 each: lookup + query), then the concurrent probes (3).
 /// Without the bound, silent servers held the caller for up to 17 timeouts
 /// (85s at the default 5s): the parent phase is sequential over
 /// [`MAX_PARENT_SERVERS_TRIED`] servers.
@@ -800,8 +803,9 @@ impl DelegationChecker {
     /// addresses of a nameserver host, IPv4 first ([`crate::net::ipv4_first`]). Errors
     /// carry a human-readable reason for the report's warnings.
     async fn resolve_host_ips(&self, host: &str) -> std::result::Result<Vec<IpAddr>, String> {
-        // The resolver re-sends a query that timed out (`attempts`), so only
-        // this deadline holds the lookup to one per-query timeout.
+        // The resolver sends a lookup that timed out once more
+        // (`resolver::RESOLVER_SENDS`), so only this deadline holds the
+        // lookup to one per-query timeout.
         let response = tokio::time::timeout(self.timeout, self.recursive.lookup_ip(fqdn(host)))
             .await
             .unwrap_or(Err(NetError::Timeout))

@@ -9,14 +9,22 @@
 //!
 //! Retry boundary (deliberate): unlike the WHOIS/RDAP clients, this module
 //! does NOT wrap queries in [`crate::retry::RetryPolicy`]. hickory-resolver
-//! already re-sends a lookup whose attempt timed out, up to `opts.attempts`
-//! ([`RESOLVER_ATTEMPTS`]) attempts in all, each under its own full
-//! per-query timeout — so a lookup against a silent server takes that many
-//! timeouts. Stacking an outer retry loop on top would multiply worst-case
-//! latency without improving resolution odds. If a retry knob is ever
-//! needed here, tune [`RESOLVER_ATTEMPTS`] rather than adding a wrapper;
-//! `query()`'s direct path derives its deadline from it
-//! (`transport::QUERY_BUDGET_TIMEOUTS`).
+//! has a re-send of its own, and seer keeps it to one: a lookup that ends
+//! without an answer — every server timed out, an I/O error, SERVFAIL or
+//! another error code — is sent once more, so [`RESOLVER_SENDS`] (two) times
+//! in all. NXDOMAIN and NODATA are answers and are never re-sent. Each send
+//! is one pass over the upstream's servers under its own full per-query
+//! timeout (within which hickory's UDP stream may repeat the datagram), so
+//! a lookup against servers that never answer takes two timeouts.
+//!
+//! The setting is hickory's `opts.attempts` ([`RESOLVER_ATTEMPTS`]), which —
+//! despite its name — counts the re-sends after the first send, not the
+//! sends: it is 1 here. Stacking an outer retry loop on top would multiply
+//! worst-case latency without improving resolution odds. If a retry knob
+//! is ever needed here, tune [`RESOLVER_ATTEMPTS`] rather than adding a
+//! wrapper; `query()`'s direct path derives its deadline from the same
+//! count (`transport::QUERY_BUDGET_TIMEOUTS`), though it sends each query
+//! to each server once.
 //!
 //! One follow-up is not a retry: hickory-resolver 0.26.3–0.26.4 can give up on an
 //! answer too big for UDP without asking over TCP, so a lookup that ends
@@ -61,10 +69,19 @@ use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
 use crate::validation::{normalize_domain, normalize_query_name};
 
-/// hickory's `attempts`: how many times a lookup is sent before it fails,
-/// each attempt under a full per-query timeout. The one setting both query
-/// paths' deadlines derive from (see the module docs).
-pub(crate) const RESOLVER_ATTEMPTS: usize = 2;
+/// hickory's `ResolverOpts::attempts`: how many times a lookup that ended
+/// without an answer is sent *again*. The name misleads — hickory's
+/// `RetryDnsHandle` sends once and only then counts this down, one per
+/// re-send — so 1 means two sends in all ([`RESOLVER_SENDS`]), where 2 (the
+/// value until hickory's semantics were checked) meant three.
+pub(crate) const RESOLVER_ATTEMPTS: usize = 1;
+
+/// How many times a resolver lookup is sent before it fails: once, plus
+/// [`RESOLVER_ATTEMPTS`] re-sends, each under a full per-query timeout. The
+/// one number both query paths' deadlines derive from (see the module
+/// docs); pinned against hickory by the test
+/// `a_lookup_without_an_answer_is_sent_twice_in_all`.
+pub(crate) const RESOLVER_SENDS: u32 = RESOLVER_ATTEMPTS as u32 + 1;
 
 /// How long a positive answer waits for its still-running wildcard probe,
 /// as a fraction of the per-query timeout (1s at the 5s default). The probe
@@ -635,8 +652,9 @@ impl DnsResolver {
         let ips: Vec<IpAddr> = if let Ok(ip) = spec.host.parse::<IpAddr>() {
             vec![ip]
         } else {
-            // The resolver re-sends a lookup that timed out (`attempts`), so
-            // only this deadline holds it to one per-query timeout.
+            // The resolver sends a lookup that timed out once more
+            // (`RESOLVER_SENDS`), so only this deadline holds it to one
+            // per-query timeout.
             let lookup = self.default_resolver.lookup_ip(spec.host.as_str());
             let response = tokio::time::timeout(self.timeout, lookup)
                 .await
@@ -1934,14 +1952,74 @@ mod tests {
         assert_eq!(rebuilt.transport.timeout(), Duration::from_secs(3));
     }
 
+    /// `query()`'s deadline is as many timeouts as a resolver lookup is
+    /// sent: hickory's `attempts` re-sends, plus the first send.
     #[test]
-    fn transport_budget_is_the_resolvers_attempts() {
+    fn transport_budget_is_the_resolvers_sends() {
         let mut opts = ResolverOpts::default();
         apply_standard_opts(&mut opts, Duration::from_secs(5));
-        assert_eq!(
-            opts.attempts as u32,
-            crate::dns::transport::QUERY_BUDGET_TIMEOUTS
-        );
+        assert_eq!(opts.attempts, RESOLVER_ATTEMPTS);
+        assert_eq!(opts.attempts as u32 + 1, RESOLVER_SENDS);
+        assert_eq!(crate::dns::transport::QUERY_BUDGET_TIMEOUTS, RESOLVER_SENDS);
+        assert_eq!(RESOLVER_SENDS, 2);
+    }
+
+    /// Pins what hickory's `attempts` means, which every DNS budget rests
+    /// on: it is the number of re-sends after the first send. With
+    /// `attempts = 2` — read as "two sends" — a lookup was sent three times
+    /// and took three timeouts where the comments and budgets assumed two.
+    ///
+    /// The servers count the queries they see. One answers SERVFAIL at
+    /// once, so no timer is involved; one never answers, with a timeout
+    /// shorter than hickory's 333 ms datagram-retransmission floor, so each
+    /// send is exactly one datagram.
+    #[tokio::test]
+    async fn a_lookup_without_an_answer_is_sent_twice_in_all() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn counting(reply: fn() -> MockReply) -> (u16, Arc<AtomicUsize>) {
+            let queries = Arc::new(AtomicUsize::new(0));
+            let seen = queries.clone();
+            let port = spawn_mock_dns_fn(move |_, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                reply()
+            })
+            .await;
+            (port, queries)
+        }
+        let timeout = Duration::from_millis(200);
+        let resolver = |port| {
+            DnsResolver::new()
+                .with_timeout(timeout)
+                .allowing_private_hosts()
+                .with_port(port)
+        };
+
+        let (port, queries) = counting(|| MockReply::Rcode(ResponseCode::ServFail)).await;
+        resolver(port)
+            .resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect_err("SERVFAIL is not an answer");
+        assert_eq!(queries.load(Ordering::SeqCst), RESOLVER_SENDS as usize);
+
+        let (port, queries) = counting(|| MockReply::NoReply).await;
+        let started = Instant::now();
+        resolver(port)
+            .resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect_err("a silent server is not an answer");
+        assert_eq!(queries.load(Ordering::SeqCst), RESOLVER_SENDS as usize);
+        // Each send waits out its own full timeout.
+        assert!(started.elapsed() >= timeout * RESOLVER_SENDS);
+
+        // A negative answer is an answer: it is not sent again.
+        let (port, queries) = counting(|| MockReply::NxDomain).await;
+        let records = resolver(port)
+            .resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect("NXDOMAIN folds to an empty list");
+        assert!(records.is_empty());
+        assert_eq!(queries.load(Ordering::SeqCst), 1);
     }
     use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -4211,7 +4289,8 @@ mod tests {
     #[tokio::test]
     async fn mock_timeout_errors_and_classifies_unknown() {
         let port = spawn_mock_dns(MockMode::Ignore).await;
-        // Short timeout keeps the test fast: 2 attempts × 200ms ≈ 400ms.
+        // Short timeout keeps the test fast: the lookup is sent twice
+        // (`RESOLVER_SENDS`), each send waiting out 200ms ≈ 400ms.
         let resolver = DnsResolver::new()
             .with_timeout(Duration::from_millis(200))
             .allowing_private_hosts()
@@ -4442,9 +4521,9 @@ mod tests {
     }
 
     /// Regression: a nameserver given by hostname was resolved with no
-    /// deadline of its own, so the bootstrap lookup's retransmissions
-    /// (`attempts`) ran on before any query was sent. It is held to one
-    /// timeout.
+    /// deadline of its own, so the bootstrap lookup's re-send
+    /// (`RESOLVER_SENDS`) ran on before any query was sent. It is held to
+    /// one timeout.
     #[tokio::test]
     async fn a_nameserver_hostname_lookup_is_held_to_one_timeout() {
         use crate::dns::test_support::{spawn_mock_dns_fn, MockReply};
@@ -4471,7 +4550,7 @@ mod tests {
             };
             let elapsed = started.elapsed();
             assert!(err.to_string().contains("ns.bootstrap.test"), "{err}");
-            // Two attempts took at least two timeouts.
+            // Both sends would have taken at least two timeouts.
             assert!(elapsed < timeout * 2 - timeout / 5, "took {elapsed:?}");
         }
     }

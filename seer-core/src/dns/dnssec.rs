@@ -30,7 +30,9 @@ use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
-use super::resolver::{build_plain_resolver, fqdn, google_or_pinned, lookup_with_tcp_fallback};
+use super::resolver::{
+    build_plain_resolver, fqdn, google_or_pinned, lookup_with_tcp_fallback, RESOLVER_SENDS,
+};
 use super::transport::Transport;
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
@@ -139,16 +141,18 @@ pub struct DnskeyInfo {
 /// AUTHORITY section), so the walk rarely takes more than one step.
 const MAX_ZONE_WALK: usize = 8;
 
-/// The SOA walk's deadline, in per-query timeouts: a lookup hickory
-/// retransmits (`attempts = 2`) takes two, so this covers two such steps —
-/// or the whole walk when the upstream answers promptly. Without it a slow
-/// upstream held the caller for up to [`MAX_ZONE_WALK`] × 2 timeouts before
-/// the records were even asked for.
-const ZONE_WALK_BUDGET_TIMEOUTS: u32 = 4;
+/// The SOA walk's deadline, in per-query timeouts. A lookup that times out
+/// is sent once more by hickory (`resolver::RESOLVER_SENDS`: two sends, each
+/// under a full timeout — `opts.attempts = 1` is the one re-send), so an
+/// unanswered step takes two; this covers two such steps — or the whole
+/// walk when the upstream answers promptly. Without it a slow upstream held
+/// the caller for up to [`MAX_ZONE_WALK`] × 2 timeouts before the records
+/// were even asked for.
+const ZONE_WALK_BUDGET_TIMEOUTS: u32 = 2 * RESOLVER_SENDS;
 
 /// The whole check's deadline, in per-query timeouts: the walk, then the
-/// concurrent DS and DNSKEY reads (two: one retransmitted lookup).
-const CHECK_BUDGET_TIMEOUTS: u32 = ZONE_WALK_BUDGET_TIMEOUTS + 2;
+/// concurrent DS and DNSKEY reads (two: one lookup sent twice).
+const CHECK_BUDGET_TIMEOUTS: u32 = ZONE_WALK_BUDGET_TIMEOUTS + RESOLVER_SENDS;
 
 /// Where [`DnssecChecker::find_zone_apex`] landed.
 #[derive(Debug, PartialEq, Eq)]

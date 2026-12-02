@@ -15,8 +15,10 @@
 //! - [`DnsTracer`]: iterative resolution from the root servers down, one
 //!   [`TraceHop`] per delegation level (`dig +trace`).
 //!
-//! No outer retry loop at this layer: hickory's own re-send of a timed-out
-//! attempt is the only retry (see `resolver.rs`).
+//! No outer retry loop at this layer: a resolver lookup that ended without
+//! an answer is sent once more by hickory itself — two sends in all, each
+//! under a full timeout — and that is the only retry (see `resolver.rs`).
+//! The direct paths (`query`, trace) send each query to each server once.
 
 use std::time::Duration;
 
