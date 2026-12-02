@@ -525,7 +525,8 @@ mod tests {
             ServerOrderingStrategy::UserProvidedOrder
         );
         assert_eq!(opts.timeout, Duration::from_secs(5));
-        assert_eq!(opts.attempts, 2);
+        // hickory's `attempts` counts re-sends: 1 is two sends in all.
+        assert_eq!(opts.attempts, 1);
     }
 
     /// Every address `resolve_public_host` hands out is IPv4 first, so the

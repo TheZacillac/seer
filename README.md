@@ -895,7 +895,7 @@ the CLI and REPL; the TUI reads the output format and theme.
 |--------|---------|
 | WHOIS | 15s |
 | RDAP | 15s |
-| DNS | 5s (2 retries) |
+| DNS | 5s per send; a lookup with no answer is sent twice in all |
 | HTTP / SSL | 10s |
 | CT logs (subdomains) | 30s per request (`ct_secs`); each source at most 3 of them |
 | Propagation | Per resolver: the DNS timeout (`dns_secs`), at most 2× that + 1s in all (11s by default) |

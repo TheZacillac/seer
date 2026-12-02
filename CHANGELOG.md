@@ -75,6 +75,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still queried, and the error's category, exit code and HTTP status are
   unchanged. REST, MCP and Python errors keep their short sanitized text.
 
+- **`seer avail` prints the same verdict words as `seer lookup`:**
+  `REGISTERED`, `LIKELY REGISTERED`, `MAY BE AVAILABLE`, `UNKNOWN`,
+  `AVAILABLE`, `BLOCKED` (human, markdown and the TUI's Availability lens).
+  The word `TAKEN` is gone, and an inconclusive check reads `UNKNOWN` where
+  it used to read `TAKEN`. JSON and exit codes are unchanged.
+- **A DNS lookup that gets no answer is sent twice in all, not three
+  times.** hickory's `attempts` counts re-sends after the first send, so the
+  old setting of 2 meant three. An unanswered `resolve()` now fails after
+  two DNS timeouts (10 s by default). `dig`, trace, compare and propagation
+  already sent each query to each server once.
+- **WHOIS: `.edu` records no longer report `registrant_country: "US"`.**
+  EDUCAUSE states no country field and not every holder is in the US, so
+  the field is now empty for `.edu`.
+- **A timed-out RDAP request or webhook delivery is a timeout error**
+  (category `timeout`, HTTP 504, the Python timeout exception) instead of a
+  generic upstream failure (502), including an RDAP body that stalls after
+  the headers. Rust callers that matched `SeerError::ReqwestError` for a
+  timeout now get `SeerError::Timeout`.
+- **MTA-STS is graded `absent` when senders would ignore it:** several
+  `v=STSv1` records, or a record without a valid `id=` (1–32 letters and
+  digits), per RFC 8461 §3.1. It used to grade `present`. The audit raises
+  `email.mta-sts.missing` with the ignored record as evidence, and no
+  longer expects TLS-RPT because of such a record.
+
 ### Fixed
 - **A GlobalBlock-blocked name was reported as available with high
   confidence.** A block has no registry object, so RDAP answers 404, which
@@ -99,6 +123,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server.** `whois.dotmasr.eg` refuses port 43 and IANA lists no WHOIS
   server for the TLD, so it joins the TLDs that answer "no WHOIS server"
   at once.
+
+- **A name under a GlobalBlock-blocked domain read as registered.**
+  `seer avail mail.<blocked name>` now reports verdict `blocked` and carries
+  the parent's `block`, where it said `registered` beside details that said
+  "blocked".
+- **`compare`, `follow` and `propagation` refused an absolute single-label
+  name** (`com.`, `localhost.`) with "Invalid domain name: com", though
+  `dig` and `trace` accept it. The name was normalized twice.
+- **The audit's `dns.ns.same-network` finding fired on nameservers that
+  only seemed to share a network** because they use different address
+  families: one IPv4-only and one IPv6-only server, or a dual-stack server
+  beside a single-stack one.
+- **`seer audit --baseline FILE --record` overwrote a baseline that
+  belonged to another domain** before reporting the mismatch. The domain is
+  now checked first and the file is left untouched.
+- **`seer status` shows why a sub-check failed** (`Check failed: Operation
+  timed out`) instead of dropping the HTTP row or guessing "HTTPS may not
+  be configured".
+- **`seer audit --baseline` states the gate verdict in words** in both
+  formats (`Gate: no new finding above info — passed`). Markdown had no
+  verdict and the human report carried it by colour alone.
+- **Watch issues and the webhook payload said "expires in -5 days" and
+  "1 days".** They now read `expired 5 days ago` and `expires in 1 day`.
+- **The TLS 1.0/1.1 probe read a warning-level alert as a refusal.** A
+  server that warns (`unrecognized_name`) and then sends its ServerHello is
+  reported as accepting the version; a malformed alert leaves the answer
+  unknown.
+- **security.txt: a leading UTF-8 byte-order mark made a valid file read as
+  missing `Contact`**, or a PGP-signed one as unsigned.
+- **HTTP probes connect IPv4 first** (`status`, `headers`, `takeover`, CT
+  fetches, RDAP, webhooks), as the TCP probes already did.
+- **RDAP: an invalid domain or IP is refused before the IANA bootstrap is
+  loaded**, so it is always an invalid-input error, never a bootstrap one.
+- **WHOIS: `.мкд` (`xn--d1alf`) replies go through the `.mk` parser**, so a
+  contact's creation date is no longer taken as the domain's.
+- **TUI:** `:` command usage messages name Options (3) only for lenses that
+  have options; the Bulk detail panel no longer goes blank when a new
+  result arrives while it is scrolled.
+- **seer-api: a blank `SEER_RATE_LIMIT_STORAGE` is the default `memory://`
+  everywhere.** It slipped past the multi-worker startup check and made
+  every `/mcp` request a 500.
+- **seer-api: rate limits count IPv6 clients by /64** and treat an
+  IPv4-mapped address (`::ffff:10.0.0.1`) as its IPv4 address, for the
+  client key and for `SEER_TRUSTED_PROXY_IPS`. An `X-Forwarded-For` entry
+  that is not an IP address is no longer used as the client identity. This
+  matches seer-server.
+- **seer-api: a malformed `Host` or `Origin` header** (`[`, `http://[`) is
+  refused with 421 / 403 instead of a 500.
+- **Docs:** the README's propagation timeout, log-variable scope and DNS
+  retry count, AGENTS.md's retry boundary, and seer-api's Errors section
+  (422 and the guard statuses) now match the code.
 
 ## [0.60.0] - 2026-11-30
 
