@@ -59,7 +59,7 @@ const PARSERS: &[(&[&str], ParseFn)] = &[
     (educause::TLDS, educause::parse), // .edu
     (eis::TLDS, eis::parse),           // .ee
     (eurid::TLDS, eurid::parse),       // .eu, .ею, .ευ
-    (fred::TLDS, fred::parse),         // .ar .cr .cz .ls .mk .mw .tz .ve
+    (fred::TLDS, fred::parse),         // .ar .cr .cz .ls .mk .mw .tz .ve .мкд
     (isoc_il::TLDS, isoc_il::parse),   // .il (co.il, org.il, …), .ישראל
     (jprs::TLDS, jprs::parse),         // .jp
     (kisa::TLDS, kisa::parse),         // .kr, .한국, .삼성
