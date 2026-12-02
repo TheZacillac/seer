@@ -64,16 +64,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alone is enough. Registries BSA calls "specialized" (`.de`, `.cn`)
   publish no notice and are not detected.
 
+### Changed
+- **A WHOIS failure against a registry known not to answer port 43 says
+  so.** For 18 ccTLDs (`.cf .es .fj .gp .hm .iq .nc .ng .pf .pt .sy .tk
+  .tl .uy .vi`, `.мон`, `.عراق`, `.سورية`) the server IANA lists took no
+  connection from most networks tried, and `seer whois` reported a bare
+  timeout or refusal that read like a local fault. The error now ends with
+  a note that the registry's server is out of service or serves
+  allowlisted addresses only, and points at the registry. The server is
+  still queried, and the error's category, exit code and HTTP status are
+  unchanged. REST, MCP and Python errors keep their short sanitized text.
+
 ### Fixed
 - **A GlobalBlock-blocked name was reported as available with high
   confidence.** A block has no registry object, so RDAP answers 404, which
   read as "no such domain". Seen live on `microsoft.work`.
+- **A registered name could read as available when its registry's WHOIS
+  said "no match".** `whois.nic.dz` answers "No match" for every
+  `.الجزائر` name, registered or not, and the TLD has no RDAP. A WHOIS "no
+  match" that no RDAP 404 backs is now checked against DNS: a name with NS
+  records in its parent zone is reported `likely_registered` (confidence
+  `medium`, method `dns_present`). Without a delegation the verdict is
+  unchanged, and so is any name whose RDAP also answers 404.
 - **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a
   bare `Expiry` (`Expiry : 2027-01-30`), which no pattern read.
 - **WHOIS: Nominet (`.uk`) nameservers kept a trailing dot** when the reply
   listed them fully qualified with glue addresses
   (`dns1.nic.uk.  213.248.216.1`), so they never matched the same host from
   RDAP or DNS. They now go through the shared nameserver cleaner.
+- **WHOIS: `.mo` domains had no nameservers.** MONIC lists them under a
+  `Domain name servers:` heading with a rule of dashes before the first
+  host; the heading was not known and the rule ended the block.
+- **WHOIS: `.مصر` (`xn--wgbh1c`) lookups no longer wait on a dead
+  server.** `whois.dotmasr.eg` refuses port 43 and IANA lists no WHOIS
+  server for the TLD, so it joins the TLDs that answer "no WHOIS server"
+  at once.
 
 ## [0.60.0] - 2026-11-30
 

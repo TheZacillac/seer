@@ -318,6 +318,9 @@ fn decide_from_rdap(domain: &str, response: crate::rdap::RdapResponse) -> Availa
     ))
 }
 
+/// Details for a WHOIS "no match" nothing contradicts.
+const WHOIS_NO_MATCH_DETAILS: &str = "WHOIS indicates domain is not registered";
+
 /// Details for an authoritative RDAP 404.
 const RDAP_404_DETAILS: &str = "Registry RDAP reports no such domain (HTTP 404)";
 
@@ -330,8 +333,9 @@ pub(crate) enum Fallback {
     Registered,
     /// Settled by the registry signals alone.
     Verdict(AvailabilityResult),
-    /// The registry signals are silent; the apex's DNS presence decides (see
-    /// [`DnsTieBreak::decide`]). Callers only probe DNS for this variant.
+    /// The registry signals are silent, or WHOIS alone said "no match"; the
+    /// apex's DNS presence decides (see [`DnsTieBreak::decide`]). Callers
+    /// only probe DNS for this variant.
     NeedsDns(DnsTieBreak),
 }
 
@@ -341,7 +345,7 @@ pub(crate) struct DnsTieBreak {
     cause: SilentRegistry,
 }
 
-/// Why the registry legs left the verdict to DNS.
+/// Why the verdict waits on DNS.
 enum SilentRegistry {
     /// WHOIS answered without registration data (and without a refusal)
     /// while RDAP failed without a 404. `no_service` marks a registry that
@@ -349,6 +353,10 @@ enum SilentRegistry {
     ThinWhois { no_service: bool },
     /// Both registry legs failed; their sanitized error messages.
     BothFailed { rdap: String, whois: String },
+    /// WHOIS said "no match" and no RDAP 404 backs it. Not silent, but one
+    /// registry answer that a delegation in the parent zone contradicts:
+    /// `whois.nic.dz` answers "No match" for every `.الجزائر` name (#258).
+    WhoisNoMatch,
 }
 
 /// Classifies a failed RDAP leg plus the WHOIS leg.
@@ -358,7 +366,10 @@ enum SilentRegistry {
 /// evidence either way. Precedence, highest first:
 ///
 /// 0. Either leg carries a registry-level block notice → blocked (high).
-/// 1. WHOIS says "no match" → available (high, `whois`).
+/// 1. WHOIS says "no match" → available (high, `whois`) when an RDAP 404
+///    agrees. On its own it goes to [`Fallback::NeedsDns`]: still available
+///    (high, `whois`) unless the name is delegated, which only a registered
+///    name can be.
 /// 2. WHOIS carries registration data, or a status affirming the
 ///    registration → [`Fallback::Registered`].
 /// 3. RDAP 404 → available (high, `rdap`): the registry's own answer.
@@ -390,12 +401,15 @@ pub(crate) fn classify_fallback(
         )
     };
     let cause = match whois {
-        Ok(w) if w.is_available() => {
+        // Two registry answers outrank DNS, where a deleted name's
+        // delegation can stay cached for the parent zone's NS TTL.
+        Ok(w) if w.is_available() && rdap_404 => {
             return Fallback::Verdict(
                 AvailabilityResult::new(domain, true, "high", "whois")
-                    .with_details("WHOIS indicates domain is not registered"),
+                    .with_details(WHOIS_NO_MATCH_DETAILS),
             )
         }
+        Ok(w) if w.is_available() => SilentRegistry::WhoisNoMatch,
         Ok(w) if !w.is_thin() || w.has_registered_status() => return Fallback::Registered,
         // Thin WHOIS — often an access-blocked refusal like SWITCH's ".ch" —
         // but the registry's own RDAP authoritatively 404'd.
@@ -428,7 +442,8 @@ impl DnsTieBreak {
     /// The verdict given the apex's DNS presence: NXDOMAIN reads as likely
     /// available, a delegated apex as likely registered (delegation in the
     /// TLD zone is strong evidence, but no registry confirmed it), and a
-    /// failed probe as inconclusive. Confidence depends only on the evidence,
+    /// failed probe as inconclusive. A lone WHOIS "no match" stands unless
+    /// the apex is delegated. Confidence depends only on the evidence,
     /// never on which registry leg happened to be silent.
     pub(crate) fn decide(self, dns: DnsPresence) -> AvailabilityResult {
         let d = self.domain.as_str();
@@ -461,6 +476,18 @@ impl DnsTieBreak {
                     "Registry lookups failed, but the apex is delegated in DNS \
                      (NS records present) — the domain is almost certainly registered",
                 )
+            }
+            (DnsPresence::Present, SilentRegistry::WhoisNoMatch) => {
+                AvailabilityResult::new(d, false, "medium", "dns_present").with_details(
+                    "WHOIS reports no match, but the apex is delegated in DNS (NS records \
+                     present), which only a registered name can be: this registry's WHOIS \
+                     does not appear to cover the name. It is almost certainly registered.",
+                )
+            }
+            // A failed probe is no evidence against the registry's answer.
+            (DnsPresence::Absent | DnsPresence::Unknown, SilentRegistry::WhoisNoMatch) => {
+                AvailabilityResult::new(d, true, "high", "whois")
+                    .with_details(WHOIS_NO_MATCH_DETAILS)
             }
             (DnsPresence::Unknown, SilentRegistry::ThinWhois { .. }) => {
                 AvailabilityResult::new(d, false, "none", "inconclusive").with_details(
@@ -998,11 +1025,18 @@ mod tests {
         for rdap in [Some(&r404), Some(&r503), None] {
             let is_404 = matches!(rdap, Some(e) if rdap_error_is_404(e));
             for dns in all_dns {
-                // DNS-independent rows.
+                // A lone WHOIS "no match" loses to a delegation (#258);
+                // with an RDAP 404 beside it, DNS is not consulted.
+                let lone_no_match_delegated = !is_404 && dns == DnsPresence::Present;
                 assert_eq!(
                     read(rdap, Ok(&no_match), dns),
-                    Verdict(true, "high", "whois")
+                    if lone_no_match_delegated {
+                        Verdict(false, "medium", "dns_present")
+                    } else {
+                        Verdict(true, "high", "whois")
+                    }
                 );
+                // DNS-independent rows.
                 assert_eq!(read(rdap, Ok(&registered), dns), Registered);
                 if is_404 {
                     for w in [Ok(&thin), Ok(&no_service), Ok(&refusal), Err(&failed)] {
@@ -1025,6 +1059,38 @@ mod tests {
                     assert_eq!(read(rdap, w, dns), expected, "{rdap:?} {w:?} {dns:?}");
                 }
             }
+        }
+    }
+
+    /// Regression (#258): `whois.nic.dz` answers "No match" for registered
+    /// `.الجزائر` names, and the TLD has no RDAP. The delegated name read as
+    /// available with high confidence.
+    #[test]
+    fn whois_no_match_for_a_delegated_name_is_not_available() {
+        let domain = "xn--mgbagxi7ih7b.xn--lgbbat1ad8j";
+        let no_match = || {
+            whois_with(
+                "% No match for domain 'XN--MGBAGXI7IH7B.XN--LGBBAT1AD8J'.\n",
+                None,
+            )
+        };
+        let no_rdap = SeerError::RdapBootstrapError(format!("no RDAP server for {domain}"));
+
+        let r = decide_fallback(domain, &no_rdap, Ok(no_match()), DnsPresence::Present);
+        assert_eq!(
+            (r.available, r.confidence.as_str(), r.method.as_str()),
+            (false, "medium", "dns_present")
+        );
+        assert_eq!(r.verdict(), "likely_registered");
+
+        // Without a delegation the registry's answer stands, as before.
+        for dns in [DnsPresence::Absent, DnsPresence::Unknown] {
+            let r = decide_fallback(domain, &no_rdap, Ok(no_match()), dns);
+            assert_eq!(
+                (r.available, r.confidence.as_str(), r.method.as_str()),
+                (true, "high", "whois"),
+                "{dns:?}"
+            );
         }
     }
 

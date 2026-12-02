@@ -135,6 +135,15 @@ const IDN_CCTLDS: &[&str] = &[
     "xn--ygbi2ammx",          // فلسطين (Palestine)
 ];
 
+/// Whether `tld` is a country-code TLD: two ASCII letters, or the A-label of
+/// an internationalized ccTLD (`xn--p1ai`). Case-insensitive; a U-label
+/// (`рф`) must be converted first.
+pub fn is_cctld(tld: &str) -> bool {
+    let tld = tld.to_ascii_lowercase();
+    (tld.len() == 2 && tld.bytes().all(|b| b.is_ascii_lowercase()))
+        || IDN_CCTLDS.binary_search(&tld.as_str()).is_ok()
+}
+
 /// Classifies a TLD into its category. Accepts the Unicode (U-label) or
 /// punycode (A-label) form of an IDN TLD.
 fn classify_tld(tld: &str) -> String {
@@ -144,9 +153,7 @@ fn classify_tld(tld: &str) -> String {
         crate::validation::domain_to_ascii(tld).unwrap_or_else(|_| tld.to_lowercase())
     };
     let tld = tld.as_str();
-    if (tld.len() == 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
-        || IDN_CCTLDS.binary_search(&tld).is_ok()
-    {
+    if is_cctld(tld) {
         "country-code".to_string()
     } else if ["arpa", "root"].contains(&tld) {
         "infrastructure".to_string()
@@ -219,6 +226,17 @@ mod tests {
             "xn--fiq228c5hs",
         ] {
             assert_eq!(classify_tld(tld), "generic", "{tld}");
+        }
+    }
+
+    #[test]
+    fn is_cctld_takes_ascii_and_idn_a_labels() {
+        for tld in ["uk", "DE", "xn--p1ai", "XN--FIQS8S"] {
+            assert!(is_cctld(tld), "{tld}");
+        }
+        // gTLDs, IDN gTLDs, digits, and a U-label (convert it first).
+        for tld in ["com", "xn--80asehdb", "42", "рф", ""] {
+            assert!(!is_cctld(tld), "{tld}");
         }
     }
 

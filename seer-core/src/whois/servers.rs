@@ -22,6 +22,9 @@ use std::sync::LazyLock;
 /// `brussels`, `cymru`, `wales`, `vlaanderen`, `pharmacy`, `na`, `xn--p1acf`
 /// (+ its `рус` alias); second wave same day from a ccTLD follow-up audit:
 /// `lk` (+ `xn--fzc2c9e2c`/`ලංකා`, `xn--xkc2al3hye2a`/`இலங்கை`) and `mt`.
+/// Removed 2026-12-02 on the same rule (the IDN ccTLD sweep): `xn--wgbh1c`
+/// (+ `مصر`), whose `whois.dotmasr.eg` refuses port 43 from every network
+/// tried while IANA publishes an empty `whois:` field for it.
 /// Do not re-add any of them from stale upstream lists without re-checking
 /// IANA (`whois -h whois.iana.org <tld>`).
 ///
@@ -185,7 +188,6 @@ const HOSTED_TLDS: &[(&str, &str)] = &[
     ("whois.domreg.lt", "lt"),
     ("whois.dot.cf", "cf"),
     ("whois.dot.tk", "tk"),
-    ("whois.dotmasr.eg", "xn--wgbh1c"),
     ("whois.dotukr.com", "xn--j1amh"),
     ("whois.educause.edu", "edu"),
     ("whois.eu", "eu xn--e1a4c xn--qxa6a"),
@@ -311,7 +313,7 @@ const HOSTED_TLDS: &[(&str, &str)] = &[
 const IDN_ALIASES: &str = "
     vermögensberater vermögensberatung ευ бг бел дети ею католик ком мкд мон москва онлайн орг рф
     сайт срб укр қаз հայ ישראל קום ابوظبي البحرين الجزائر السعودية العليان امارات ایران بارت بازار بيتك
-    بھارت تونس سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر مليسيا موريتانيا موقع همراه ڀارت
+    بھارت تونس سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مليسيا موريتانيا موقع همراه ڀارت
     कॉम नेट भारत भारतम् भारोत संगठन ভারত ভাৰত ਭਾਰਤ ભારત ଭାରତ இந்தியா சிங்கப்பூர் భారత్ ಭಾರತ ഭാരതം คอม ไทย
     ລາວ アマゾン クラウド コム ストア セール ファッション ポイント 中信 中国 中國 中文网 亚马逊 企业
     佛山 信息 八卦 公司 公益 台湾 台灣 商城 商店 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东
@@ -373,6 +375,37 @@ pub fn get_whois_server_for_domain(domain: &str) -> Option<&'static str> {
         }
     }
     labels.first().and_then(|tld| get_whois_server(tld))
+}
+
+/// ccTLDs (IDN ones as A-labels) whose IANA-listed WHOIS server took no
+/// port-43 connection from most networks tried: the lab network and six
+/// outside vantage points each, 2026-12-02 (issues #178–#180). `.pt`
+/// answered from two of them; the rest answered from none. IANA still
+/// lists every server, so by this file's rule none is removed and each is
+/// still queried — a registry that serves allowlisted addresses only
+/// (Red.es, `.es`) answers those. A failure gains
+/// [`unresponsive_whois_hint`], so it does not read as a fault at the
+/// caller's end. Whitespace-separated, sorted; drop an entry when its
+/// server answers again.
+pub(crate) const UNRESPONSIVE_WHOIS_TLDS: &str = "
+    cf es fj gp hm iq nc ng pf pt sy tk tl uy vi xn--l1acc xn--mgbtx2b xn--ogbpf8fl
+";
+
+/// What to tell a caller whose WHOIS query for a name under `tld` (ASCII
+/// form) failed to reach the server, when `tld` is in
+/// [`UNRESPONSIVE_WHOIS_TLDS`].
+pub(crate) fn unresponsive_whois_hint(tld: &str) -> Option<String> {
+    UNRESPONSIVE_WHOIS_TLDS
+        .split_ascii_whitespace()
+        .any(|t| t.eq_ignore_ascii_case(tld))
+        .then(|| {
+            format!(
+                "the .{tld} registry's WHOIS server is known not to answer port 43 from most \
+                 networks (it may be out of service, or serve allowlisted addresses only); \
+                 see {}",
+                get_registry_url(tld)
+            )
+        })
 }
 
 /// The last label of `domain` (the whole input when it has no dot).
@@ -444,14 +477,14 @@ pub const RDAP_ONLY_TLDS: &str = "
 ";
 
 /// TLDs whose port-43 WHOIS servers are dead and were removed from
-/// `WHOIS_SERVERS` (2026-07-04 cleanup waves — see the module-level
+/// `WHOIS_SERVERS` (2026-07-04 cleanup waves, `مصر` on 2026-12-02 — see the module-level
 /// "Intentional omissions" doc). They are still valid, delegated TLDs, so the
 /// catalog must keep listing them: the gTLDs resolve via RDAP, and the ccTLDs
 /// fall back to `lookup_tld`'s registry-URL guidance. IDN TLDs appear in both
 /// Unicode and punycode forms, matching how `WHOIS_SERVERS` keyed them.
 pub const WHOIS_RETIRED_TLDS: &str = "
     apple brussels cymru wales vlaanderen pharmacy na xn--p1acf рус lk xn--fzc2c9e2c ලංකා
-    xn--xkc2al3hye2a இலங்கை mt
+    xn--xkc2al3hye2a இலங்கை mt xn--wgbh1c مصر
 ";
 
 /// Delegated TLDs for which IANA publishes no `whois:` server at all — mostly
@@ -536,6 +569,8 @@ mod all_tlds_tests {
             "xn--xkc2al3hye2a",
             "இலங்கை",
             "mt",
+            "xn--wgbh1c",
+            "مصر",
         ] {
             assert!(
                 tlds.binary_search(&tld).is_ok(),
@@ -562,6 +597,27 @@ mod all_tlds_tests {
     /// ccTLDs) are catalog-only: they must appear in `all_tlds()` so the TLD
     /// browser lists them, must NOT have a `WHOIS_SERVERS` entry (there is no
     /// server), and must not double-list in the other catalog consts.
+    /// Every unresponsive-server entry must still have a server in the map
+    /// (a retired TLD never reaches the hint), and the list stays sorted.
+    #[test]
+    fn unresponsive_whois_tlds_are_sorted_and_still_mapped() {
+        let entries: Vec<&str> = UNRESPONSIVE_WHOIS_TLDS.split_ascii_whitespace().collect();
+        for w in entries.windows(2) {
+            assert!(w[0] < w[1], "UNRESPONSIVE_WHOIS_TLDS not sorted at {w:?}");
+        }
+        for tld in entries {
+            assert!(
+                get_whois_server(tld).is_some(),
+                ".{tld} has no WHOIS server; drop it from UNRESPONSIVE_WHOIS_TLDS"
+            );
+            let hint = unresponsive_whois_hint(tld).expect("listed");
+            assert!(hint.contains(&format!(".{tld} registry")), "{hint}");
+            assert!(hint.contains("https://"), "{hint}");
+        }
+        assert_eq!(unresponsive_whois_hint("com"), None);
+        assert_eq!(unresponsive_whois_hint("uk"), None);
+    }
+
     #[test]
     fn no_whois_tlds_are_catalog_only_and_disjoint() {
         let tlds = all_tlds();
@@ -825,6 +881,10 @@ mod all_tlds_tests {
             "xn--xkc2al3hye2a",
             "இலங்கை",
             "mt",
+            // 2026-12-02: whois.dotmasr.eg refuses port 43 and IANA lists no
+            // server for the Egyptian IDN ccTLD.
+            "xn--wgbh1c",
+            "مصر",
         ] {
             assert!(
                 get_whois_server(tld).is_none(),

@@ -9,7 +9,10 @@ use tokio::time::timeout;
 use tracing::{debug, instrument, warn};
 
 use super::parser::{field_patterns, WhoisResponse};
-use super::servers::{get_tld, get_whois_server_for_domain, has_no_whois_server};
+use super::servers::{
+    get_tld, get_whois_server, get_whois_server_for_domain, has_no_whois_server,
+    unresponsive_whois_hint,
+};
 use crate::cache::TtlCache;
 use crate::error::{Result, SeerError};
 use crate::retry::{RetryExecutor, RetryPolicy};
@@ -164,7 +167,8 @@ impl WhoisClient {
         let mut visited = HashSet::new();
         let result = self
             .lookup_with_referrals(&domain, &whois_server, 0, &mut visited)
-            .await;
+            .await
+            .map_err(|e| with_unresponsive_hint(e, &domain, &whois_server));
         let elapsed_ms = start.elapsed().as_millis();
         debug!(
             domain = %domain,
@@ -556,6 +560,51 @@ async fn query_server_internal_with(
     Ok(decode_whois_body(response))
 }
 
+/// Adds [`unresponsive_whois_hint`] to a failure to reach `server` when it
+/// is the catalogued server of a TLD known not to answer port 43. Only
+/// transport failures qualify (timeout, connect, resolve): a reply the
+/// server did send is never explained away. The variant, and so the error
+/// category and HTTP status, is unchanged.
+fn with_unresponsive_hint(err: SeerError, domain: &str, server: &str) -> SeerError {
+    use crate::error::ErrorCategory;
+    let tld = get_tld(domain);
+    // A second-level registry zone has its own server; the hint is about
+    // the TLD's.
+    if get_whois_server(tld) != Some(server) {
+        return err;
+    }
+    if !matches!(
+        err.category(),
+        ErrorCategory::Timeout | ErrorCategory::Connection | ErrorCategory::Dns
+    ) {
+        return err;
+    }
+    match unresponsive_whois_hint(tld) {
+        Some(hint) => append_to_message(err, &hint),
+        None => err,
+    }
+}
+
+/// `err` with `note` appended to the message of the transport failure at
+/// its root; other variants pass through.
+fn append_to_message(err: SeerError, note: &str) -> SeerError {
+    match err {
+        SeerError::Timeout(m) => SeerError::Timeout(format!("{m}. Note: {note}")),
+        SeerError::WhoisConnectionFailed(m) => {
+            SeerError::WhoisConnectionFailed(format!("{m}. Note: {note}"))
+        }
+        SeerError::DnsError(m) => SeerError::DnsError(format!("{m}. Note: {note}")),
+        SeerError::RetryExhausted {
+            attempts,
+            last_error,
+        } => SeerError::RetryExhausted {
+            attempts,
+            last_error: Box::new(append_to_message(*last_error, note)),
+        },
+        other => other,
+    }
+}
+
 /// Connects to the first reachable of `addrs` within `budget`, IPv4 first
 /// with a per-address share of the budget ([`crate::net::connect_any`]).
 async fn connect_ipv4_first(
@@ -700,6 +749,52 @@ fn extract_referral_with(response: &str, allow_private_hosts: bool) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transport failure against a registry known not to answer port 43
+    /// says so, under the same variant; nothing else is touched.
+    #[test]
+    fn unresponsive_registry_failures_carry_the_hint() {
+        let timeout = || SeerError::Timeout("connection to whois.nic.es timed out".to_string());
+        let hinted = with_unresponsive_hint(timeout(), "example.es", "whois.nic.es");
+        assert!(matches!(hinted, SeerError::Timeout(_)), "{hinted:?}");
+        let text = hinted.to_string();
+        assert!(text.starts_with("Timeout: connection to whois.nic.es timed out. Note: "));
+        assert!(text.contains(".es registry's WHOIS server is known not to answer port 43"));
+
+        // Through the retry wrapper, with the category intact.
+        let retried = SeerError::RetryExhausted {
+            attempts: 3,
+            last_error: Box::new(SeerError::WhoisConnectionFailed(
+                "failed to connect to whois.dot.cf: Connection refused".to_string(),
+            )),
+        };
+        let hinted = with_unresponsive_hint(retried, "example.cf", "whois.dot.cf");
+        assert_eq!(hinted.category(), crate::error::ErrorCategory::Connection);
+        assert!(hinted.to_string().contains("Note: the .cf registry"));
+
+        // A server that resolves nowhere (.iq).
+        let dns = SeerError::DnsError("DNS resolution failed for whois.cmc.iq".to_string());
+        assert!(with_unresponsive_hint(dns, "example.iq", "whois.cmc.iq")
+            .to_string()
+            .contains("Note: the .iq registry"));
+
+        // Untouched: a healthy TLD, another server than the TLD's, and a
+        // failure that is not about reaching the server.
+        let plain = timeout().to_string();
+        assert_eq!(
+            with_unresponsive_hint(timeout(), "example.com", "whois.verisign-grs.com").to_string(),
+            SeerError::Timeout("connection to whois.nic.es timed out".to_string()).to_string()
+        );
+        assert_eq!(
+            with_unresponsive_hint(timeout(), "example.es", "whois.registrar.example").to_string(),
+            plain
+        );
+        let parse = SeerError::WhoisError("circular WHOIS referral detected".to_string());
+        assert_eq!(
+            with_unresponsive_hint(parse, "example.es", "whois.nic.es").to_string(),
+            "WHOIS lookup failed: circular WHOIS referral detected"
+        );
+    }
 
     #[test]
     fn from_config_applies_whois_timeout() {
