@@ -790,7 +790,18 @@ impl DnsResolver {
     ) -> Result<DnsQueryResult> {
         // Input first: a bad name must not cost a nameserver-hostname lookup.
         let domain = prepare_query(domain, record_type)?;
-        let name = wire_query_name(&domain, record_type)?;
+        self.query_prepared(&domain, record_type, nameserver).await
+    }
+
+    /// [`query`](Self::query) for a name already prepared, which it must
+    /// not prepare again (see [`PreparedName`]).
+    async fn query_prepared(
+        &self,
+        domain: &PreparedName,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+    ) -> Result<DnsQueryResult> {
+        let name = wire_query_name(domain, record_type)?;
         let upstream = self.query_upstream(&name, nameserver).await?;
 
         debug!(
@@ -836,18 +847,21 @@ impl DnsResolver {
     /// a comparison must read as "unknown", not as "no records". An `Err` is
     /// invalid input or a nameserver that was refused (private or reserved)
     /// or did not resolve.
+    ///
+    /// Takes the name already prepared (see [`PreparedName`]): its callers
+    /// (compare, propagation) prepare it once up front, for every server
+    /// alike.
     pub(crate) async fn query_server(
         &self,
-        domain: &str,
+        domain: &PreparedName,
         record_type: RecordType,
         nameserver: &str,
     ) -> Result<ServerReply> {
-        let domain = prepare_query(domain, record_type)?;
-        let name = wire_query_name(&domain, record_type)?;
+        let name = wire_query_name(domain, record_type)?;
         if answered_locally(&name) {
             // Never sent (RFC 7686); `query` answers it without a probe.
             return self
-                .query(&domain, record_type, Some(nameserver))
+                .query_prepared(domain, record_type, Some(nameserver))
                 .await
                 .map(ServerReply::Response);
         }
@@ -922,6 +936,19 @@ impl DnsResolver {
         self.resolve_on(domain, record_type, nameserver, true).await
     }
 
+    /// [`resolve_uncached`](Self::resolve_uncached) for a name already
+    /// prepared, which it must not prepare again (see [`PreparedName`]):
+    /// `follow` prepares its name once, before the first iteration.
+    pub(crate) async fn resolve_uncached_prepared(
+        &self,
+        domain: &PreparedName,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+    ) -> Result<Vec<DnsRecord>> {
+        self.resolve_prepared(domain, record_type, nameserver, true)
+            .await
+    }
+
     /// [`resolve`](Self::resolve), with a fresh custom-nameserver resolver
     /// when `fresh`.
     async fn resolve_on(
@@ -933,6 +960,18 @@ impl DnsResolver {
     ) -> Result<Vec<DnsRecord>> {
         // Input first: a bad name must not cost a nameserver-hostname lookup.
         let domain = prepare_query(domain, record_type)?;
+        self.resolve_prepared(&domain, record_type, nameserver, fresh)
+            .await
+    }
+
+    /// [`resolve_on`](Self::resolve_on) past name preparation.
+    async fn resolve_prepared(
+        &self,
+        domain: &PreparedName,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+        fresh: bool,
+    ) -> Result<Vec<DnsRecord>> {
         let target = self.upstream(nameserver, fresh).await?;
 
         debug!(
@@ -941,7 +980,7 @@ impl DnsResolver {
         );
 
         match record_type {
-            RecordType::SRV => match parse_srv_query(&domain) {
+            RecordType::SRV => match parse_srv_query(domain) {
                 // dig-style `_service._proto.name` queries resolve directly.
                 Some((service, protocol, name)) => {
                     self.resolve_srv_core(&target, &service, &protocol, &name)
@@ -951,8 +990,8 @@ impl DnsResolver {
                 // as an input error (permanent), not a transient DNS failure.
                 None => Err(srv_format_error()),
             },
-            RecordType::ANY => self.resolve_any(&target, &domain).await,
-            single => self.resolve_type(&target, &domain, single).await,
+            RecordType::ANY => self.resolve_any(&target, domain).await,
+            single => self.resolve_type(&target, domain, single).await,
         }
     }
 
@@ -1278,8 +1317,51 @@ impl DnsResolver {
 /// point that stores or echoes the queried name agrees with what `resolve`
 /// actually queries — they previously re-normalized with `normalize_domain`,
 /// losing `www.` and mangling IPv6 PTR literals.
-pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<String> {
+///
+/// The result is a [`PreparedName`], not a `String`, because preparing is
+/// not idempotent: a name must go through here exactly once.
+pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<PreparedName> {
     prepare_query_with(domain, record_type, normalize_query_name)
+}
+
+/// A query name that has been through [`prepare_query`] — the form results
+/// report (lowercase, no trailing dot; an IP literal for a PTR query).
+///
+/// A type of its own because preparing is not idempotent: an absolute
+/// single label (`com.`, `localhost.`) is a valid name only with its dot,
+/// and comes out without it (`com`), which the normalizer then refuses as a
+/// bare label. Callers that prepare a name up front (compare, propagation,
+/// follow) therefore hand this to the resolver's entry points that take a
+/// prepared name, which do not prepare again; only [`prepare_query`] builds
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreparedName(String);
+
+impl PreparedName {
+    /// The prepared name as an owned string, for a result's `domain` field.
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::ops::Deref for PreparedName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for PreparedName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl std::fmt::Display for PreparedName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// [`prepare_query`] with the normalizer injected, so the IP-literal PTR path
@@ -1289,7 +1371,7 @@ fn prepare_query_with(
     domain: &str,
     record_type: RecordType,
     normalize: impl Fn(&str) -> Result<String>,
-) -> Result<String> {
+) -> Result<PreparedName> {
     if record_type == RecordType::PTR {
         if let Ok(ip) = IpAddr::from_str(domain.trim()) {
             // `SEER_DOMAIN_ALLOWLIST` is enforced inside the normalizer, which
@@ -1298,10 +1380,10 @@ fn prepare_query_with(
             // obeys the allowlist exactly like the equivalent
             // `x.x.x.x.in-addr.arpa` query does.
             normalize(&reverse_dns_name(&ip))?;
-            return Ok(ip.to_string());
+            return Ok(PreparedName(ip.to_string()));
         }
     }
-    normalize(domain)
+    normalize(domain).map(PreparedName)
 }
 
 /// Parses a `dig`-style SRV query name of the form `_service._proto.name` into
@@ -4231,11 +4313,66 @@ mod tests {
         assert!(a.failed_types.is_empty());
     }
 
+    /// Regression: `query_server` and the uncached resolve prepared the
+    /// name they were given, which compare, propagation and follow had
+    /// already prepared. An absolute single label (`com.`) comes out of
+    /// preparation without its dot and is refused as a bare label the
+    /// second time, so every server "failed" with an invalid-domain error;
+    /// `localhost.` failed in `query_server` even on its own, through the
+    /// branch that answers special-use names. A prepared name is now used
+    /// as it is.
+    #[tokio::test]
+    async fn an_absolute_single_label_is_prepared_only_once() {
+        use crate::dns::test_support::{a_rdata, spawn_mock_dns_fn, MockReply};
+
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "com" => MockReply::Answer(vec![a_rdata([192, 0, 2, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let resolver = mock_dns_resolver(port);
+
+        let tld = prepare_query("com.", RecordType::A).unwrap();
+        assert_eq!(tld, "com");
+        // What a second preparation would do to it.
+        assert!(prepare_query(&tld, RecordType::A).is_err());
+
+        let reply = resolver
+            .query_server(&tld, RecordType::A, "127.0.0.1")
+            .await
+            .expect("a prepared single label is a valid query");
+        let ServerReply::Response(result) = reply else {
+            panic!("the mock answers: {reply:?}");
+        };
+        assert_eq!(result.name, "com");
+        assert_eq!(result.records().count(), 1);
+
+        let records = resolver
+            .resolve_uncached_prepared(&tld, RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect("a prepared single label resolves");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, "com");
+
+        // Answered by the resolver itself; nothing is sent.
+        let localhost = prepare_query("localhost.", RecordType::A).unwrap();
+        let reply = resolver
+            .query_server(&localhost, RecordType::A, "127.0.0.1")
+            .await
+            .expect("localhost. is answered locally");
+        let ServerReply::Response(result) = reply else {
+            panic!("a local answer is a response: {reply:?}");
+        };
+        assert!(result.answered_locally);
+        assert_eq!(result.records().count(), 1);
+    }
+
     #[tokio::test]
     async fn mock_query_server_any_keeps_partial_failures_apart_from_silence() {
         let port = partly_silent_zone().await;
+        let name = prepare_query("www.seer.test", RecordType::ANY).unwrap();
         let reply = short_resolver(port)
-            .query_server("www.seer.test", RecordType::ANY, "127.0.0.1")
+            .query_server(&name, RecordType::ANY, "127.0.0.1")
             .await
             .unwrap();
         let ServerReply::Response(result) = reply else {
@@ -4248,7 +4385,7 @@ mod tests {
         // No sub-query answered: the server is silent, not empty.
         let silent = spawn_mock_dns(MockMode::Ignore).await;
         let reply = short_resolver(silent)
-            .query_server("www.seer.test", RecordType::ANY, "127.0.0.1")
+            .query_server(&name, RecordType::ANY, "127.0.0.1")
             .await
             .unwrap();
         assert!(

@@ -201,6 +201,7 @@ impl DnsComparator {
         // what was queried: `www.` is kept, and an IPv6 PTR literal is passed
         // through instead of being mangled as `host:port`. A bad name (or a
         // bare-domain SRV query) fails once, here, not as two server errors.
+        // Prepared exactly once: `query_server` takes the prepared name.
         let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
         crate::dns::resolver::wire_query_name(&domain, record_type)?;
 
@@ -224,7 +225,7 @@ impl DnsComparator {
         common.sort();
 
         let mut comparison = DnsComparison {
-            domain,
+            domain: domain.into_string(),
             record_type,
             server_a,
             server_b,
@@ -464,6 +465,34 @@ mod tests {
             .expect("IPv6 PTR literal must be accepted");
         assert_eq!(cmp.domain, "2606:4700:4700::1111");
         assert_eq!(cmp.common, vec!["one.one.one.one.".to_string()]);
+    }
+
+    /// Regression: `compare` prepared the name and the resolver prepared it
+    /// again per server. `com.` is `com` after the first pass and a refused
+    /// bare label in the second, so both servers reported "Invalid domain
+    /// name: com" although `dig com.` worked.
+    #[tokio::test]
+    async fn compare_accepts_an_absolute_single_label() {
+        use crate::dns::test_support::{a_rdata, mock_dns_resolver, spawn_mock_dns_fn, MockReply};
+
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "com" => MockReply::Answer(vec![a_rdata([192, 0, 2, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let comparator = DnsComparator {
+            resolver: mock_dns_resolver(port),
+        };
+
+        let cmp = comparator
+            .compare("com.", RecordType::A, "127.0.0.1", "127.0.0.1")
+            .await
+            .expect("compare com.");
+        assert_eq!(cmp.domain, "com");
+        assert_eq!(cmp.server_a.error, None);
+        assert_eq!(cmp.server_b.error, None);
+        assert!(cmp.matches);
+        assert_eq!(cmp.common, vec!["192.0.2.7".to_string()]);
     }
 
     /// A comparator whose two servers are separate loopback mocks (the port

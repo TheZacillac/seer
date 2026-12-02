@@ -229,7 +229,8 @@ impl DnsFollower {
     ) -> Result<FollowResult> {
         config.validate()?;
         // The resolver's own per-name rule: keeps `www.` and passes an IPv6
-        // PTR literal through (normalize_domain did neither).
+        // PTR literal through (normalize_domain did neither). Prepared once,
+        // here: every iteration resolves the prepared name as it is.
         let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
         let started_at = Timestamp::now();
         // Bounded by `validate` above.
@@ -267,7 +268,7 @@ impl DnsFollower {
             // iteration rather than when a cached answer expires.
             let (records, error) = match self
                 .resolver
-                .resolve_uncached(&domain, record_type, nameserver)
+                .resolve_uncached_prepared(&domain, record_type, nameserver)
                 .await
             {
                 Ok(records) => (records, None),
@@ -349,7 +350,7 @@ impl DnsFollower {
         let ended_at = Timestamp::now();
 
         Ok(FollowResult {
-            domain,
+            domain: domain.into_string(),
             record_type,
             nameserver: nameserver.map(|s| s.to_string()),
             iterations_requested: config.iterations,
@@ -603,6 +604,35 @@ mod tests {
         );
         assert!(!result.iterations[2].changed);
         assert_eq!(result.total_changes, 0);
+    }
+
+    /// Regression: `follow` prepared the name and the resolver prepared it
+    /// again at every iteration. `com.` is `com` after the first pass and a
+    /// refused bare label in the second, so each iteration recorded an
+    /// invalid-domain error (and still slept the interval).
+    #[tokio::test]
+    async fn follow_accepts_an_absolute_single_label() {
+        use crate::dns::test_support::{a_rdata, mock_dns_resolver, spawn_mock_dns_fn, MockReply};
+
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "com" => MockReply::Answer(vec![a_rdata([192, 0, 2, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let result = DnsFollower::with_resolver(mock_dns_resolver(port))
+            .follow(
+                "com.",
+                RecordType::A,
+                Some("127.0.0.1"),
+                FollowConfig::new(1, 0.0).expect("valid config"),
+                None,
+                None,
+            )
+            .await
+            .expect("follow com.");
+        assert_eq!(result.domain, "com");
+        assert_eq!(result.iterations[0].error, None);
+        assert_eq!(result.iterations[0].record_count(), 1);
     }
 
     /// `follow` keeps `www.` and accepts IPv6 PTR literals, like `resolve`.
