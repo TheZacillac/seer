@@ -77,6 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WHOIS: `.mo` domains had no nameservers.** MONIC lists them under a
   `Domain name servers:` heading with a rule of dashes before the first
   host; the heading was not known and the rule ended the block.
+- **WHOIS: `.مصر` (`xn--wgbh1c`) lookups no longer wait on a dead
+  server.** `whois.dotmasr.eg` refuses port 43 and IANA lists no WHOIS
+  server for the TLD, so it joins the TLDs that answer "no WHOIS server"
+  at once.
 
 ## [0.60.0] - 2026-11-30
 

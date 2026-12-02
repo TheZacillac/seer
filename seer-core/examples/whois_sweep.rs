@@ -1,6 +1,6 @@
 //! Live ccTLD WHOIS health sweep — a maintainer tool, not part of the library.
 //!
-//! For every two-letter ccTLD in the catalog it picks a probe domain known to
+//! For every ccTLD in the catalog (IDN ccTLDs by A-label) it picks a probe domain known to
 //! be registered (the first of `nic.<tld>`, `google.<tld>`, `google.com.<tld>`,
 //! `google.co.<tld>` that has NS records), runs a single-attempt
 //! [`WhoisClient::lookup`] and sorts the outcome into one bucket:
@@ -61,6 +61,7 @@ use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 use jiff::{SignedDuration, Timestamp};
+use seer_core::tld::is_cctld;
 use seer_core::whois::{all_tlds, get_whois_server};
 use seer_core::{
     DnsResolver, RdapClient, RdapResponse, RecordType, SeerError, WhoisClient, WhoisResponse,
@@ -71,7 +72,8 @@ const DEFAULT_CONCURRENCY: usize = 8;
 const DEFAULT_DNS_QPS: u32 = 10;
 const PROBE_PREFIXES: &[&str] = &["nic", "google", "google.com", "google.co"];
 /// ccTLDs whose first candidate has NS records but is not an ordinary
-/// registration (`--probe` overrides these too). `nic.cn` is a CNNIC
+/// registration, or that have no candidate at all (`--probe` overrides
+/// these too). `nic.cn` is a CNNIC
 /// reserved name: its WHOIS says it "can not be registered online".
 /// `nic.vg` is delegated but absent from the registry (WHOIS and RDAP both
 /// say not found), and `nic.im` is the registry's own record, which lacks
@@ -79,7 +81,56 @@ const PROBE_PREFIXES: &[&str] = &["nic", "google", "google.com", "google.co"];
 const PINNED_PROBES: &[(&str, &str)] = &[
     ("cn", "google.cn"),
     ("im", "google.im"),
+    // No candidate exists under .mo or .nc: registrations there use other
+    // names (`bnu.com.mo` is a bank, `lagoon.nc` an ISP).
+    ("mo", "bnu.com.mo"),
+    ("nc", "lagoon.nc"),
     ("vg", "google.vg"),
+    // IDN ccTLDs: none of the candidates is registered under them, so each
+    // probe is a delegated name taken from certificate-transparency logs
+    // (2026-12-02). When one lapses its row turns `no_probe`: pin another.
+    ("xn--2scrj9c", "xn--3rc1db9db0c1fd7bsg.xn--2scrj9c"),
+    ("xn--3hcrj9c", "xn--3hcraanbb1icc.xn--3hcrj9c"),
+    ("xn--45br5cyl", "xn--45baa7azfwo.xn--45br5cyl"),
+    ("xn--45brj9c", "xn--w5bge4evcdb.xn--45brj9c"),
+    ("xn--4dbrk0ce", "xn--4dbci3g.xn--4dbrk0ce"),
+    ("xn--90a3ac", "xn--c1avg.xn--90a3ac"),
+    ("xn--90ae", "xn--80ajiqg.xn--90ae"),
+    ("xn--90ais", "xn--80aaanetzf8a.xn--90ais"),
+    (
+        "xn--clchc0ea0b2g2a9gcd",
+        "xn--rlcus7b3d.xn--clchc0ea0b2g2a9gcd",
+    ),
+    ("xn--d1alf", "xn--80apagbgit9a.xn--d1alf"),
+    ("xn--e1a4c", "xn--80aaejtrn.xn--e1a4c"),
+    ("xn--fiqz9s", "xn--5nqs33exqxrdc.xn--fiqz9s"),
+    ("xn--fpcrj9c3d", "xn--gocah9dud8c6b6czg.xn--fpcrj9c3d"),
+    ("xn--gecrj9c", "xn--ydcrb1cwbd8gbdb3l.xn--gecrj9c"),
+    ("xn--h2breg3eve", "xn--11by0av0at5becfj.xn--h2breg3eve"),
+    ("xn--h2brj9c", "xn--v1bi8e2bybb.xn--h2brj9c"),
+    (
+        "xn--h2brj9c8c",
+        "xn--i1b1b5boo7a8awb0ejh6grdd.xn--h2brj9c8c",
+    ),
+    ("xn--j1amh", "xn--90adfczrijrn.xn--j1amh"),
+    ("xn--l1acc", "xn--80agkf3b.xn--l1acc"),
+    ("xn--lgbbat1ad8j", "xn--mgbagxi7ih7b.xn--lgbbat1ad8j"),
+    ("xn--mgba3a4f16a", "xn--mgbw.xn--mgba3a4f16a"),
+    ("xn--mgbaam7a8h", "xn--mgbfb0ao5a4i.xn--mgbaam7a8h"),
+    ("xn--mgbbh1a71e", "xn--mgba1gd2x6cux.xn--mgbbh1a71e"),
+    ("xn--mgberp4a5d4ar", "xn--ngbkm4h.xn--mgberp4a5d4ar"),
+    ("xn--mgbtx2b", "xn--lgbg2gm.xn--mgbtx2b"),
+    ("xn--mix891f", "xn--hxtn65b60jolc.xn--mix891f"),
+    ("xn--o3cw4h", "xn--42cl2bj2hxbd2g.xn--o3cw4h"),
+    ("xn--ogbpf8fl", "xn---10-ozed7cr5cze1b.xn--ogbpf8fl"),
+    ("xn--p1ai", "xn--j1ail.xn--p1ai"),
+    ("xn--qxa6a", "xn--qxakev.xn--qxa6a"),
+    ("xn--rvc1e0am3e", "xn--0wcdw7d5a.xn--rvc1e0am3e"),
+    ("xn--s9brj9c", "xn--g9b7dva0r.xn--s9brj9c"),
+    ("xn--wgbl6a", "xn--mgbb1axc6dgmmhu0a.xn--wgbl6a"),
+    ("xn--xkc2dl3a5ee0h", "xn--hlc4aa8im2a.xn--xkc2dl3a5ee0h"),
+    ("xn--y9a3aq", "xn--y9a1at4d.xn--y9a3aq"),
+    ("xn--yfro4i67o", "xn--blq86k2rdk3uukao23j1qb.xn--yfro4i67o"),
 ];
 
 struct Args {
@@ -161,12 +212,13 @@ impl Pacer {
     }
 }
 
-/// Two-letter ASCII ccTLDs from the catalog (IDN ccTLDs are left for later).
+/// Every ccTLD in the catalog, IDN ones as A-labels (the catalog lists an
+/// IDN TLD under both forms; sweeping the U-label too would query twice).
 fn cctlds(only: Option<&[String]>) -> Vec<&'static str> {
     all_tlds()
         .iter()
         .copied()
-        .filter(|t| t.len() == 2 && t.bytes().all(|b| b.is_ascii_lowercase()))
+        .filter(|t| t.is_ascii() && is_cctld(t))
         .filter(|t| only.is_none_or(|o| o.iter().any(|x| x == t)))
         .collect()
 }

@@ -22,6 +22,9 @@ use std::sync::LazyLock;
 /// `brussels`, `cymru`, `wales`, `vlaanderen`, `pharmacy`, `na`, `xn--p1acf`
 /// (+ its `рус` alias); second wave same day from a ccTLD follow-up audit:
 /// `lk` (+ `xn--fzc2c9e2c`/`ලංකා`, `xn--xkc2al3hye2a`/`இலங்கை`) and `mt`.
+/// Removed 2026-12-02 on the same rule (the IDN ccTLD sweep): `xn--wgbh1c`
+/// (+ `مصر`), whose `whois.dotmasr.eg` refuses port 43 from every network
+/// tried while IANA publishes an empty `whois:` field for it.
 /// Do not re-add any of them from stale upstream lists without re-checking
 /// IANA (`whois -h whois.iana.org <tld>`).
 ///
@@ -185,7 +188,6 @@ const HOSTED_TLDS: &[(&str, &str)] = &[
     ("whois.domreg.lt", "lt"),
     ("whois.dot.cf", "cf"),
     ("whois.dot.tk", "tk"),
-    ("whois.dotmasr.eg", "xn--wgbh1c"),
     ("whois.dotukr.com", "xn--j1amh"),
     ("whois.educause.edu", "edu"),
     ("whois.eu", "eu xn--e1a4c xn--qxa6a"),
@@ -311,7 +313,7 @@ const HOSTED_TLDS: &[(&str, &str)] = &[
 const IDN_ALIASES: &str = "
     vermögensberater vermögensberatung ευ бг бел дети ею католик ком мкд мон москва онлайн орг рф
     сайт срб укр қаз հայ ישראל קום ابوظبي البحرين الجزائر السعودية العليان امارات ایران بارت بازار بيتك
-    بھارت تونس سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر مليسيا موريتانيا موقع همراه ڀارت
+    بھارت تونس سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مليسيا موريتانيا موقع همراه ڀارت
     कॉम नेट भारत भारतम् भारोत संगठन ভারত ভাৰত ਭਾਰਤ ભારત ଭାରତ இந்தியா சிங்கப்பூர் భారత్ ಭಾರತ ഭാരതം คอม ไทย
     ລາວ アマゾン クラウド コム ストア セール ファッション ポイント 中信 中国 中國 中文网 亚马逊 企业
     佛山 信息 八卦 公司 公益 台湾 台灣 商城 商店 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东
@@ -444,14 +446,14 @@ pub const RDAP_ONLY_TLDS: &str = "
 ";
 
 /// TLDs whose port-43 WHOIS servers are dead and were removed from
-/// `WHOIS_SERVERS` (2026-07-04 cleanup waves — see the module-level
+/// `WHOIS_SERVERS` (2026-07-04 cleanup waves, `مصر` on 2026-12-02 — see the module-level
 /// "Intentional omissions" doc). They are still valid, delegated TLDs, so the
 /// catalog must keep listing them: the gTLDs resolve via RDAP, and the ccTLDs
 /// fall back to `lookup_tld`'s registry-URL guidance. IDN TLDs appear in both
 /// Unicode and punycode forms, matching how `WHOIS_SERVERS` keyed them.
 pub const WHOIS_RETIRED_TLDS: &str = "
     apple brussels cymru wales vlaanderen pharmacy na xn--p1acf рус lk xn--fzc2c9e2c ලංකා
-    xn--xkc2al3hye2a இலங்கை mt
+    xn--xkc2al3hye2a இலங்கை mt xn--wgbh1c مصر
 ";
 
 /// Delegated TLDs for which IANA publishes no `whois:` server at all — mostly
@@ -536,6 +538,8 @@ mod all_tlds_tests {
             "xn--xkc2al3hye2a",
             "இலங்கை",
             "mt",
+            "xn--wgbh1c",
+            "مصر",
         ] {
             assert!(
                 tlds.binary_search(&tld).is_ok(),
@@ -825,6 +829,10 @@ mod all_tlds_tests {
             "xn--xkc2al3hye2a",
             "இலங்கை",
             "mt",
+            // 2026-12-02: whois.dotmasr.eg refuses port 43 and IANA lists no
+            // server for the Egyptian IDN ccTLD.
+            "xn--wgbh1c",
+            "مصر",
         ] {
             assert!(
                 get_whois_server(tld).is_none(),
