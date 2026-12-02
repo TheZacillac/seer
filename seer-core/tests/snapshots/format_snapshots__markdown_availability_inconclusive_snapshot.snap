@@ -1,0 +1,10 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_availability (& fixture_availability_inconclusive())
+---
+## Availability: refused.example
+
+- **Result**: **UNKNOWN**
+- **Confidence**: none
+- **Method**: inconclusive
+- **Details**: The registry refused the query

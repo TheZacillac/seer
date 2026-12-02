@@ -875,9 +875,69 @@ fn fixture_availability_blocked() -> AvailabilityResult {
     }
 }
 
+/// A check that could not tell: the registry refused the query. Not
+/// available, and not known to be registered either.
+fn fixture_availability_inconclusive() -> AvailabilityResult {
+    AvailabilityResult {
+        domain: "refused.example".into(),
+        available: false,
+        confidence: "none".into(),
+        method: "inconclusive".into(),
+        details: Some("The registry refused the query".into()),
+        block: None,
+    }
+}
+
+/// An unregistered-looking name the registry did not confirm (DNS NXDOMAIN).
+fn fixture_availability_likely_available() -> AvailabilityResult {
+    AvailabilityResult {
+        domain: "maybe.example".into(),
+        available: true,
+        confidence: "medium".into(),
+        method: "dns_nxdomain".into(),
+        details: None,
+        block: None,
+    }
+}
+
+/// `avail` and `lookup` render one `AvailabilityResult`; both must print the
+/// same verdict word for it. `avail` used to say "TAKEN" for anything not
+/// available, an inconclusive check included.
+#[test]
+fn availability_and_lookup_print_the_same_verdict() {
+    for (fixture, word) in [
+        (fixture_availability(), "LIKELY REGISTERED"),
+        (fixture_availability_inconclusive(), "UNKNOWN"),
+        (fixture_availability_likely_available(), "MAY BE AVAILABLE"),
+        (fixture_availability_blocked(), "BLOCKED"),
+    ] {
+        let lookup = LookupResult::Available {
+            data: Box::new(fixture.clone()),
+            rdap_error: String::new(),
+            whois_error: String::new(),
+            whois_data: None,
+        };
+        for f in [human(), markdown()] {
+            let avail = f.format_availability(&fixture);
+            assert!(avail.contains(word), "avail should say {word}:\n{avail}");
+            assert!(!avail.contains("TAKEN"), "got:\n{avail}");
+            let lookup = f.format_lookup(&lookup);
+            assert!(lookup.contains(word), "lookup should say {word}:\n{lookup}");
+        }
+    }
+}
+
 snapshot_tests! {
     human_availability_blocked_snapshot => human.format_availability(fixture_availability_blocked());
     markdown_availability_blocked_snapshot => markdown.format_availability(fixture_availability_blocked());
+    human_availability_inconclusive_snapshot =>
+        human.format_availability(fixture_availability_inconclusive());
+    markdown_availability_inconclusive_snapshot =>
+        markdown.format_availability(fixture_availability_inconclusive());
+    human_availability_likely_available_snapshot =>
+        human.format_availability(fixture_availability_likely_available());
+    markdown_availability_likely_available_snapshot =>
+        markdown.format_availability(fixture_availability_likely_available());
 }
 
 fn fixture_lookup_available() -> LookupResult {

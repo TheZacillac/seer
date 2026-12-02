@@ -1,0 +1,7 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_availability (& fixture_availability_likely_available())
+---
+maybe.example: [1;93mMAY BE AVAILABLE[0m
+  [1;96mConfidence[0m: [1;93mmedium[0m
+  [1;96mMethod[0m: [97mdns_nxdomain[0m
