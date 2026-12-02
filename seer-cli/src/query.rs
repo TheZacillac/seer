@@ -196,9 +196,6 @@ impl Clients {
     }
 }
 
-/// Runs `query`, showing a stderr progress spinner when `spin` is set. The
-/// spinner is always cleared before this returns, so callers can print the
-/// outcome straight away.
 /// Runs blocking baseline-file I/O off the async executor.
 async fn baseline_io<T, F>(io: F) -> seer_core::Result<T>
 where
@@ -210,6 +207,9 @@ where
     })?
 }
 
+/// Runs `query`, showing a stderr progress spinner when `spin` is set. The
+/// spinner is always cleared before this returns, so callers can print the
+/// outcome straight away.
 pub async fn run(
     query: Query,
     clients: &Clients,
