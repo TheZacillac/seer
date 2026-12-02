@@ -8,7 +8,6 @@ its optional per-tool rate limit.
 import asyncio
 import json
 import logging
-import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -43,6 +42,7 @@ from .._contract import (
     RECORD_TYPE_PATTERN,
     TLD_TOKEN_RE,
 )
+from .._env import rate_limit_storage_uri
 from .._run import run_bulk, run_seer
 from ..errors import ServerBusy, clean_message
 from ..ssrf import guarded
@@ -788,9 +788,7 @@ def rate_limiter() -> MovingWindowRateLimiter:
     global _rate_limiter
     if _rate_limiter is None:
         _rate_limiter = MovingWindowRateLimiter(
-            _rate_storage_from_string(
-                os.environ.get("SEER_RATE_LIMIT_STORAGE", "memory://")
-            )
+            _rate_storage_from_string(rate_limit_storage_uri())
         )
     return _rate_limiter
 

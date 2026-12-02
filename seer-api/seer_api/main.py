@@ -19,7 +19,7 @@ from slowapi.errors import RateLimitExceeded
 from starlette.routing import Route
 
 from . import __version__
-from ._env import env_int
+from ._env import env_int, rate_limit_storage_uri
 from .limiting import get_client_ip, limiter
 from .mcp.server import mcp as mcp_server
 from .mcp.server import rate_limiter as mcp_rate_limiter
@@ -416,7 +416,7 @@ async def lifespan(_app: FastAPI):
     # multiprocessing, as it does its single --reload worker; gunicorn forks),
     # so those deployments are not caught. Documented in the READMEs rather
     # than guessed at from argv or the process tree.
-    storage_uri = os.environ.get("SEER_RATE_LIMIT_STORAGE", "memory://")
+    storage_uri = rate_limit_storage_uri()
     # WEB_CONCURRENCY wins; UVICORN_WORKERS is the fallback; default 1. A
     # non-integer (e.g. the PaaS convention WEB_CONCURRENCY=auto) raises a clear
     # RuntimeError here instead of an opaque ValueError traceback (issue #50).

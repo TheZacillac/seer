@@ -74,7 +74,8 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   `SEER_RATE_LIMIT_STORAGE=redis://...` whenever more than one process
   serves the API: on the default in-memory store each worker keeps its own
   budget, multiplying every rate limit by the worker count. The server
-  refuses to start on `memory://` when the worker count is visible to it —
+  refuses to start on `memory://` (a blank `SEER_RATE_LIMIT_STORAGE` counts
+  as unset, so it is `memory://` too) when the worker count is visible to it —
   `WEB_CONCURRENCY>1` (which `seer-api`, `uvicorn` and `gunicorn` all use as
   their worker count) or `UVICORN_WORKERS>1`. **A count given any other way
   is invisible to the app and is not caught**: `uvicorn seer_api.main:app

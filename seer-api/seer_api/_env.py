@@ -6,6 +6,10 @@ tunables from the environment. A bare ``int(os.environ[...])`` raises an opaque
 a common PaaS convention), instead of the deliberate, readable ``RuntimeError``
 the surrounding fail-closed checks use. ``env_int`` centralizes that parsing
 with a clear error message (issue #50).
+
+``rate_limit_storage_uri`` is the one reader of ``SEER_RATE_LIMIT_STORAGE``, so
+the REST limiter, the MCP limiter and the multi-worker startup check can never
+disagree about which store is in force.
 """
 
 from __future__ import annotations
@@ -33,3 +37,15 @@ def env_int(name: str, default: int, *, min_value: int | None = None) -> int:
     if min_value is not None and value < min_value:
         value = min_value
     return value
+
+
+def rate_limit_storage_uri() -> str:
+    """The rate-limit store in force: ``SEER_RATE_LIMIT_STORAGE``, else ``memory://``.
+
+    A blank value (a placeholder left empty in a compose file or a secrets
+    manager) counts as unset, as it does for the other variables. Read
+    verbatim it meant three different things: the startup check did not see a
+    memory store, slowapi silently fell back to one, and ``limits`` refused it
+    on every /mcp request.
+    """
+    return (os.environ.get("SEER_RATE_LIMIT_STORAGE") or "").strip() or "memory://"

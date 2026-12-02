@@ -11,6 +11,8 @@ from fastapi import Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from ._env import rate_limit_storage_uri
+
 log = logging.getLogger("seer_api")
 
 
@@ -108,7 +110,7 @@ def get_client_ip(request: Request) -> str:
 # store (a `--workers`/`-w` flag is invisible to it: see main.lifespan); for
 # multi-worker deployments set SEER_RATE_LIMIT_STORAGE to a Redis URL:
 #   export SEER_RATE_LIMIT_STORAGE="redis://localhost:6379"
-_storage_uri = os.environ.get("SEER_RATE_LIMIT_STORAGE", "memory://")
+_storage_uri = rate_limit_storage_uri()
 # SEER_RATE_LIMIT governs the raw POST /mcp route (enforced by main.py's
 # `_mcp_rate_ok`); it does NOT change any REST limit. Every REST route declares
 # its own `@limiter.limit(...)`, which overrides slowapi's `default_limits`,

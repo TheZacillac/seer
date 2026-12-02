@@ -1214,6 +1214,65 @@ def test_refuses_multi_worker_without_shared_store(monkeypatch):
     importlib.reload(main)
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_storage_is_the_memory_store_for_the_multi_worker_check(
+    monkeypatch, blank
+):
+    """Regression: a blank SEER_RATE_LIMIT_STORAGE (an empty placeholder) was
+    not recognized as the memory store, so a multi-worker server started on
+    per-worker limits."""
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    monkeypatch.setenv("SEER_RATE_LIMIT_STORAGE", blank)
+    import seer_api.main as main
+
+    importlib.reload(main)
+    with pytest.raises(RuntimeError, match="SEER_RATE_LIMIT_STORAGE"), TestClient(main.app, base_url="http://localhost"):
+        pass
+
+    monkeypatch.delenv("WEB_CONCURRENCY")
+    monkeypatch.delenv("SEER_RATE_LIMIT_STORAGE")
+    importlib.reload(main)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "memory://"),
+        ("", "memory://"),
+        ("  ", "memory://"),
+        (" redis://localhost:6379 ", "redis://localhost:6379"),
+    ],
+)
+def test_storage_uri_treats_blank_as_unset(monkeypatch, value, expected):
+    """The one reader of SEER_RATE_LIMIT_STORAGE, shared by the REST limiter,
+    the MCP limiter and the startup check."""
+    from seer_api._env import rate_limit_storage_uri
+
+    if value is None:
+        monkeypatch.delenv("SEER_RATE_LIMIT_STORAGE", raising=False)
+    else:
+        monkeypatch.setenv("SEER_RATE_LIMIT_STORAGE", value)
+    assert rate_limit_storage_uri() == expected
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_storage_does_not_break_mcp(monkeypatch, blank):
+    """Regression: with a blank SEER_RATE_LIMIT_STORAGE the MCP limiter handed
+    `limits` an empty URI, so every /mcp request was a 500."""
+    monkeypatch.setenv("SEER_RATE_LIMIT_STORAGE", blank)
+    from seer_api.main import app
+
+    with TestClient(
+        app, base_url="http://localhost", raise_server_exceptions=False
+    ) as c:
+        resp = c.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={"Accept": "application/json, text/event-stream"},
+        )
+    assert resp.status_code == 200, resp.text
+
+
 def test_web_concurrency_shadows_unparseable_uvicorn_workers(monkeypatch):
     """UVICORN_WORKERS is only a fallback; when WEB_CONCURRENCY is set, a junk
     UVICORN_WORKERS (e.g. `auto`) must not abort startup. It used to, because
