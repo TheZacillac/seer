@@ -148,6 +148,19 @@ timeout (including `SEER_REQUEST_TIMEOUT`), `500` anything else. A bulk
 stream that fails or outlives `SEER_REQUEST_TIMEOUT` ends with an `error`
 event.
 
+Input the edge rejects before any lookup runs — a domain over 253
+characters, a record type that is not upper-case letters and digits
+(`/dns/example.com/a`), an out-of-range number, a malformed bulk body — is
+`422`, and there `detail` is a list, one `{"loc": [...], "msg": "...",
+"type": "..."}` object per problem, not a string. `400` is input that
+passed those checks and was refused afterwards.
+
+The request guards answer before routing, each with a string `detail`:
+`401` a missing or wrong `SEER_API_KEY`, `403` a cross-origin browser
+request, `413` a body over 64 KiB, `421` a `Host` the keyless API
+does not serve, and `503` a keyless request arriving on a non-loopback
+interface (see [Deployment defaults](#deployment-defaults)).
+
 A *hostname* that resolves to a reserved address is refused by seer-core
 when it connects, and answered exactly like a hostname that does not
 resolve (`ssl`: `502 SSL inspection failed`; `status`: a report whose
@@ -364,7 +377,7 @@ limiting, SSRF guards) is mapped in the repository's
 |-------|-------|
 | Max domains per request | 100 |
 | Max concurrency | 50 |
-| Default concurrency | 10 |
+| Default concurrency | 10 (bulk propagation: 5) |
 | Concurrent bulk jobs per worker (`SEER_MAX_CONCURRENT_BULK`) | 8 |
 
 Every bulk job — a `/bulk` or `/bulk/stream` request, or an MCP
