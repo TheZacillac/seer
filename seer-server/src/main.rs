@@ -38,7 +38,7 @@ async fn main() -> ExitCode {
 }
 
 /// JSON log lines on stdout. The level comes from `ARCANUM_LOG_LEVEL` (the
-/// variable the CLI and bindings already use), defaulting to `info`; a
+/// variable the CLI and seer-api already use), defaulting to `info`; a
 /// value that is not a valid filter falls back to `info`.
 fn init_logging() {
     let filter = std::env::var("ARCANUM_LOG_LEVEL")

@@ -364,8 +364,9 @@ step). The tables:
   only keyed callers may have. Don't add a response path that sends a
   keyed success with a bare `max-age`.
 - **seer-server's fan-out routes share the default deadline.** Only the
-  audit has its own. `/subdomains`, `/takeover` and `/confusables` can hit
-  `request_timeout_secs` when CT logs are slow; that is a 504 with every
+  audit has its own. `/subdomains` and `/takeover` can hit
+  `request_timeout_secs` when CT logs are slow, `/confusables` when
+  registries are (one lookup per candidate); that is a 504 with every
   slot returned, not a bug.
 - **seer-server mirrors seer-api's paths and JSON, not its edge:**
   validation failures are 400 (FastAPI: 422), and there is no server-side

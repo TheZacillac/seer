@@ -846,10 +846,10 @@ Propagation checks query **30 nameservers** across **6 regions**:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `RUST_LOG` | Logging level (`trace` / `debug` / `info` / `warn` / `error`) | — |
-| `ARCANUM_LOG_LEVEL` | Logging level or filter for the CLI, the bindings and seer-server; takes precedence over `RUST_LOG` | — |
-| `ARCANUM_LOG_FORMAT` | Log line format: `text` or `json` | `text` |
-| `ARCANUM_LOG_FILE` | `1` / `true` / `yes` also writes a daily-rotated log file | off |
+| `RUST_LOG` | CLI logging level (`trace` / `debug` / `info` / `warn` / `error`) | — |
+| `ARCANUM_LOG_LEVEL` | Logging level or filter for the CLI (where it takes precedence over `RUST_LOG`), seer-server (always JSON lines) and the API's logger. The Python bindings read no log variable: they log through Python's `logging` | — |
+| `ARCANUM_LOG_FORMAT` | CLI log line format: `text` or `json` | `text` |
+| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` also writes a daily-rotated log file | off |
 | `ARCANUM_LOG_DIR` | Directory for that log file | `~/.arcanum/logs` |
 | `ARCANUM_OTEL_ENDPOINT` | OTLP endpoint for trace export (builds with the `otel` feature only) | — |
 | `SEER_LOG_LEVEL` | API log level; `ARCANUM_LOG_LEVEL` takes precedence when set | `INFO` |
@@ -898,7 +898,7 @@ the CLI and REPL; the TUI reads the output format and theme.
 | DNS | 5s (2 retries) |
 | HTTP / SSL | 10s |
 | CT logs (subdomains) | 30s per request (`ct_secs`); each source at most 3 of them |
-| Propagation | 15s |
+| Propagation | Per resolver: the DNS timeout (`dns_secs`), at most 2× that + 1s in all (11s by default) |
 | Security audit (whole run) | 60s (`audit_secs`, 10–300s); unfinished checks are reported incomplete |
 
 ### Bulk Operations
