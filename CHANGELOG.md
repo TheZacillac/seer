@@ -68,6 +68,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A GlobalBlock-blocked name was reported as available with high
   confidence.** A block has no registry object, so RDAP answers 404, which
   read as "no such domain". Seen live on `microsoft.work`.
+- **A registered name could read as available when its registry's WHOIS
+  said "no match".** `whois.nic.dz` answers "No match" for every
+  `.الجزائر` name, registered or not, and the TLD has no RDAP. A WHOIS "no
+  match" that no RDAP 404 backs is now checked against DNS: a name with NS
+  records in its parent zone is reported `likely_registered` (confidence
+  `medium`, method `dns_present`). Without a delegation the verdict is
+  unchanged, and so is any name whose RDAP also answers 404.
 - **WHOIS: `.tm` domains had no expiration date.** TMNIC labels it with a
   bare `Expiry` (`Expiry : 2027-01-30`), which no pattern read.
 - **WHOIS: Nominet (`.uk`) nameservers kept a trailing dot** when the reply

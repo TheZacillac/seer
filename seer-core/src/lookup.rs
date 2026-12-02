@@ -844,8 +844,9 @@ impl SmartLookup {
 
         if let LegOutcome::Completed(Ok(whois_data)) = whois_leg {
             // Read the WHOIS answer through the shared availability ladder.
-            // The DNS probe runs only when the registry signals are silent,
-            // so the common paths never pay for it.
+            // The DNS probe runs only when the registry signals are silent
+            // or WHOIS alone says "no match", so a registered name never
+            // pays for it.
             let fallback = whois_leg_fallback(
                 domain,
                 rdap_returned_200,
