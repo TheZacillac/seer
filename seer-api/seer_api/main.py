@@ -200,11 +200,19 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _header_host(value: str) -> str:
-    """Lowercased hostname of an Origin/Host header value, or '' if absent."""
+    """Lowercased hostname of an Origin/Host header value, or '' if it has none.
+
+    A value ``urlsplit`` cannot parse (``[``, ``[foo]:8000``, ``http://[``)
+    has no hostname either: left to raise, the ``ValueError`` escaped the
+    middleware as a 500 where the guards answer 421 / 403.
+    """
     if not value:
         return ""
-    parsed = urlsplit(value if "://" in value else "//" + value)
-    return (parsed.hostname or "").lower()
+    try:
+        hostname = urlsplit(value if "://" in value else "//" + value).hostname
+    except ValueError:
+        return ""
+    return (hostname or "").lower()
 
 
 def _origin_allowed(origin: str, allowed: list[str]) -> bool:
