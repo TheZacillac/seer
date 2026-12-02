@@ -74,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   listed them fully qualified with glue addresses
   (`dns1.nic.uk.  213.248.216.1`), so they never matched the same host from
   RDAP or DNS. They now go through the shared nameserver cleaner.
+- **WHOIS: `.mo` domains had no nameservers.** MONIC lists them under a
+  `Domain name servers:` heading with a rule of dashes before the first
+  host; the heading was not known and the rule ended the block.
 
 ## [0.60.0] - 2026-11-30
 

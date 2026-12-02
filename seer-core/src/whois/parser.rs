@@ -1333,6 +1333,7 @@ const NAMESERVER_HEADINGS: &[&str] = &[
     "domain nameservers",               // SETAR (.aw)
     "domain servers in listed order",   // TWNIC (.tw)
     "domain servers",                   // METU (.tr): `** Domain Servers:`
+    "domain name servers",              // MONIC (.mo)
 ];
 
 /// Prefixes some registries put before each host in a heading block:
@@ -1342,7 +1343,8 @@ const NAMESERVER_ENTRY_PREFIXES: &[&str] = &["dns:", "name:"];
 
 /// Section-style fallback for registries that list nameservers one per line
 /// under a heading. Blank lines between the heading and the first host are
-/// skipped (HKIRC); the block ends at the first blank or non-hostname line, so
+/// skipped (HKIRC), and so is a rule of dashes under the heading (MONIC
+/// .mo); the block ends at the first blank or non-hostname line, so
 /// trailing notices can never be read as hosts. Glue after the hostname is
 /// dropped, as in [`extract_labelled_nameservers`], and so is the `DNS:`
 /// prefix NIC México puts on each entry.
@@ -1373,7 +1375,8 @@ fn extract_nameserver_block(text: &str) -> Vec<String> {
                 })
                 .unwrap_or(entry);
             let host = entry.split_whitespace().next().unwrap_or("");
-            if host.is_empty() && !started {
+            // `all` is true for an empty line too.
+            if !started && host.bytes().all(|b| matches!(b, b'-' | b'=')) {
                 continue;
             }
             if !is_hostname(host) {
@@ -3525,6 +3528,14 @@ Name Server: ns2.example.com
         assert_eq!(
             ns("google.tw", "   Domain servers in listed order:\n      ns1.google.com     \n      ns2.google.com     \n"),
             vec!["ns1.google.com", "ns2.google.com"]
+        );
+        // MONIC (.mo): a rule of dashes between the heading and the hosts.
+        assert_eq!(
+            ns(
+                "bnu.com.mo",
+                "Domain Name: bnu.com.mo\nRecord created on 1997-01-01 08:00:00\nRecord expires on 2029-06-02\n\nDomain name servers:\n -----------------------------------------------------\nns8.bnu.com.mo\nns9.bnu.com.mo\n\n"
+            ),
+            vec!["ns8.bnu.com.mo", "ns9.bnu.com.mo"]
         );
         // METU (.tr): `** ` heading marker.
         assert_eq!(
