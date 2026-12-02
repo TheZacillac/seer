@@ -255,6 +255,7 @@ step). The tables:
 | Record types / ANY fan-out | `RecordType::ALL`, `ANY_TYPES` |
 | Root hints | `trace::ROOT_SERVERS` |
 | WHOIS servers / parsers | `whois/servers.rs` (sorted, test-enforced), `whois/parsers/mod.rs` |
+| WHOIS servers known not to answer port 43 | `servers::UNRESPONSIVE_WHOIS_TLDS` (sorted, test-enforced; adds a hint, never removes a server) |
 | Nameserver-spec parser | `NameserverSpec::parse` (exposed to Python for seer-api's SSRF check) |
 | Bulk ops | `ops::BULK_OPS` |
 | REPL commands | `repl/catalog.rs` |

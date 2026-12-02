@@ -64,6 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alone is enough. Registries BSA calls "specialized" (`.de`, `.cn`)
   publish no notice and are not detected.
 
+### Changed
+- **A WHOIS failure against a registry known not to answer port 43 says
+  so.** For 18 ccTLDs (`.cf .es .fj .gp .hm .iq .nc .ng .pf .pt .sy .tk
+  .tl .uy .vi`, `.мон`, `.عراق`, `.سورية`) the server IANA lists took no
+  connection from most networks tried, and `seer whois` reported a bare
+  timeout or refusal that read like a local fault. The error now ends with
+  a note that the registry's server is out of service or serves
+  allowlisted addresses only, and points at the registry. The server is
+  still queried, and the error's category, exit code and HTTP status are
+  unchanged. REST, MCP and Python errors keep their short sanitized text.
+
 ### Fixed
 - **A GlobalBlock-blocked name was reported as available with high
   confidence.** A block has no registry object, so RDAP answers 404, which

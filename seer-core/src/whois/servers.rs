@@ -377,6 +377,37 @@ pub fn get_whois_server_for_domain(domain: &str) -> Option<&'static str> {
     labels.first().and_then(|tld| get_whois_server(tld))
 }
 
+/// ccTLDs (IDN ones as A-labels) whose IANA-listed WHOIS server took no
+/// port-43 connection from most networks tried: the lab network and six
+/// outside vantage points each, 2026-12-02 (issues #178–#180). `.pt`
+/// answered from two of them; the rest answered from none. IANA still
+/// lists every server, so by this file's rule none is removed and each is
+/// still queried — a registry that serves allowlisted addresses only
+/// (Red.es, `.es`) answers those. A failure gains
+/// [`unresponsive_whois_hint`], so it does not read as a fault at the
+/// caller's end. Whitespace-separated, sorted; drop an entry when its
+/// server answers again.
+pub(crate) const UNRESPONSIVE_WHOIS_TLDS: &str = "
+    cf es fj gp hm iq nc ng pf pt sy tk tl uy vi xn--l1acc xn--mgbtx2b xn--ogbpf8fl
+";
+
+/// What to tell a caller whose WHOIS query for a name under `tld` (ASCII
+/// form) failed to reach the server, when `tld` is in
+/// [`UNRESPONSIVE_WHOIS_TLDS`].
+pub(crate) fn unresponsive_whois_hint(tld: &str) -> Option<String> {
+    UNRESPONSIVE_WHOIS_TLDS
+        .split_ascii_whitespace()
+        .any(|t| t.eq_ignore_ascii_case(tld))
+        .then(|| {
+            format!(
+                "the .{tld} registry's WHOIS server is known not to answer port 43 from most \
+                 networks (it may be out of service, or serve allowlisted addresses only); \
+                 see {}",
+                get_registry_url(tld)
+            )
+        })
+}
+
 /// The last label of `domain` (the whole input when it has no dot).
 pub fn get_tld(domain: &str) -> &str {
     domain.rsplit('.').next().unwrap_or(domain)
@@ -566,6 +597,27 @@ mod all_tlds_tests {
     /// ccTLDs) are catalog-only: they must appear in `all_tlds()` so the TLD
     /// browser lists them, must NOT have a `WHOIS_SERVERS` entry (there is no
     /// server), and must not double-list in the other catalog consts.
+    /// Every unresponsive-server entry must still have a server in the map
+    /// (a retired TLD never reaches the hint), and the list stays sorted.
+    #[test]
+    fn unresponsive_whois_tlds_are_sorted_and_still_mapped() {
+        let entries: Vec<&str> = UNRESPONSIVE_WHOIS_TLDS.split_ascii_whitespace().collect();
+        for w in entries.windows(2) {
+            assert!(w[0] < w[1], "UNRESPONSIVE_WHOIS_TLDS not sorted at {w:?}");
+        }
+        for tld in entries {
+            assert!(
+                get_whois_server(tld).is_some(),
+                ".{tld} has no WHOIS server; drop it from UNRESPONSIVE_WHOIS_TLDS"
+            );
+            let hint = unresponsive_whois_hint(tld).expect("listed");
+            assert!(hint.contains(&format!(".{tld} registry")), "{hint}");
+            assert!(hint.contains("https://"), "{hint}");
+        }
+        assert_eq!(unresponsive_whois_hint("com"), None);
+        assert_eq!(unresponsive_whois_hint("uk"), None);
+    }
+
     #[test]
     fn no_whois_tlds_are_catalog_only_and_disjoint() {
         let tlds = all_tlds();
