@@ -205,9 +205,17 @@ fn routed_prefix(ip: IpAddr) -> String {
 }
 
 impl DelegationReport {
-    /// The one routed network (IPv4 /24, IPv6 /48, or both) that holds every
-    /// delegated nameserver, or `None` when they are spread over more than
-    /// one — or when that cannot be told: fewer than two nameservers (a
+    /// The one routed network that holds every delegated nameserver — an
+    /// IPv4 /24, an IPv6 /48, or one of each when every server has an
+    /// address in both — or `None` when they are spread over more than one.
+    ///
+    /// A network counts only if every nameserver has an address in it. So
+    /// an address family that only some of the servers use is diversity,
+    /// not a shared network: an IPv4-only and an IPv6-only server share
+    /// nothing, and a dual-stack server beside a single-stack one is still
+    /// reachable over a network the other is not on.
+    ///
+    /// Also `None` when it cannot be told: fewer than two nameservers (a
     /// single one is its own finding), or one whose addresses are not known.
     pub fn shared_network(&self) -> Option<String> {
         if self.delegated_ns.len() < 2
@@ -219,20 +227,30 @@ impl DelegationReport {
         {
             return None;
         }
-        let prefixes = |v4: bool| -> BTreeSet<String> {
+        let known = || {
             self.nameserver_addresses
                 .iter()
+                .filter(|a| !a.addresses.is_empty())
+        };
+        let mut networks = Vec::new();
+        for v4 in [true, false] {
+            let prefixes: BTreeSet<String> = known()
                 .flat_map(|a| &a.addresses)
                 .filter(|ip| ip.is_ipv4() == v4)
                 .map(|ip| routed_prefix(*ip))
-                .collect()
-        };
-        let (v4, v6) = (prefixes(true), prefixes(false));
-        // Either family spread over two networks is diversity enough.
-        if v4.len() > 1 || v6.len() > 1 {
-            return None;
+                .collect();
+            if prefixes.is_empty() {
+                continue;
+            }
+            // Diverse: the family is spread over two networks, or only some
+            // of the servers have an address in it.
+            let held_by_all = known().all(|a| a.addresses.iter().any(|ip| ip.is_ipv4() == v4));
+            if prefixes.len() > 1 || !held_by_all {
+                return None;
+            }
+            networks.extend(prefixes);
         }
-        Some(v4.into_iter().chain(v6).collect::<Vec<_>>().join(" and "))
+        Some(networks.join(" and "))
     }
 }
 
@@ -1574,6 +1592,40 @@ mod tests {
         assert_eq!(
             shared(&[("ns1", &["2001:db8:1::1"]), ("ns2", &["2001:db8:1::2"])]).as_deref(),
             Some("2001:db8:1::/48")
+        );
+        // Regression: prefixes were pooled per family across all servers,
+        // so a family only some servers use was reported as a network
+        // holding all of them. An IPv4-only and an IPv6-only server share
+        // no network.
+        assert_eq!(
+            shared(&[("ns1", &["192.0.2.1"]), ("ns2", &["2001:db8:9::1"])]),
+            None
+        );
+        // A dual-stack server beside a single-stack one in the same /24 (or
+        // /48) is also on a network the other is not: not "all on one".
+        assert_eq!(
+            shared(&[
+                ("ns1", &["192.0.2.1"]),
+                ("ns2", &["192.0.2.2", "2001:db8:9::1"]),
+            ]),
+            None
+        );
+        assert_eq!(
+            shared(&[
+                ("ns1", &["2001:db8:9::1"]),
+                ("ns2", &["192.0.2.2", "2001:db8:9::2"]),
+            ]),
+            None
+        );
+        // Three servers: the IPv6-only one keeps the two that share a /24
+        // from being the whole set.
+        assert_eq!(
+            shared(&[
+                ("ns1", &["192.0.2.1"]),
+                ("ns2", &["192.0.2.2"]),
+                ("ns3", &["2001:db8:9::1"]),
+            ]),
+            None
         );
         // Not known is not shared: a single server, or one with no address.
         assert_eq!(shared(&[("ns1", &["192.0.2.1"])]), None);
