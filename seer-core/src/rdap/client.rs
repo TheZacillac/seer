@@ -2048,10 +2048,11 @@ mod tests {
     /// entirely. The test seeds the cache under a host that can never
     /// resolve (`.invalid`, RFC 2606): if `send_rdap_request` consults the
     /// cache, the request proceeds to the pinned (dead) loopback address and
-    /// fails with a connect-level `ReqwestError`; if the cache were bypassed,
-    /// validation would fail first with the DNS-failed `RdapError`.
-    /// Hermetic: no DNS happens on the hit path, and the loopback connect is
-    /// refused immediately.
+    /// fails at the connect stage; if the cache were bypassed, validation
+    /// would fail first with the DNS-failed `RdapError`.
+    /// Hermetic: no DNS happens on the hit path. The loopback connect is
+    /// refused at once on Linux and macOS (`ReqwestError`); Windows drops it
+    /// instead, so there it runs into the 2 s connect timeout (`Timeout`).
     #[tokio::test]
     async fn pinned_client_cache_hit_skips_dns_and_revalidation() {
         let host = "pinned-cache-hit.seer-test.invalid";
@@ -2080,9 +2081,9 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            matches!(err, SeerError::ReqwestError { .. }),
-            "cache hit must reach the connect stage (ReqwestError), not fail \
-             SSRF validation (RdapError) — got: {err:?}"
+            matches!(err, SeerError::ReqwestError { .. } | SeerError::Timeout(_)),
+            "cache hit must reach the connect stage (ReqwestError or Timeout), \
+             not fail SSRF validation (RdapError) — got: {err:?}"
         );
 
         // Don't leak the synthetic entry into other tests (the connect-error
