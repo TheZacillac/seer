@@ -187,8 +187,9 @@ fn day_count(days: i64) -> String {
 }
 
 /// The one wording of an expiry `days_until` days away (see [`days_until`]):
-/// "expired N days ago" once past, else "expires in N days".
-fn expiry_phrase(days_until: i64) -> String {
+/// "expired N days ago" once past, else "expires in N days". The watchlist's
+/// expiry issues use it too.
+pub(crate) fn expiry_phrase(days_until: i64) -> String {
     if days_until < 0 {
         format!("expired {} ago", day_count(-days_until))
     } else {
