@@ -33,8 +33,10 @@ pub struct StatusResponse {
 /// An error from a specific sub-check within a status operation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusError {
-    /// Which check failed: `"http"` or `"ssl"`. (A failed expiration or DNS
-    /// lookup is not an error; it leaves that section empty.)
+    /// Which check failed: `"http"`, `"ssl"` or `"dns"` — the last when
+    /// nothing resolved and a lookup failed, so "could not tell" is not read
+    /// as "does not resolve". (A failed expiration lookup is not an error; it
+    /// leaves that section empty.)
     pub check: String,
     /// The sanitized error message (safe for external consumers).
     pub message: String,

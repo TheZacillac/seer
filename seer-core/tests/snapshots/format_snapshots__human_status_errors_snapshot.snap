@@ -1,0 +1,12 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_status (& fixture_status_errors())
+---
+
+[1;95mStatus: down.example[0m
+[37m────────────────────[0m
+  [1;96mHTTP Status[0m: [1;93mCheck failed: Operation timed out[0m
+
+  [1;96mSSL Certificate[0m: [1;93mCheck failed: Certificate validation failed - **forged**: row*[0m
+
+  [1;96mDNS Resolution[0m: [1;93mCheck failed: DNS resolution failed[0m

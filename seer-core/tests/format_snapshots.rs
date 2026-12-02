@@ -42,7 +42,9 @@ use seer_core::posture::{
 };
 use seer_core::rdap::RdapResponse;
 use seer_core::ssl::{CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslReport};
-use seer_core::status::{CertificateInfo, DnsResolution, DomainExpiration, StatusResponse};
+use seer_core::status::{
+    CertificateInfo, DnsResolution, DomainExpiration, StatusError, StatusResponse,
+};
 use seer_core::subdomains::{
     ClassifiedSubdomain, SubdomainClassification, SubdomainResult, SubdomainStatus,
 };
@@ -226,6 +228,64 @@ fn fixture_status_hostname_mismatch() -> StatusResponse {
     }
 }
 
+/// Every probe failed, each with its recorded cause. The "ssl" message
+/// carries terminal and Markdown injection to pin the sanitizers.
+fn fixture_status_errors() -> StatusResponse {
+    let error = |check: &str, message: &str| StatusError {
+        check: check.into(),
+        message: message.into(),
+    };
+    StatusResponse {
+        domain: "down.example".into(),
+        http_status: None,
+        http_status_text: None,
+        title: None,
+        certificate: None,
+        domain_expiration: None,
+        dns_resolution: None,
+        caa: None,
+        errors: vec![
+            error("http", "Operation timed out"),
+            error(
+                "ssl",
+                "Certificate validation failed\n- **forged**: \u{1b}[31mrow*",
+            ),
+            error("dns", "DNS resolution failed"),
+        ],
+    }
+}
+
+/// A failed sub-check used to render as a missing HTTP row and a fixed
+/// "HTTPS may not be configured" guess; the recorded cause was JSON-only.
+#[test]
+fn status_reports_the_recorded_cause_of_each_failed_check() {
+    for f in [human(), markdown()] {
+        let out = f.format_status(&fixture_status_errors());
+        assert!(out.contains("Check failed: Operation timed out"), "{out}");
+        assert!(
+            out.contains("Check failed: Certificate validation failed"),
+            "{out}"
+        );
+        assert!(out.contains("Check failed: DNS resolution failed"), "{out}");
+        assert!(!out.contains("may not be configured"), "{out}");
+        // The hostile message cannot start a row of its own or color one.
+        assert!(!out.contains("\n- **forged**"), "{out}");
+        assert!(!out.contains("\u{1b}[31m"), "{out}");
+
+        // No recorded cause: the guess and the bare wording stay.
+        let out = f.format_status(&StatusResponse {
+            http_status: None,
+            ..fixture_status()
+        });
+        assert!(
+            out.contains("Not available (HTTPS may not be configured)"),
+            "{out}"
+        );
+        assert!(!out.contains("HTTP Status"), "{out}");
+        assert!(!out.contains("Check failed:"), "{out}");
+    }
+}
+
 #[test]
 fn human_status_expired_domain_says_expired() {
     let out = human().format_status(&fixture_status_expired());
@@ -312,6 +372,8 @@ snapshot_tests! {
         markdown.format_status(fixture_status_hostname_mismatch());
     // One expiry wording in both formats: "expired N days ago" (never a
     // negative count) and a red "expires in N days" inside 30 days.
+    human_status_errors_snapshot => human.format_status(fixture_status_errors());
+    markdown_status_errors_snapshot => markdown.format_status(fixture_status_errors());
     human_status_expired_snapshot => human.format_status(fixture_status_expired());
     markdown_status_expired_snapshot => markdown.format_status(fixture_status_expired());
     human_status_expiring_soon_snapshot => human.format_status(fixture_status_expiring_soon());

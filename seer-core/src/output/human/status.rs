@@ -18,6 +18,10 @@ impl HumanFormatter {
                 self.error(&text)
             };
             rows.kv("HTTP Status", styled);
+        } else if let Some(cause) = status_check_error(response, "http") {
+            // No answer is not "nothing to show": say the probe failed, and why.
+            let failed = check_failed(Some(sanitize_line(cause)));
+            rows.kv("HTTP Status", self.warning(&failed));
         }
 
         rows.opt("Site Title", &response.title);
@@ -43,11 +47,14 @@ impl HumanFormatter {
                 self.format_expiry_status(cert.valid_until, cert.days_until_expiry),
             );
         } else {
+            // The "may not be configured" guess is only for a probe that
+            // recorded no cause; a timeout or a refused handshake says so.
+            let reason = match status_check_error(response, "ssl") {
+                Some(cause) => check_failed(Some(sanitize_line(cause))),
+                None => "Not available (HTTPS may not be configured)".to_string(),
+            };
             rows.blank();
-            rows.kv(
-                "SSL Certificate",
-                self.warning("Not available (HTTPS may not be configured)"),
-            );
+            rows.kv("SSL Certificate", self.warning(&reason));
         }
 
         // CAA policy (issuance-time authorization for certificate authorities)
@@ -95,7 +102,8 @@ impl HumanFormatter {
             }
         } else {
             rows.blank();
-            rows.kv("DNS Resolution", self.warning("Check failed"));
+            let failed = check_failed(status_check_error(response, "dns").map(sanitize_line));
+            rows.kv("DNS Resolution", self.warning(&failed));
         }
 
         // CAA note sits at the very bottom of the whole status output,

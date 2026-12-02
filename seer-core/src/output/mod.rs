@@ -235,6 +235,31 @@ pub fn availability_label(verdict: &str) -> (&'static str, Emphasis) {
     }
 }
 
+/// The recorded cause of a failed status sub-check — `check` is `"http"`,
+/// `"ssl"` or `"dns"` ([`crate::status::StatusError::check`]) — or `None`
+/// when that check recorded no error. The message is remote-derived text:
+/// callers pass it through their sanitizer.
+fn status_check_error<'a>(
+    response: &'a crate::status::StatusResponse,
+    check: &str,
+) -> Option<&'a str> {
+    response
+        .errors
+        .iter()
+        .find(|e| e.check == check)
+        .map(|e| e.message.as_str())
+}
+
+/// What a status section reads when its sub-check failed: "Check failed",
+/// with the cause when one was recorded (see [`status_check_error`]).
+/// `cause` is already sanitized for the format it is going into.
+fn check_failed(cause: Option<impl std::fmt::Display>) -> String {
+    match cause {
+        Some(cause) => format!("Check failed: {cause}"),
+        None => "Check failed".to_string(),
+    }
+}
+
 /// Where a lookup's data came from, as every formatter's "Source" line
 /// reads it.
 fn lookup_source(result: &LookupResult) -> &'static str {

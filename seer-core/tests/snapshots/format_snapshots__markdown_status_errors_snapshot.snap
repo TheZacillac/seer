@@ -1,0 +1,15 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_status (& fixture_status_errors())
+---
+## Status: down.example
+
+- **HTTP Status**: Check failed: Operation timed out
+
+### SSL Certificate
+
+Check failed: Certificate validation failed - **forged**: row*
+
+### DNS Resolution
+
+Check failed: DNS resolution failed
