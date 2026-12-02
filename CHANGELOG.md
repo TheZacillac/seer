@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-02
+
 ### Added
 - **`seer posture` reads TLS-RPT** (`_smtp._tls`, RFC 8460), the record that
   tells senders where to report MTA-STS and DANE delivery failures. The
@@ -2612,7 +2614,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.60.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.61.0...HEAD
+[0.61.0]: https://github.com/TheZacillac/seer/compare/v0.60.0...v0.61.0
 [0.60.0]: https://github.com/TheZacillac/seer/compare/v0.59.0...v0.60.0
 [0.59.0]: https://github.com/TheZacillac/seer/compare/v0.58.0...v0.59.0
 [0.58.0]: https://github.com/TheZacillac/seer/compare/v0.57.0...v0.58.0
