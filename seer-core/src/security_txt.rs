@@ -9,7 +9,9 @@
 //! is an error, since it says nothing about the file. The parser checks the two required fields
 //! (`Contact`, exactly one `Expires` in RFC 3339 form) and notes a PGP
 //! cleartext-signature wrapper (presence only; the signature is not
-//! verified). Field values are remote text: sanitize before display.
+//! verified). A leading UTF-8 byte-order mark is dropped first: it is not
+//! whitespace, so it would otherwise glue itself to the first field name.
+//! Field values are remote text: sanitize before display.
 
 use std::time::Duration;
 
@@ -115,18 +117,26 @@ pub(crate) async fn fetch_url(
             .to_ascii_lowercase()
             .starts_with("text/plain")
     });
-    let head = response.body.trim_start().to_ascii_lowercase();
+    let body = strip_bom(&response.body);
+    let head = body.trim_start().to_ascii_lowercase();
     if !plain || head.starts_with("<!doctype") || head.starts_with("<html") {
         return Ok(SecurityTxtReport::missing(
             url,
             SecurityTxtIssue::NotPlainText,
         ));
     }
-    Ok(parse(url, &response.body, now))
+    Ok(parse(url, body, now))
+}
+
+/// Drops one leading UTF-8 byte-order mark (U+FEFF), which editors on
+/// Windows prepend and `str::trim` leaves in place.
+fn strip_bom(body: &str) -> &str {
+    body.strip_prefix('\u{FEFF}').unwrap_or(body)
 }
 
 /// Parses a served file. Pure.
 pub(crate) fn parse(url: &str, body: &str, now: Timestamp) -> SecurityTxtReport {
+    let body = strip_bom(body);
     let signed = body
         .trim_start()
         .starts_with("-----BEGIN PGP SIGNED MESSAGE-----");
@@ -248,6 +258,59 @@ mod tests {
         let body = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nContact: mailto:a@b.test\nExpires: 2027-01-01T00:00:00Z\n-----BEGIN PGP SIGNATURE-----\nxyz\n-----END PGP SIGNATURE-----\n";
         let r = parse(URL, body, now());
         assert!(r.signed && r.is_valid(), "{:?}", r.issues);
+    }
+
+    /// A UTF-8 BOM is not whitespace to `str::trim`, so it used to turn the
+    /// first field into `"\u{feff}contact"` (a valid file read as missing
+    /// `Contact`) and hide a PGP cleartext header.
+    #[test]
+    fn a_leading_bom_is_not_part_of_the_file() {
+        let r = parse(
+            URL,
+            "\u{FEFF}Contact: mailto:a@b.test\nExpires: 2027-01-01T00:00:00Z\n",
+            now(),
+        );
+        assert_eq!(r.contact, vec!["mailto:a@b.test"]);
+        assert!(r.is_valid() && !r.signed, "{:?}", r.issues);
+
+        let signed = "\u{FEFF}-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nContact: mailto:a@b.test\nExpires: 2027-01-01T00:00:00Z\n-----BEGIN PGP SIGNATURE-----\nxyz\n-----END PGP SIGNATURE-----\n";
+        let r = parse(URL, signed, now());
+        assert!(r.signed && r.is_valid(), "{:?}", r.issues);
+
+        // Only a leading mark is dropped; one inside the file stays text.
+        let r = parse(
+            URL,
+            "Expires: 2027-01-01T00:00:00Z\n\u{FEFF}Contact: x\n",
+            now(),
+        );
+        assert_eq!(r.issues, vec![SecurityTxtIssue::MissingContact]);
+    }
+
+    /// The fetch path drops the BOM before the HTML sniff as well as before
+    /// the parse.
+    #[tokio::test]
+    async fn a_bom_hides_neither_a_file_nor_an_html_page() {
+        async fn fetch_body(body: &str) -> SecurityTxtReport {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/.well-known/security.txt"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/plain; charset=utf-8")
+                        .set_body_string(body),
+                )
+                .mount(&server)
+                .await;
+            let fetcher = GuardedFetcher::new().allowing_private_hosts();
+            let url = format!("{}/.well-known/security.txt", server.uri());
+            fetch_url(&fetcher, &url, now()).await.unwrap()
+        }
+
+        let r =
+            fetch_body("\u{FEFF}Contact: mailto:a@b.test\nExpires: 2027-01-01T00:00:00Z\n").await;
+        assert!(r.is_valid(), "{r:?}");
+        let r = fetch_body("\u{FEFF}<!DOCTYPE html><html>Not found</html>").await;
+        assert_eq!(r.issues, vec![SecurityTxtIssue::NotPlainText]);
     }
 
     #[tokio::test]
