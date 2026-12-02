@@ -18,8 +18,8 @@
 #![allow(clippy::unwrap_used)]
 
 use seer_core::audit::{
-    AuditReport, Category, CategoryGrade, CategoryState, CheckRun, CheckStatus, Finding,
-    OverallGrade, Severity,
+    AuditReport, BaselineDiff, Category, CategoryGrade, CategoryState, CheckRun, CheckStatus,
+    Finding, FindingKey, OverallGrade, Severity,
 };
 use seer_core::availability::AvailabilityResult;
 use seer_core::caa::{CaaPolicy, CaaRecord, ISSUANCE_TIME_NOTE};
@@ -1977,7 +1977,72 @@ fn fixture_audit() -> AuditReport {
     }
 }
 
+/// The audit run with `--baseline` alone: one new finding, one resolved,
+/// and a failed gate.
+fn fixture_audit_baseline() -> AuditReport {
+    let key = |id: &str| FindingKey {
+        id: id.into(),
+        host: "example.com".into(),
+    };
+    AuditReport {
+        fail_under: None,
+        passed: false,
+        baseline: Some(BaselineDiff {
+            recorded_at: "2026-05-01T09:00:00Z".parse().unwrap(),
+            new: vec![key("tls.caa.missing")],
+            resolved: vec![key("web.headers.csp-missing")],
+            unchanged: 5,
+        }),
+        ..fixture_audit()
+    }
+}
+
+/// With `--baseline` the gate's verdict was absent from markdown and carried
+/// by color alone in the human report. The counts do not determine it (a new
+/// Info finding passes), so it must be stated in words.
+#[test]
+fn audit_baseline_gate_states_its_verdict_in_words() {
+    let plain = seer_core::output::HumanFormatter::new().without_colors();
+    let failed = fixture_audit_baseline();
+    let passed = AuditReport {
+        passed: true,
+        ..fixture_audit_baseline()
+    };
+    let gate = |out: &str| {
+        out.lines()
+            .find(|l| l.contains("Gate"))
+            .unwrap_or_else(|| panic!("no Gate row:\n{out}"))
+            .to_string()
+    };
+    for (report, word) in [(&failed, "failed"), (&passed, "passed")] {
+        for out in [plain.format_audit(report), markdown().format_audit(report)] {
+            let row = gate(&out);
+            assert!(row.contains("no new finding above info"), "{row}");
+            assert!(row.ends_with(word), "{row}");
+        }
+    }
+
+    // Both gates set: one row, one verdict.
+    let both = AuditReport {
+        fail_under: Some(Letter::B),
+        ..fixture_audit_baseline()
+    };
+    let out = markdown().format_audit(&both);
+    assert_eq!(
+        gate(&out),
+        "- **Gate**: fail under B, no new finding above info — failed"
+    );
+    // No gate at all: no row.
+    let none = AuditReport {
+        fail_under: None,
+        ..fixture_audit()
+    };
+    assert!(!markdown().format_audit(&none).contains("Gate"));
+}
+
 snapshot_tests! {
+    human_audit_baseline_snapshot => human.format_audit(fixture_audit_baseline());
+    markdown_audit_baseline_snapshot => markdown.format_audit(fixture_audit_baseline());
     human_status_full_snapshot => human.format_status(fixture_status_full());
     markdown_status_full_snapshot => markdown.format_status(fixture_status_full());
     human_headers_snapshot => human.format_headers(fixture_headers());

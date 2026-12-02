@@ -3,6 +3,7 @@
 use super::{sanitize_line, HumanFormatter};
 use crate::audit::{AuditReport, Category, CategoryState, CheckStatus, Severity};
 use crate::grade::Letter;
+use crate::output::audit_gate;
 
 impl HumanFormatter {
     /// A letter colored by band: A/A+ pass, B–C partial, D and below fail.
@@ -63,16 +64,13 @@ impl HumanFormatter {
                 self.warning("incomplete — some checks did not finish (see below)"),
             );
         }
-        if let Some(threshold) = report.fail_under {
+        if let Some(gate) = audit_gate(report) {
             let verdict = if report.passed {
                 self.success("passed")
             } else {
                 self.error("failed")
             };
-            rows.kv(
-                "Gate",
-                format!("fail under {} — {verdict}", threshold.as_str()),
-            );
+            rows.kv("Gate", format!("{gate} — {verdict}"));
         }
 
         if let Some(diff) = &report.baseline {
@@ -83,12 +81,9 @@ impl HumanFormatter {
                 diff.unchanged,
                 diff.recorded_at.strftime("%Y-%m-%d")
             );
-            let summary = if report.passed {
-                self.success(&summary)
-            } else {
-                self.error(&summary)
-            };
-            rows.kv("Baseline", summary);
+            // Counts only: the verdict is the Gate row's, in words. Color
+            // here was its sole carrier, lost when piped or under NO_COLOR.
+            rows.kv("Baseline", self.value(&summary));
             for (label, keys) in [("New", &diff.new), ("Resolved", &diff.resolved)] {
                 if !keys.is_empty() {
                     let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();

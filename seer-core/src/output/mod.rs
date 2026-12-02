@@ -260,6 +260,22 @@ fn check_failed(cause: Option<impl std::fmt::Display>) -> String {
     }
 }
 
+/// What an audit's gate requires, as the "Gate" row words it, or `None`
+/// when the audit ran without one. `--fail-under` and `--baseline` make one
+/// gate ([`crate::audit::AuditReport::passed`]), so they share the row and
+/// its single passed/failed verdict.
+fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
+    let threshold = report
+        .fail_under
+        .map(|letter| format!("fail under {}", letter.as_str()));
+    let baseline = report
+        .baseline
+        .as_ref()
+        .map(|_| "no new finding above info".to_string());
+    let conditions: Vec<String> = threshold.into_iter().chain(baseline).collect();
+    (!conditions.is_empty()).then(|| conditions.join(", "))
+}
+
 /// Where a lookup's data came from, as every formatter's "Source" line
 /// reads it.
 fn lookup_source(result: &LookupResult) -> &'static str {
