@@ -17,7 +17,8 @@
 //! the terminal-safety guard the human formatter applies to remote strings.
 //! Wording the formats share — [`availability_label`] (with its
 //! [`Emphasis`], also used by the TUI), the expiry phrase, the lookup source,
-//! the DNSSEC depth note, the propagation detail and the diff rows — is
+//! the DNSSEC depth note, the propagation detail, a failed status check's
+//! `Check failed: <cause>`, the audit's Gate row and the diff rows — is
 //! written once here and in `diff_table`.
 
 // The report-method list and the impl generators below must precede the
