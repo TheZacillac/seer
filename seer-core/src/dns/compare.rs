@@ -1,3 +1,28 @@
+//! `compare`: one name and record type as two nameservers answer it.
+//!
+//! [`DnsComparator::compare`] sends the query to both servers at once and
+//! returns a [`DnsComparison`]: each server's [`ServerResult`], the record
+//! values only one of them has, the ones they share, and whether they
+//! match.
+//!
+//! - **The name is prepared and checked once**, up front (the resolver's
+//!   `prepare_query` and `wire_query_name`), so a bad name or a bare-domain
+//!   SRV query is one error rather than two failed servers.
+//! - **Each server is asked directly and once** (the resolver's
+//!   `query_server`: no cache, no wildcard probe), so the comparison sees
+//!   the response as sent — status, CNAME chain and records — where
+//!   `resolve` would fold NXDOMAIN and NODATA into the same empty list and
+//!   hide the chain.
+//! - **A match needs all of it**: both servers answered without an error,
+//!   with the same outcome (NXDOMAIN and NODATA differ), the same CNAME
+//!   chain and the same record values. A server that did not answer, or
+//!   answered SERVFAIL, REFUSED or a referral, never matches — it has an
+//!   `error`, and the comparison is still returned.
+//! - **Values are compared on `RecordData::comparison_key`** (domain-name
+//!   fields case-folded, case-sensitive data verbatim), while `only_in_a`,
+//!   `only_in_b` and `common` list them as the servers sent them. Owner
+//!   names and TTLs are not compared.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};

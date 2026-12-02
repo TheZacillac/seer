@@ -1,3 +1,26 @@
+//! The DNS record model: [`RecordType`], [`DnsRecord`] and [`RecordData`].
+//!
+//! These are seer's own types — hickory's never leave the crate. The
+//! resolver converts wire data into them (`resolver::convert_rdata`), and
+//! everything downstream (formatters, bindings, compare / follow /
+//! propagation) reads only these.
+//!
+//! - [`RecordType::ALL`] is the one list of queryable types, in the order
+//!   every surface presents them (CLI help, REPL completion, MCP schema);
+//!   [`RecordType::ALL_NAMES`] and `FromStr` derive from it. `ANY` is in the
+//!   list but is never sent on the wire: the resolver fans it out
+//!   (`resolver::ANY_TYPES`).
+//! - [`RecordData`] is one variant per type, serialized as
+//!   `{"record_type": …, "value": …}`. Its `Display` is the dig-style
+//!   presentation form — a TXT record's character-strings each quoted and
+//!   escaped, so their boundaries read unambiguously — and
+//!   [`DnsRecord::format_short`] is that value alone.
+//! - `RecordData::comparison_key` is the one equality rule for comparing
+//!   answers across servers or over time: domain-name fields (and the CAA
+//!   tag) are ASCII-lowercased, since names compare case-insensitively and
+//!   0x20 randomization changes their case; everything else is kept
+//!   verbatim because it is case-sensitive data.
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;

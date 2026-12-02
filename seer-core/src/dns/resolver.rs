@@ -1266,7 +1266,7 @@ pub enum DnsPresence {
 
 /// Maps an apex NS lookup result to a [`DnsPresence`]. Pure so the mapping is
 /// unit-testable without a live resolver. `resolve(.., NS, ..)` already folds
-/// NXDOMAIN/NODATA into `Ok(vec![])` (see `dns_lookup_or_empty`), so an empty
+/// NXDOMAIN/NODATA into `Ok(vec![])` (see `resolve_records`), so an empty
 /// `Ok` is the "no presence" signal and an `Err` is a genuine query failure.
 fn classify_ns_presence(result: &Result<Vec<DnsRecord>>) -> DnsPresence {
     match result {
@@ -1308,7 +1308,7 @@ impl DnsResolver {
 /// NOT pass through the normalizer: its trailing-`:port` strip heuristic
 /// truncates the final hextet (e.g. `::1111` → dropped) and the remaining `:`
 /// separators then fail character validation, so IPv6 reverse lookups errored
-/// out with "Invalid domain name" before ever reaching `resolve_ptr`. For PTR
+/// out with "Invalid domain name" before ever reaching `ptr_query_name`. For PTR
 /// queries we therefore detect an IP literal up front and pass it through in
 /// canonical form; everything else (domains, and PTR queries given a
 /// reverse-DNS name such as `1.1.1.1.in-addr.arpa`) is normalized as usual.
@@ -2648,7 +2648,7 @@ mod tests {
         // Regression: normalize_domain's port-strip heuristic mangled IPv6
         // literals (the trailing `:1111` group looks like a `:port`), so IPv6
         // reverse lookups failed with "Invalid domain name" before ever
-        // reaching resolve_ptr. PTR queries for IP literals must bypass domain
+        // reaching `ptr_query_name`. PTR queries for IP literals must bypass domain
         // normalization.
         let out = prepare_query("2606:4700:4700::1111", RecordType::PTR).unwrap();
         assert_eq!(out, "2606:4700:4700::1111");

@@ -1,3 +1,30 @@
+//! `follow`: one name and record type watched over time.
+//!
+//! [`DnsFollower::follow`] resolves the name every `interval_secs`, for
+//! `iterations` rounds ([`FollowConfig`]), and reports each round as a
+//! [`FollowIteration`]: the records, and what was added or removed since
+//! the baseline.
+//!
+//! - **The name is prepared once**, before the first round (the resolver's
+//!   `prepare_query`), and every round resolves that prepared name as it is.
+//! - **Every round asks afresh** (the resolver's uncached path), so a change
+//!   on the server shows at the next round rather than when a cached answer
+//!   expires. No retry is added here: a round that fails is recorded with
+//!   its (sanitized) error and the loop goes on.
+//! - **The baseline is the last successful round.** A failed round has no
+//!   records, and comparing against it would report every record as removed
+//!   and then re-added; so a failed round is never a change and never
+//!   becomes the baseline, and the first success has nothing to differ from.
+//! - **Membership is decided on `RecordData::comparison_key`** (domain-name
+//!   fields case-folded, case-sensitive data verbatim); `added` / `removed`
+//!   carry the values as the server sent them.
+//! - **Bounds.** [`FollowConfig::new`] caps the rounds
+//!   ([`MAX_FOLLOW_ITERATIONS`]) and the interval
+//!   ([`MAX_FOLLOW_INTERVAL_SECS`]) and floors the interval at one second
+//!   when more than one round runs; `follow` re-checks the caps, since the
+//!   fields are public. A cancel signal ends the run between rounds or
+//!   during the wait, with the result marked `interrupted`.
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
