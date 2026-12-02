@@ -259,9 +259,11 @@ pub(crate) const THIN_NXDOMAIN_DETAILS: &str =
 ///
 /// The name itself is never "available": it cannot be registered on its
 /// own. Under a (likely) registered parent it inherits the parent's
-/// registered verdict and confidence; under an available or undetermined
-/// parent the verdict is unknown (confidence `none`) and the details say
-/// which name to register instead.
+/// registered verdict and confidence; under a parent the registry blocks
+/// from registration it carries that parent's `block`, so its verdict is
+/// `blocked` too; under an available or undetermined parent the verdict is
+/// unknown (confidence `none`) and the details say which name to register
+/// instead.
 pub(crate) fn subdomain_verdict(domain: &str, parent: &AvailabilityResult) -> AvailabilityResult {
     let p = &parent.domain;
     let (confidence, status) = match parent.verdict() {
@@ -281,10 +283,17 @@ pub(crate) fn subdomain_verdict(domain: &str, parent: &AvailabilityResult) -> Av
             format!("the registration status of {p} could not be determined"),
         ),
     };
-    AvailabilityResult::new(domain, false, &confidence, "registrable_parent").with_details(format!(
-        "{domain} is not itself registrable: it is a name under the registrable domain {p}, \
-         and registries hold no object for subdomains. {status}."
-    ))
+    let result = AvailabilityResult::new(domain, false, &confidence, "registrable_parent")
+        .with_details(format!(
+            "{domain} is not itself registrable: it is a name under the registrable domain {p}, \
+             and registries hold no object for subdomains. {status}."
+        ));
+    // The verdict and every renderer key on `block`: without it a name under
+    // a blocked parent read as "registered".
+    match &parent.block {
+        Some(block) => result.with_block(block.clone()),
+        None => result,
+    }
 }
 
 /// Pure decision function: build an `AvailabilityResult` from a successful
@@ -835,6 +844,11 @@ mod tests {
         );
         let r = subdomain_verdict("mail.microsoft.work", &parent);
         assert!(!r.available);
+        assert_eq!(r.verdict(), "blocked");
+        assert_eq!(
+            r.block.as_ref().map(|b| b.program),
+            parent.block.as_ref().map(|b| b.program)
+        );
         assert!(r.details.unwrap().contains("blocked from registration"));
     }
 
