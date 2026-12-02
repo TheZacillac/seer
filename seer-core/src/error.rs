@@ -49,12 +49,13 @@ pub enum SeerError {
     HttpError(String),
 
     /// Transport-level HTTP failure, captured as owned data at the
-    /// `From<reqwest::Error>` boundary.
+    /// `From<reqwest::Error>` boundary. A timeout is not one of these: it
+    /// converts to [`SeerError::Timeout`].
     #[error("Reqwest error: {message}")]
     ReqwestError {
         /// Upstream error text (reqwest's `Display`), kept for logging.
         message: String,
-        /// Whether the failure is transient (connect / timeout / 429 / 5xx),
+        /// Whether the failure is transient (connect / 429 / 5xx),
         /// classified once while the typed error is still available. Read by
         /// the retry classifier ([`crate::retry::is_retryable`]).
         transient: bool,
@@ -99,8 +100,10 @@ pub enum SeerError {
 }
 
 /// Classifies a reqwest error as transient (worth retrying): connect
-/// failures, timeouts, HTTP 429 and 5xx. Other status codes and request/body
+/// failures, HTTP 429 and 5xx. Other status codes and request/body
 /// construction errors are permanent; unknown kinds default to transient.
+/// A timeout never gets here: the conversion turns it into
+/// [`SeerError::Timeout`], which is retryable in its own right.
 ///
 /// Runs at the `From<reqwest::Error>` boundary — the only place the typed
 /// error is still available — so the enum can store an owned flag instead of
@@ -108,11 +111,6 @@ pub enum SeerError {
 fn is_transient_reqwest_error(error: &reqwest::Error) -> bool {
     // Connection errors are transient
     if error.is_connect() {
-        return true;
-    }
-
-    // Timeout errors are transient
-    if error.is_timeout() {
         return true;
     }
 
@@ -140,7 +138,13 @@ fn is_transient_reqwest_error(error: &reqwest::Error) -> bool {
 }
 
 impl From<reqwest::Error> for SeerError {
+    /// A timeout becomes [`SeerError::Timeout`], so it keeps the timeout
+    /// category (and status 504) whichever client reported it; every other
+    /// failure is a [`SeerError::ReqwestError`].
     fn from(e: reqwest::Error) -> Self {
+        if e.is_timeout() {
+            return SeerError::Timeout(format!("HTTP request timed out: {e}"));
+        }
         SeerError::ReqwestError {
             message: e.to_string(),
             transient: is_transient_reqwest_error(&e),

@@ -884,19 +884,25 @@ async fn read_and_parse_rdap_body(
     // A server that opens the connection but trickles bytes forever is
     // classified as a timeout (not a generic RdapError) so retries can be
     // driven appropriately.
+    let body_timed_out = || {
+        SeerError::Timeout(format!(
+            "timed out reading RDAP response body from {} after {:?}",
+            url, timeout
+        ))
+    };
     let body = read_body_capped(response, MAX_RDAP_RESPONSE_SIZE, timeout, Overflow::Reject)
         .await
         .map_err(|e| match e {
+            // The client's own total timeout started at the send, so it
+            // fires before the read deadline here; both mean the same thing.
+            BodyReadError::TimedOut => body_timed_out(),
+            BodyReadError::Chunk(e) if e.is_timeout() => body_timed_out(),
             BodyReadError::Chunk(e) => {
                 SeerError::RdapError(format!("failed to read response: {}", e))
             }
             BodyReadError::TooLarge => SeerError::RdapError(format!(
                 "RDAP response exceeds {} byte limit",
                 MAX_RDAP_RESPONSE_SIZE
-            )),
-            BodyReadError::TimedOut => SeerError::Timeout(format!(
-                "timed out reading RDAP response body from {} after {:?}",
-                url, timeout
             )),
         })?;
 
@@ -1872,6 +1878,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.handle.as_deref(), Some("MOCK-1"));
+    }
+
+    /// Regression (INF-2): a server that accepts the request and never
+    /// answers was a `ReqwestError` — category Upstream, status 502 — where
+    /// every other timeout is category Timeout.
+    #[tokio::test]
+    async fn mock_rdap_send_timeout_is_a_timeout() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+
+        let client = RdapClient::new()
+            .without_retries()
+            .with_timeout(Duration::from_millis(100))
+            .allowing_reserved_for_tests();
+        let err = client
+            .query_rdap_with_retry(&format!("{}/domain/example.com", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SeerError::Timeout(_)), "got: {err:?}");
+        assert_eq!(err.category(), crate::error::ErrorCategory::Timeout);
+    }
+
+    /// Regression (INF-2): headers arrive, then the body stalls. The
+    /// client's total timeout fires inside the body read as a chunk error,
+    /// which was reported as a generic `RdapError`.
+    #[tokio::test]
+    async fn mock_rdap_stalled_body_is_a_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            // Promise 100 bytes, send 1, then hold the connection open.
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let client = RdapClient::new()
+            .without_retries()
+            .with_timeout(Duration::from_millis(200))
+            .allowing_reserved_for_tests();
+        let err = client
+            .query_rdap_with_retry(&format!("http://127.0.0.1:{port}/domain/example.com"))
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(matches!(err, SeerError::Timeout(_)), "got: {err:?}");
     }
 
     /// Regression: a registry that kept answering 429 surfaced as a generic
