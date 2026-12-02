@@ -207,6 +207,37 @@ where
     })?
 }
 
+/// Compares `report` with the baseline file at `path` and, with `record`,
+/// then replaces the file with the report's findings. The file is written
+/// only after the comparison succeeded: a baseline that cannot be read, or
+/// that belongs to another domain, is an error that leaves it untouched.
+async fn apply_baseline(
+    report: seer_core::AuditReport,
+    path: std::path::PathBuf,
+    record: bool,
+) -> seer_core::Result<seer_core::AuditReport> {
+    let fresh = seer_core::AuditBaseline::of(&report);
+    let previous = {
+        let path = path.clone();
+        baseline_io(move || {
+            // The first `--record` run has no file to compare with.
+            let compare = !record || path.exists();
+            compare
+                .then(|| seer_core::AuditBaseline::load(&path))
+                .transpose()
+        })
+        .await?
+    };
+    let report = match previous {
+        Some(previous) => report.with_baseline(&previous)?,
+        None => report,
+    };
+    if record {
+        baseline_io(move || fresh.save(&path)).await?;
+    }
+    Ok(report)
+}
+
 /// Runs `query`, showing a stderr progress spinner when `spin` is set. The
 /// spinner is always cleared before this returns, so callers can print the
 /// outcome straight away.
@@ -445,22 +476,7 @@ async fn run_query(
                 .audit(&domain, seer_core::AuditOptions { fail_under })
                 .await?;
             if let Some(path) = baseline {
-                // The first `--record` run has no file to compare with.
-                let compare = !record || path.exists();
-                let fresh = seer_core::AuditBaseline::of(&report);
-                let previous = baseline_io(move || {
-                    let previous = compare
-                        .then(|| seer_core::AuditBaseline::load(&path))
-                        .transpose()?;
-                    if record {
-                        fresh.save(&path)?;
-                    }
-                    Ok(previous)
-                })
-                .await?;
-                if let Some(previous) = previous {
-                    report = report.with_baseline(&previous)?;
-                }
+                report = apply_baseline(report, path, record).await?;
             }
             Payload::Audit(Box::new(report))
         }
@@ -657,6 +673,85 @@ mod tests {
     use super::*;
     use crate::payload::fixtures;
     use seer_core::{DnsStatus, SeerError};
+
+    fn audit_report(domain: &str) -> seer_core::AuditReport {
+        seer_core::AuditReport {
+            domain: domain.into(),
+            host: domain.into(),
+            overall: None,
+            categories: vec![],
+            findings: vec![],
+            runs: vec![],
+            complete: true,
+            fail_under: None,
+            passed: true,
+            baseline: None,
+        }
+    }
+
+    /// A fresh directory for one test's baseline file.
+    fn baseline_dir(test: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("seer-audit-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create tempdir");
+        dir
+    }
+
+    /// Regression: `--record` saved the fresh baseline before the domain
+    /// check, so auditing the wrong domain replaced the file and then
+    /// failed with an error about a baseline that no longer existed.
+    #[tokio::test]
+    async fn recording_over_another_domains_baseline_leaves_the_file_alone() {
+        let dir = baseline_dir("mismatch");
+        let path = dir.join("audit.json");
+        seer_core::AuditBaseline::of(&audit_report("a.com"))
+            .save(&path)
+            .expect("write the a.com baseline");
+        let before = std::fs::read(&path).expect("read baseline");
+
+        let err = apply_baseline(audit_report("b.com"), path.clone(), true)
+            .await
+            .expect_err("a baseline for another domain is refused");
+        assert!(err.to_string().contains("is for a.com, not b.com"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("read baseline"), before);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `--record` creates the file on its first run, compares and rewrites
+    /// it afterwards; without `--record` the file is only read.
+    #[tokio::test]
+    async fn record_writes_the_baseline_after_comparing() {
+        let dir = baseline_dir("record");
+        let path = dir.join("audit.json");
+
+        let first = apply_baseline(audit_report("a.com"), path.clone(), true)
+            .await
+            .expect("the first --record run has nothing to compare with");
+        assert!(first.baseline.is_none());
+        let saved = seer_core::AuditBaseline::load(&path).expect("baseline written");
+        assert_eq!(saved.domain, "a.com");
+
+        let second = apply_baseline(audit_report("a.com"), path.clone(), true)
+            .await
+            .expect("same domain");
+        assert!(second.baseline.is_some(), "compared with the first run");
+
+        let before = std::fs::read(&path).expect("read baseline");
+        let compared = apply_baseline(audit_report("a.com"), path.clone(), false)
+            .await
+            .expect("same domain");
+        assert!(compared.baseline.is_some());
+        assert_eq!(std::fs::read(&path).expect("read baseline"), before);
+
+        // Without --record a missing file is an error, not an empty baseline.
+        let missing = dir.join("missing.json");
+        assert!(
+            apply_baseline(audit_report("a.com"), missing.clone(), false)
+                .await
+                .is_err()
+        );
+        assert!(!missing.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn timeout(record_type: RecordType) -> seer_core::Result<DnsQueryResult> {
         Err(SeerError::DnsError(format!(
