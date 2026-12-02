@@ -1108,8 +1108,8 @@ async fn load_bootstrap_data() -> Result<BootstrapLoad> {
     debug!("Loading RDAP bootstrap data from IANA");
 
     // SSRF validation is skipped here — these are hardcoded IANA URLs, not user input.
-    // User-supplied URLs are still validated in send_rdap_request() via
-    // validate_url_not_reserved() (which also enforces the https scheme).
+    // Every other URL is still validated in send_rdap_request(), via
+    // parse_rdap_url() (https only) and resolve_rdap_host() (reserved ranges).
 
     let http = rdap_http_client()?;
 

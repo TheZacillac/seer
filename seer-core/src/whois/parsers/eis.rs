@@ -137,9 +137,8 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
 
         match (current, key.as_str()) {
             (Section::Domain, "status") => {
-                // EIS statuses look like `ok (paid and in zone)`; keep the
-                // short form for downstream comparisons but preserve raw
-                // in the list too if it adds info.
+                // EIS statuses look like `ok (paid and in zone)`; only the
+                // short form is kept, for downstream comparisons.
                 let short = value
                     .split_whitespace()
                     .next()

@@ -232,7 +232,7 @@ pub struct DomainInfo {
     /// Availability verdict when derived from a `LookupResult::Available` —
     /// one of [`AvailabilityResult::verdict`](crate::AvailabilityResult::verdict)'s
     /// `"available"`, `"likely_available"`, `"registered"`,
-    /// `"likely_registered"` or `"unknown"`. `None` otherwise.
+    /// `"likely_registered"`, `"blocked"` or `"unknown"`. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability_verdict: Option<String>,
 

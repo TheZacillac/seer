@@ -564,14 +564,15 @@ impl RdapResponse {
     /// `MAX_ENTITY_DEPTH`. `depth` is the current walker depth, starting
     /// at 0 for the top-level `RdapResponse.entities` slice.
     ///
-    /// Uses `>=` rather than `>` so that exactly `MAX_ENTITY_DEPTH` levels
-    /// of entity nesting are accepted and `MAX_ENTITY_DEPTH + 1` are
-    /// rejected — matching the documented intent of the constant.
+    /// The check is `>=` on entry, so `MAX_ENTITY_DEPTH - 1` levels of
+    /// entity nesting are accepted and `MAX_ENTITY_DEPTH` are rejected.
     ///
     /// NOTE (#61): this only walks the *typed* `entities` tree. The
     /// `#[serde(flatten)] extra` map and `vcard_array` hold arbitrary
-    /// `serde_json::Value`s whose nesting depth is bounded solely by
-    /// serde_json's default 128-level recursion limit. That default is
+    /// `serde_json::Value`s. The RDAP client refuses a body nested deeper
+    /// than its own JSON depth cap before parsing; any other caller of the
+    /// deserializer is bounded only by serde_json's default 128-level
+    /// recursion limit. That default is
     /// load-bearing here — do NOT call `serde_json`'s
     /// `disable_recursion_limit()` on the RDAP deserialization path, or deeply
     /// nested attacker JSON could exhaust the stack.

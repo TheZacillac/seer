@@ -21,7 +21,7 @@ pub struct AvailabilityResult {
     pub domain: String,
     /// Whether the domain appears to be available for registration.
     pub available: bool,
-    /// Confidence level of the result ("high", "medium", "low").
+    /// Confidence level of the result: `"high"`, `"medium"` or `"none"`.
     pub confidence: String,
     /// How availability was determined.
     pub method: String,
@@ -67,7 +67,10 @@ impl AvailabilityResult {
         self
     }
 
-    /// Stable verdict string derived from `(available, confidence)`. Use this
+    /// Stable verdict string: `"blocked"` when `block` is set, otherwise
+    /// derived from `(available, confidence)` — `"available"`,
+    /// `"likely_available"`, `"registered"`, `"likely_registered"` or
+    /// `"unknown"`. Use this
     /// instead of branching on `confidence` alone — a `confidence: "high"`
     /// result can still mean "registered" when `available == false`.
     pub fn verdict(&self) -> &'static str {
