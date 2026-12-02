@@ -527,9 +527,11 @@ impl RdapClient {
     /// Uses IANA bootstrap data to find the appropriate RDAP server for the TLD.
     #[instrument(skip(self), fields(domain = %domain))]
     pub async fn lookup_domain(&self, domain: &str) -> Result<RdapResponse> {
+        // Validate before the bootstrap load: a bad name is the caller's
+        // error whether or not IANA is reachable.
+        let domain = normalize_domain(domain)?;
         self.ensure_bootstrap().await?;
 
-        let domain = normalize_domain(domain)?;
         let urls = Self::candidate_urls(
             |data| Self::get_rdap_urls_for_domain(data, &domain),
             &domain,
@@ -544,11 +546,12 @@ impl RdapClient {
     /// Uses IANA bootstrap data to find the appropriate RIR (Regional Internet Registry).
     #[instrument(skip(self), fields(ip = %ip))]
     pub async fn lookup_ip(&self, ip: &str) -> Result<RdapResponse> {
-        self.ensure_bootstrap().await?;
-
+        // Validate before the bootstrap load, as `lookup_domain` does.
         let ip_addr: IpAddr = ip
             .parse()
             .map_err(|_| SeerError::InvalidIpAddress(ip.to_string()))?;
+        self.ensure_bootstrap().await?;
+
         let urls = Self::candidate_urls(
             |data| Self::get_rdap_urls_for_ip(data, ip_addr),
             ip,
@@ -1399,6 +1402,19 @@ mod tests {
         config.timeouts.rdap_secs = 33;
         let client = RdapClient::from_config(&config);
         assert_eq!(client.timeout, Duration::from_secs(33));
+    }
+
+    /// Regression: both lookups loaded the IANA bootstrap before looking at
+    /// the argument, so a bad one cost four fetches and, with IANA
+    /// unreachable, came back as a bootstrap error. Validation now returns
+    /// before any I/O, which is what keeps this test hermetic.
+    #[tokio::test]
+    async fn invalid_input_is_refused_before_the_bootstrap_load() {
+        let client = RdapClient::new();
+        let err = client.lookup_ip("not-an-ip").await.unwrap_err();
+        assert!(matches!(err, SeerError::InvalidIpAddress(_)), "got {err:?}");
+        let err = client.lookup_domain("bad domain").await.unwrap_err();
+        assert!(matches!(err, SeerError::InvalidDomain(_)), "got {err:?}");
     }
 
     #[test]
