@@ -963,9 +963,6 @@ fn dig_query(
     Ok(dig.into_query())
 }
 
-/// `--short` is a plain-text output mode of its own (bare values, whatever
-/// `--format` says), while `-q`/`--fields` select from the JSON result — so
-/// asking for both is a usage error rather than one silently winning.
 /// `-q`/`--fields` shape a single result; a command that streams many (bulk,
 /// follow) has none to shape, so the flags are a usage error there rather
 /// than silently ignored.
@@ -978,6 +975,9 @@ fn check_no_quiet(command: &str, output: &Output, instead: &str) -> Result<(), S
     Ok(())
 }
 
+/// `--short` is a plain-text output mode of its own (bare values, whatever
+/// `--format` says), while `-q`/`--fields` select from the JSON result — so
+/// asking for both is a usage error rather than one silently winning.
 fn check_short_output(short: bool, quiet: bool, fields: bool) -> Result<(), String> {
     if short && (quiet || fields) {
         return Err(

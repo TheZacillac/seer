@@ -527,9 +527,11 @@ impl RdapClient {
     /// Uses IANA bootstrap data to find the appropriate RDAP server for the TLD.
     #[instrument(skip(self), fields(domain = %domain))]
     pub async fn lookup_domain(&self, domain: &str) -> Result<RdapResponse> {
+        // Validate before the bootstrap load: a bad name is the caller's
+        // error whether or not IANA is reachable.
+        let domain = normalize_domain(domain)?;
         self.ensure_bootstrap().await?;
 
-        let domain = normalize_domain(domain)?;
         let urls = Self::candidate_urls(
             |data| Self::get_rdap_urls_for_domain(data, &domain),
             &domain,
@@ -544,11 +546,12 @@ impl RdapClient {
     /// Uses IANA bootstrap data to find the appropriate RIR (Regional Internet Registry).
     #[instrument(skip(self), fields(ip = %ip))]
     pub async fn lookup_ip(&self, ip: &str) -> Result<RdapResponse> {
-        self.ensure_bootstrap().await?;
-
+        // Validate before the bootstrap load, as `lookup_domain` does.
         let ip_addr: IpAddr = ip
             .parse()
             .map_err(|_| SeerError::InvalidIpAddress(ip.to_string()))?;
+        self.ensure_bootstrap().await?;
+
         let urls = Self::candidate_urls(
             |data| Self::get_rdap_urls_for_ip(data, ip_addr),
             ip,
@@ -881,19 +884,25 @@ async fn read_and_parse_rdap_body(
     // A server that opens the connection but trickles bytes forever is
     // classified as a timeout (not a generic RdapError) so retries can be
     // driven appropriately.
+    let body_timed_out = || {
+        SeerError::Timeout(format!(
+            "timed out reading RDAP response body from {} after {:?}",
+            url, timeout
+        ))
+    };
     let body = read_body_capped(response, MAX_RDAP_RESPONSE_SIZE, timeout, Overflow::Reject)
         .await
         .map_err(|e| match e {
+            // The client's own total timeout started at the send, so it
+            // fires before the read deadline here; both mean the same thing.
+            BodyReadError::TimedOut => body_timed_out(),
+            BodyReadError::Chunk(e) if e.is_timeout() => body_timed_out(),
             BodyReadError::Chunk(e) => {
                 SeerError::RdapError(format!("failed to read response: {}", e))
             }
             BodyReadError::TooLarge => SeerError::RdapError(format!(
                 "RDAP response exceeds {} byte limit",
                 MAX_RDAP_RESPONSE_SIZE
-            )),
-            BodyReadError::TimedOut => SeerError::Timeout(format!(
-                "timed out reading RDAP response body from {} after {:?}",
-                url, timeout
             )),
         })?;
 
@@ -1099,8 +1108,8 @@ async fn load_bootstrap_data() -> Result<BootstrapLoad> {
     debug!("Loading RDAP bootstrap data from IANA");
 
     // SSRF validation is skipped here — these are hardcoded IANA URLs, not user input.
-    // User-supplied URLs are still validated in send_rdap_request() via
-    // validate_url_not_reserved() (which also enforces the https scheme).
+    // Every other URL is still validated in send_rdap_request(), via
+    // parse_rdap_url() (https only) and resolve_rdap_host() (reserved ranges).
 
     let http = rdap_http_client()?;
 
@@ -1399,6 +1408,19 @@ mod tests {
         config.timeouts.rdap_secs = 33;
         let client = RdapClient::from_config(&config);
         assert_eq!(client.timeout, Duration::from_secs(33));
+    }
+
+    /// Regression: both lookups loaded the IANA bootstrap before looking at
+    /// the argument, so a bad one cost four fetches and, with IANA
+    /// unreachable, came back as a bootstrap error. Validation now returns
+    /// before any I/O, which is what keeps this test hermetic.
+    #[tokio::test]
+    async fn invalid_input_is_refused_before_the_bootstrap_load() {
+        let client = RdapClient::new();
+        let err = client.lookup_ip("not-an-ip").await.unwrap_err();
+        assert!(matches!(err, SeerError::InvalidIpAddress(_)), "got {err:?}");
+        let err = client.lookup_domain("bad domain").await.unwrap_err();
+        assert!(matches!(err, SeerError::InvalidDomain(_)), "got {err:?}");
     }
 
     #[test]
@@ -1858,6 +1880,62 @@ mod tests {
         assert_eq!(resp.handle.as_deref(), Some("MOCK-1"));
     }
 
+    /// Regression (INF-2): a server that accepts the request and never
+    /// answers was a `ReqwestError` — category Upstream, status 502 — where
+    /// every other timeout is category Timeout.
+    #[tokio::test]
+    async fn mock_rdap_send_timeout_is_a_timeout() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+
+        let client = RdapClient::new()
+            .without_retries()
+            .with_timeout(Duration::from_millis(100))
+            .allowing_reserved_for_tests();
+        let err = client
+            .query_rdap_with_retry(&format!("{}/domain/example.com", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SeerError::Timeout(_)), "got: {err:?}");
+        assert_eq!(err.category(), crate::error::ErrorCategory::Timeout);
+    }
+
+    /// Regression (INF-2): headers arrive, then the body stalls. The
+    /// client's total timeout fires inside the body read as a chunk error,
+    /// which was reported as a generic `RdapError`.
+    #[tokio::test]
+    async fn mock_rdap_stalled_body_is_a_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            // Promise 100 bytes, send 1, then hold the connection open.
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let client = RdapClient::new()
+            .without_retries()
+            .with_timeout(Duration::from_millis(200))
+            .allowing_reserved_for_tests();
+        let err = client
+            .query_rdap_with_retry(&format!("http://127.0.0.1:{port}/domain/example.com"))
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(matches!(err, SeerError::Timeout(_)), "got: {err:?}");
+    }
+
     /// Regression: a registry that kept answering 429 surfaced as a generic
     /// RDAP error, so Python raised RuntimeError and the API returned 500.
     #[tokio::test]
@@ -1970,10 +2048,11 @@ mod tests {
     /// entirely. The test seeds the cache under a host that can never
     /// resolve (`.invalid`, RFC 2606): if `send_rdap_request` consults the
     /// cache, the request proceeds to the pinned (dead) loopback address and
-    /// fails with a connect-level `ReqwestError`; if the cache were bypassed,
-    /// validation would fail first with the DNS-failed `RdapError`.
-    /// Hermetic: no DNS happens on the hit path, and the loopback connect is
-    /// refused immediately.
+    /// fails at the connect stage; if the cache were bypassed, validation
+    /// would fail first with the DNS-failed `RdapError`.
+    /// Hermetic: no DNS happens on the hit path. The loopback connect is
+    /// refused at once on Linux and macOS (`ReqwestError`); Windows drops it
+    /// instead, so there it runs into the 2 s connect timeout (`Timeout`).
     #[tokio::test]
     async fn pinned_client_cache_hit_skips_dns_and_revalidation() {
         let host = "pinned-cache-hit.seer-test.invalid";
@@ -2002,9 +2081,9 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            matches!(err, SeerError::ReqwestError { .. }),
-            "cache hit must reach the connect stage (ReqwestError), not fail \
-             SSRF validation (RdapError) — got: {err:?}"
+            matches!(err, SeerError::ReqwestError { .. } | SeerError::Timeout(_)),
+            "cache hit must reach the connect stage (ReqwestError or Timeout), \
+             not fail SSRF validation (RdapError) — got: {err:?}"
         );
 
         // Don't leak the synthetic entry into other tests (the connect-error

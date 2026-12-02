@@ -18,8 +18,8 @@
 #![allow(clippy::unwrap_used)]
 
 use seer_core::audit::{
-    AuditReport, Category, CategoryGrade, CategoryState, CheckRun, CheckStatus, Finding,
-    OverallGrade, Severity,
+    AuditReport, BaselineDiff, Category, CategoryGrade, CategoryState, CheckRun, CheckStatus,
+    Finding, FindingKey, OverallGrade, Severity,
 };
 use seer_core::availability::AvailabilityResult;
 use seer_core::caa::{CaaPolicy, CaaRecord, ISSUANCE_TIME_NOTE};
@@ -42,7 +42,9 @@ use seer_core::posture::{
 };
 use seer_core::rdap::RdapResponse;
 use seer_core::ssl::{CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslReport};
-use seer_core::status::{CertificateInfo, DnsResolution, DomainExpiration, StatusResponse};
+use seer_core::status::{
+    CertificateInfo, DnsResolution, DomainExpiration, StatusError, StatusResponse,
+};
 use seer_core::subdomains::{
     ClassifiedSubdomain, SubdomainClassification, SubdomainResult, SubdomainStatus,
 };
@@ -226,6 +228,64 @@ fn fixture_status_hostname_mismatch() -> StatusResponse {
     }
 }
 
+/// Every probe failed, each with its recorded cause. The "ssl" message
+/// carries terminal and Markdown injection to pin the sanitizers.
+fn fixture_status_errors() -> StatusResponse {
+    let error = |check: &str, message: &str| StatusError {
+        check: check.into(),
+        message: message.into(),
+    };
+    StatusResponse {
+        domain: "down.example".into(),
+        http_status: None,
+        http_status_text: None,
+        title: None,
+        certificate: None,
+        domain_expiration: None,
+        dns_resolution: None,
+        caa: None,
+        errors: vec![
+            error("http", "Operation timed out"),
+            error(
+                "ssl",
+                "Certificate validation failed\n- **forged**: \u{1b}[31mrow*",
+            ),
+            error("dns", "DNS resolution failed"),
+        ],
+    }
+}
+
+/// A failed sub-check used to render as a missing HTTP row and a fixed
+/// "HTTPS may not be configured" guess; the recorded cause was JSON-only.
+#[test]
+fn status_reports_the_recorded_cause_of_each_failed_check() {
+    for f in [human(), markdown()] {
+        let out = f.format_status(&fixture_status_errors());
+        assert!(out.contains("Check failed: Operation timed out"), "{out}");
+        assert!(
+            out.contains("Check failed: Certificate validation failed"),
+            "{out}"
+        );
+        assert!(out.contains("Check failed: DNS resolution failed"), "{out}");
+        assert!(!out.contains("may not be configured"), "{out}");
+        // The hostile message cannot start a row of its own or color one.
+        assert!(!out.contains("\n- **forged**"), "{out}");
+        assert!(!out.contains("\u{1b}[31m"), "{out}");
+
+        // No recorded cause: the guess and the bare wording stay.
+        let out = f.format_status(&StatusResponse {
+            http_status: None,
+            ..fixture_status()
+        });
+        assert!(
+            out.contains("Not available (HTTPS may not be configured)"),
+            "{out}"
+        );
+        assert!(!out.contains("HTTP Status"), "{out}");
+        assert!(!out.contains("Check failed:"), "{out}");
+    }
+}
+
 #[test]
 fn human_status_expired_domain_says_expired() {
     let out = human().format_status(&fixture_status_expired());
@@ -312,6 +372,8 @@ snapshot_tests! {
         markdown.format_status(fixture_status_hostname_mismatch());
     // One expiry wording in both formats: "expired N days ago" (never a
     // negative count) and a red "expires in N days" inside 30 days.
+    human_status_errors_snapshot => human.format_status(fixture_status_errors());
+    markdown_status_errors_snapshot => markdown.format_status(fixture_status_errors());
     human_status_expired_snapshot => human.format_status(fixture_status_expired());
     markdown_status_expired_snapshot => markdown.format_status(fixture_status_expired());
     human_status_expiring_soon_snapshot => human.format_status(fixture_status_expiring_soon());
@@ -875,9 +937,69 @@ fn fixture_availability_blocked() -> AvailabilityResult {
     }
 }
 
+/// A check that could not tell: the registry refused the query. Not
+/// available, and not known to be registered either.
+fn fixture_availability_inconclusive() -> AvailabilityResult {
+    AvailabilityResult {
+        domain: "refused.example".into(),
+        available: false,
+        confidence: "none".into(),
+        method: "inconclusive".into(),
+        details: Some("The registry refused the query".into()),
+        block: None,
+    }
+}
+
+/// An unregistered-looking name the registry did not confirm (DNS NXDOMAIN).
+fn fixture_availability_likely_available() -> AvailabilityResult {
+    AvailabilityResult {
+        domain: "maybe.example".into(),
+        available: true,
+        confidence: "medium".into(),
+        method: "dns_nxdomain".into(),
+        details: None,
+        block: None,
+    }
+}
+
+/// `avail` and `lookup` render one `AvailabilityResult`; both must print the
+/// same verdict word for it. `avail` used to say "TAKEN" for anything not
+/// available, an inconclusive check included.
+#[test]
+fn availability_and_lookup_print_the_same_verdict() {
+    for (fixture, word) in [
+        (fixture_availability(), "LIKELY REGISTERED"),
+        (fixture_availability_inconclusive(), "UNKNOWN"),
+        (fixture_availability_likely_available(), "MAY BE AVAILABLE"),
+        (fixture_availability_blocked(), "BLOCKED"),
+    ] {
+        let lookup = LookupResult::Available {
+            data: Box::new(fixture.clone()),
+            rdap_error: String::new(),
+            whois_error: String::new(),
+            whois_data: None,
+        };
+        for f in [human(), markdown()] {
+            let avail = f.format_availability(&fixture);
+            assert!(avail.contains(word), "avail should say {word}:\n{avail}");
+            assert!(!avail.contains("TAKEN"), "got:\n{avail}");
+            let lookup = f.format_lookup(&lookup);
+            assert!(lookup.contains(word), "lookup should say {word}:\n{lookup}");
+        }
+    }
+}
+
 snapshot_tests! {
     human_availability_blocked_snapshot => human.format_availability(fixture_availability_blocked());
     markdown_availability_blocked_snapshot => markdown.format_availability(fixture_availability_blocked());
+    human_availability_inconclusive_snapshot =>
+        human.format_availability(fixture_availability_inconclusive());
+    markdown_availability_inconclusive_snapshot =>
+        markdown.format_availability(fixture_availability_inconclusive());
+    human_availability_likely_available_snapshot =>
+        human.format_availability(fixture_availability_likely_available());
+    markdown_availability_likely_available_snapshot =>
+        markdown.format_availability(fixture_availability_likely_available());
 }
 
 fn fixture_lookup_available() -> LookupResult {
@@ -1855,7 +1977,72 @@ fn fixture_audit() -> AuditReport {
     }
 }
 
+/// The audit run with `--baseline` alone: one new finding, one resolved,
+/// and a failed gate.
+fn fixture_audit_baseline() -> AuditReport {
+    let key = |id: &str| FindingKey {
+        id: id.into(),
+        host: "example.com".into(),
+    };
+    AuditReport {
+        fail_under: None,
+        passed: false,
+        baseline: Some(BaselineDiff {
+            recorded_at: "2026-05-01T09:00:00Z".parse().unwrap(),
+            new: vec![key("tls.caa.missing")],
+            resolved: vec![key("web.headers.csp-missing")],
+            unchanged: 5,
+        }),
+        ..fixture_audit()
+    }
+}
+
+/// With `--baseline` the gate's verdict was absent from markdown and carried
+/// by color alone in the human report. The counts do not determine it (a new
+/// Info finding passes), so it must be stated in words.
+#[test]
+fn audit_baseline_gate_states_its_verdict_in_words() {
+    let plain = seer_core::output::HumanFormatter::new().without_colors();
+    let failed = fixture_audit_baseline();
+    let passed = AuditReport {
+        passed: true,
+        ..fixture_audit_baseline()
+    };
+    let gate = |out: &str| {
+        out.lines()
+            .find(|l| l.contains("Gate"))
+            .unwrap_or_else(|| panic!("no Gate row:\n{out}"))
+            .to_string()
+    };
+    for (report, word) in [(&failed, "failed"), (&passed, "passed")] {
+        for out in [plain.format_audit(report), markdown().format_audit(report)] {
+            let row = gate(&out);
+            assert!(row.contains("no new finding above info"), "{row}");
+            assert!(row.ends_with(word), "{row}");
+        }
+    }
+
+    // Both gates set: one row, one verdict.
+    let both = AuditReport {
+        fail_under: Some(Letter::B),
+        ..fixture_audit_baseline()
+    };
+    let out = markdown().format_audit(&both);
+    assert_eq!(
+        gate(&out),
+        "- **Gate**: fail under B, no new finding above info — failed"
+    );
+    // No gate at all: no row.
+    let none = AuditReport {
+        fail_under: None,
+        ..fixture_audit()
+    };
+    assert!(!markdown().format_audit(&none).contains("Gate"));
+}
+
 snapshot_tests! {
+    human_audit_baseline_snapshot => human.format_audit(fixture_audit_baseline());
+    markdown_audit_baseline_snapshot => markdown.format_audit(fixture_audit_baseline());
     human_status_full_snapshot => human.format_status(fixture_status_full());
     markdown_status_full_snapshot => markdown.format_status(fixture_status_full());
     human_headers_snapshot => human.format_headers(fixture_headers());

@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::output::expiry_phrase;
 use crate::status::StatusClient;
 
 /// Persistent list of domains to monitor.
@@ -163,7 +164,7 @@ fn assess(domain: String, outcome: Result<crate::status::StatusResponse>) -> Wat
         if cert.days_until_expiry < EXPIRY_CRITICAL_DAYS {
             watch_result
                 .issues
-                .push(format!("SSL expires in {} days", cert.days_until_expiry));
+                .push(format!("SSL {}", expiry_phrase(cert.days_until_expiry)));
         }
         if !cert.is_valid {
             watch_result.issues.push(SSL_INVALID_ISSUE.to_string());
@@ -176,7 +177,7 @@ fn assess(domain: String, outcome: Result<crate::status::StatusResponse>) -> Wat
         if exp.days_until_expiry < DOMAIN_EXPIRY_WARN_DAYS {
             watch_result
                 .issues
-                .push(format!("Domain expires in {} days", exp.days_until_expiry));
+                .push(format!("Domain {}", expiry_phrase(exp.days_until_expiry)));
         }
     }
 
@@ -319,6 +320,37 @@ mod tests {
         assert!(!r.issues.is_empty());
         // Mail-only domains legitimately serve no website: warn, not critical.
         assert!(!result_is_critical(&r));
+    }
+
+    #[test]
+    fn expiry_issues_use_the_shared_wording() {
+        // These read "SSL expires in -5 days" and "Domain expires in 1 days".
+        let expiring = |ssl_days: i64, domain_days: i64| {
+            let mut status = status_with(Some(resolution(true)), &[]);
+            status.certificate = Some(crate::status::CertificateInfo {
+                issuer: "CN=Mock CA".to_string(),
+                subject: "CN=example.com".to_string(),
+                valid_from: Timestamp::UNIX_EPOCH,
+                valid_until: Timestamp::UNIX_EPOCH,
+                days_until_expiry: ssl_days,
+                is_valid: true,
+                hostname_verified: true,
+            });
+            status.domain_expiration = Some(crate::status::DomainExpiration {
+                expiration_date: Timestamp::UNIX_EPOCH,
+                days_until_expiry: domain_days,
+                registrar: None,
+            });
+            assess("example.com".to_string(), Ok(status)).issues
+        };
+        assert_eq!(
+            expiring(-5, 1),
+            ["SSL expired 5 days ago", "Domain expires in 1 day"]
+        );
+        assert_eq!(
+            expiring(10, -1),
+            ["SSL expires in 10 days", "Domain expired 1 day ago"]
+        );
     }
 
     #[test]

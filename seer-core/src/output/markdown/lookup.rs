@@ -148,14 +148,9 @@ impl MarkdownFormatter {
             String::new(),
         ];
         let mut b = Bullets(&mut output);
-        let verdict = if result.available {
-            "**AVAILABLE**"
-        } else if result.block.is_some() {
-            "**BLOCKED**"
-        } else {
-            "**TAKEN**"
-        };
-        b.raw("Result", verdict);
+        // The same label `lookup` prints for this result.
+        let (label, _) = availability_label(result.verdict());
+        b.raw("Result", format_args!("**{label}**"));
         b.text("Confidence", &result.confidence);
         b.text("Method", &result.method);
         b.opt("Details", &result.details);

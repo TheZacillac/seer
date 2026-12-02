@@ -13,7 +13,7 @@ use super::servers::default_dns_servers;
 use super::types::{DnsServer, NameserverDetails, PropagationResult, ServerResult};
 use crate::dns::query::{DnsQueryResult, DnsStatus};
 use crate::dns::records::{RecordData, RecordType};
-use crate::dns::resolver::{DnsResolver, ServerReply};
+use crate::dns::resolver::{DnsResolver, PreparedName, ServerReply};
 use crate::dns::DEFAULT_DNS_TIMEOUT;
 use crate::error::Result;
 
@@ -126,7 +126,8 @@ impl PropagationChecker {
     pub async fn check(&self, domain: &str, record_type: RecordType) -> Result<PropagationResult> {
         // Normalize once up front so the stored `domain` field agrees with what
         // every per-server query actually resolves, instead of echoing the raw
-        // input and re-normalizing once per server inside the resolver. Uses
+        // input and re-normalizing once per server inside the resolver (which
+        // takes the prepared name as it is: `DnsResolver::query_server`). Uses
         // the resolver's own per-name rule (`prepare_query`): `www.` is kept
         // (it is a distinct name with its own records) and an IPv6 PTR literal
         // passes through instead of being mangled as `host:port`.
@@ -184,7 +185,7 @@ impl PropagationChecker {
         };
 
         Ok(PropagationResult {
-            domain,
+            domain: domain.into_string(),
             record_type,
             servers_checked,
             servers_responding,
@@ -308,7 +309,7 @@ impl PropagationChecker {
     /// that also covers a resolver whose retries would otherwise run long.
     async fn query_server_bounded(
         &self,
-        domain: &str,
+        domain: &PreparedName,
         record_type: RecordType,
         server: DnsServer,
         budget: Duration,
@@ -344,7 +345,7 @@ impl PropagationChecker {
     /// `ServerResult` (see [`read_reply`]).
     async fn query_server(
         &self,
-        domain: &str,
+        domain: &PreparedName,
         record_type: RecordType,
         server: DnsServer,
     ) -> ServerResult {
@@ -712,6 +713,31 @@ mod tests {
         assert_eq!(vantage_addresses(Ok(vec![]), Ok(vec![])), Some(vec![]));
         assert_eq!(vantage_addresses(Ok(vec![a("192.0.2.1")]), failed()), None);
         assert_eq!(vantage_addresses(failed(), failed()), None);
+    }
+
+    /// Regression: `check` prepared the name and the resolver prepared it
+    /// again per server. `com.` is `com` after the first pass and a refused
+    /// bare label in the second, so every server was "unreachable" and the
+    /// result read as a network-wide outage.
+    #[tokio::test]
+    async fn check_accepts_an_absolute_single_label() {
+        use crate::dns::test_support::{a_rdata, mock_dns_resolver, spawn_mock_dns_fn, MockReply};
+
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "com" => MockReply::Answer(vec![a_rdata([192, 0, 2, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let timeout = Duration::from_millis(500);
+        let checker = PropagationChecker::new()
+            .with_servers(vec![DnsServer::new("Mock", "127.0.0.1", "Test", "Test")])
+            .with_resolver(mock_dns_resolver(port).with_timeout(timeout), timeout);
+
+        let result = checker.check("com.", RecordType::A).await.expect("check");
+        assert_eq!(result.domain, "com");
+        assert!(result.unreachable_servers.is_empty(), "{result:?}");
+        assert_eq!(result.results[0].error, None);
+        assert_eq!(result.results[0].records.len(), 1);
     }
 
     /// Regression: the whole per-vantage enrichment ran under one 8s cap and

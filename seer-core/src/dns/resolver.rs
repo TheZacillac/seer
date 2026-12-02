@@ -9,14 +9,22 @@
 //!
 //! Retry boundary (deliberate): unlike the WHOIS/RDAP clients, this module
 //! does NOT wrap queries in [`crate::retry::RetryPolicy`]. hickory-resolver
-//! already re-sends a lookup whose attempt timed out, up to `opts.attempts`
-//! ([`RESOLVER_ATTEMPTS`]) attempts in all, each under its own full
-//! per-query timeout — so a lookup against a silent server takes that many
-//! timeouts. Stacking an outer retry loop on top would multiply worst-case
-//! latency without improving resolution odds. If a retry knob is ever
-//! needed here, tune [`RESOLVER_ATTEMPTS`] rather than adding a wrapper;
-//! `query()`'s direct path derives its deadline from it
-//! (`transport::QUERY_BUDGET_TIMEOUTS`).
+//! has a re-send of its own, and seer keeps it to one: a lookup that ends
+//! without an answer — every server timed out, an I/O error, SERVFAIL or
+//! another error code — is sent once more, so [`RESOLVER_SENDS`] (two) times
+//! in all. NXDOMAIN and NODATA are answers and are never re-sent. Each send
+//! is one pass over the upstream's servers under its own full per-query
+//! timeout (within which hickory's UDP stream may repeat the datagram), so
+//! a lookup against servers that never answer takes two timeouts.
+//!
+//! The setting is hickory's `opts.attempts` ([`RESOLVER_ATTEMPTS`]), which —
+//! despite its name — counts the re-sends after the first send, not the
+//! sends: it is 1 here. Stacking an outer retry loop on top would multiply
+//! worst-case latency without improving resolution odds. If a retry knob
+//! is ever needed here, tune [`RESOLVER_ATTEMPTS`] rather than adding a
+//! wrapper; `query()`'s direct path derives its deadline from the same
+//! count (`transport::QUERY_BUDGET_TIMEOUTS`), though it sends each query
+//! to each server once.
 //!
 //! One follow-up is not a retry: hickory-resolver 0.26.3–0.26.4 can give up on an
 //! answer too big for UDP without asking over TCP, so a lookup that ends
@@ -61,10 +69,19 @@ use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
 use crate::validation::{normalize_domain, normalize_query_name};
 
-/// hickory's `attempts`: how many times a lookup is sent before it fails,
-/// each attempt under a full per-query timeout. The one setting both query
-/// paths' deadlines derive from (see the module docs).
-pub(crate) const RESOLVER_ATTEMPTS: usize = 2;
+/// hickory's `ResolverOpts::attempts`: how many times a lookup that ended
+/// without an answer is sent *again*. The name misleads — hickory's
+/// `RetryDnsHandle` sends once and only then counts this down, one per
+/// re-send — so 1 means two sends in all ([`RESOLVER_SENDS`]), where 2 (the
+/// value until hickory's semantics were checked) meant three.
+pub(crate) const RESOLVER_ATTEMPTS: usize = 1;
+
+/// How many times a resolver lookup is sent before it fails: once, plus
+/// [`RESOLVER_ATTEMPTS`] re-sends, each under a full per-query timeout. The
+/// one number both query paths' deadlines derive from (see the module
+/// docs); pinned against hickory by the test
+/// `a_lookup_without_an_answer_is_sent_twice_in_all`.
+pub(crate) const RESOLVER_SENDS: u32 = RESOLVER_ATTEMPTS as u32 + 1;
 
 /// How long a positive answer waits for its still-running wildcard probe,
 /// as a fraction of the per-query timeout (1s at the 5s default). The probe
@@ -635,8 +652,9 @@ impl DnsResolver {
         let ips: Vec<IpAddr> = if let Ok(ip) = spec.host.parse::<IpAddr>() {
             vec![ip]
         } else {
-            // The resolver re-sends a lookup that timed out (`attempts`), so
-            // only this deadline holds it to one per-query timeout.
+            // The resolver sends a lookup that timed out once more
+            // (`RESOLVER_SENDS`), so only this deadline holds it to one
+            // per-query timeout.
             let lookup = self.default_resolver.lookup_ip(spec.host.as_str());
             let response = tokio::time::timeout(self.timeout, lookup)
                 .await
@@ -790,7 +808,18 @@ impl DnsResolver {
     ) -> Result<DnsQueryResult> {
         // Input first: a bad name must not cost a nameserver-hostname lookup.
         let domain = prepare_query(domain, record_type)?;
-        let name = wire_query_name(&domain, record_type)?;
+        self.query_prepared(&domain, record_type, nameserver).await
+    }
+
+    /// [`query`](Self::query) for a name already prepared, which it must
+    /// not prepare again (see [`PreparedName`]).
+    async fn query_prepared(
+        &self,
+        domain: &PreparedName,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+    ) -> Result<DnsQueryResult> {
+        let name = wire_query_name(domain, record_type)?;
         let upstream = self.query_upstream(&name, nameserver).await?;
 
         debug!(
@@ -836,18 +865,21 @@ impl DnsResolver {
     /// a comparison must read as "unknown", not as "no records". An `Err` is
     /// invalid input or a nameserver that was refused (private or reserved)
     /// or did not resolve.
+    ///
+    /// Takes the name already prepared (see [`PreparedName`]): its callers
+    /// (compare, propagation) prepare it once up front, for every server
+    /// alike.
     pub(crate) async fn query_server(
         &self,
-        domain: &str,
+        domain: &PreparedName,
         record_type: RecordType,
         nameserver: &str,
     ) -> Result<ServerReply> {
-        let domain = prepare_query(domain, record_type)?;
-        let name = wire_query_name(&domain, record_type)?;
+        let name = wire_query_name(domain, record_type)?;
         if answered_locally(&name) {
             // Never sent (RFC 7686); `query` answers it without a probe.
             return self
-                .query(&domain, record_type, Some(nameserver))
+                .query_prepared(domain, record_type, Some(nameserver))
                 .await
                 .map(ServerReply::Response);
         }
@@ -922,6 +954,19 @@ impl DnsResolver {
         self.resolve_on(domain, record_type, nameserver, true).await
     }
 
+    /// [`resolve_uncached`](Self::resolve_uncached) for a name already
+    /// prepared, which it must not prepare again (see [`PreparedName`]):
+    /// `follow` prepares its name once, before the first iteration.
+    pub(crate) async fn resolve_uncached_prepared(
+        &self,
+        domain: &PreparedName,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+    ) -> Result<Vec<DnsRecord>> {
+        self.resolve_prepared(domain, record_type, nameserver, true)
+            .await
+    }
+
     /// [`resolve`](Self::resolve), with a fresh custom-nameserver resolver
     /// when `fresh`.
     async fn resolve_on(
@@ -933,6 +978,18 @@ impl DnsResolver {
     ) -> Result<Vec<DnsRecord>> {
         // Input first: a bad name must not cost a nameserver-hostname lookup.
         let domain = prepare_query(domain, record_type)?;
+        self.resolve_prepared(&domain, record_type, nameserver, fresh)
+            .await
+    }
+
+    /// [`resolve_on`](Self::resolve_on) past name preparation.
+    async fn resolve_prepared(
+        &self,
+        domain: &PreparedName,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+        fresh: bool,
+    ) -> Result<Vec<DnsRecord>> {
         let target = self.upstream(nameserver, fresh).await?;
 
         debug!(
@@ -941,7 +998,7 @@ impl DnsResolver {
         );
 
         match record_type {
-            RecordType::SRV => match parse_srv_query(&domain) {
+            RecordType::SRV => match parse_srv_query(domain) {
                 // dig-style `_service._proto.name` queries resolve directly.
                 Some((service, protocol, name)) => {
                     self.resolve_srv_core(&target, &service, &protocol, &name)
@@ -951,8 +1008,8 @@ impl DnsResolver {
                 // as an input error (permanent), not a transient DNS failure.
                 None => Err(srv_format_error()),
             },
-            RecordType::ANY => self.resolve_any(&target, &domain).await,
-            single => self.resolve_type(&target, &domain, single).await,
+            RecordType::ANY => self.resolve_any(&target, domain).await,
+            single => self.resolve_type(&target, domain, single).await,
         }
     }
 
@@ -1227,7 +1284,7 @@ pub enum DnsPresence {
 
 /// Maps an apex NS lookup result to a [`DnsPresence`]. Pure so the mapping is
 /// unit-testable without a live resolver. `resolve(.., NS, ..)` already folds
-/// NXDOMAIN/NODATA into `Ok(vec![])` (see `dns_lookup_or_empty`), so an empty
+/// NXDOMAIN/NODATA into `Ok(vec![])` (see `resolve_records`), so an empty
 /// `Ok` is the "no presence" signal and an `Err` is a genuine query failure.
 fn classify_ns_presence(result: &Result<Vec<DnsRecord>>) -> DnsPresence {
     match result {
@@ -1269,7 +1326,7 @@ impl DnsResolver {
 /// NOT pass through the normalizer: its trailing-`:port` strip heuristic
 /// truncates the final hextet (e.g. `::1111` → dropped) and the remaining `:`
 /// separators then fail character validation, so IPv6 reverse lookups errored
-/// out with "Invalid domain name" before ever reaching `resolve_ptr`. For PTR
+/// out with "Invalid domain name" before ever reaching `ptr_query_name`. For PTR
 /// queries we therefore detect an IP literal up front and pass it through in
 /// canonical form; everything else (domains, and PTR queries given a
 /// reverse-DNS name such as `1.1.1.1.in-addr.arpa`) is normalized as usual.
@@ -1278,8 +1335,51 @@ impl DnsResolver {
 /// point that stores or echoes the queried name agrees with what `resolve`
 /// actually queries — they previously re-normalized with `normalize_domain`,
 /// losing `www.` and mangling IPv6 PTR literals.
-pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<String> {
+///
+/// The result is a [`PreparedName`], not a `String`, because preparing is
+/// not idempotent: a name must go through here exactly once.
+pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<PreparedName> {
     prepare_query_with(domain, record_type, normalize_query_name)
+}
+
+/// A query name that has been through [`prepare_query`] — the form results
+/// report (lowercase, no trailing dot; an IP literal for a PTR query).
+///
+/// A type of its own because preparing is not idempotent: an absolute
+/// single label (`com.`, `localhost.`) is a valid name only with its dot,
+/// and comes out without it (`com`), which the normalizer then refuses as a
+/// bare label. Callers that prepare a name up front (compare, propagation,
+/// follow) therefore hand this to the resolver's entry points that take a
+/// prepared name, which do not prepare again; only [`prepare_query`] builds
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreparedName(String);
+
+impl PreparedName {
+    /// The prepared name as an owned string, for a result's `domain` field.
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::ops::Deref for PreparedName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for PreparedName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl std::fmt::Display for PreparedName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// [`prepare_query`] with the normalizer injected, so the IP-literal PTR path
@@ -1289,7 +1389,7 @@ fn prepare_query_with(
     domain: &str,
     record_type: RecordType,
     normalize: impl Fn(&str) -> Result<String>,
-) -> Result<String> {
+) -> Result<PreparedName> {
     if record_type == RecordType::PTR {
         if let Ok(ip) = IpAddr::from_str(domain.trim()) {
             // `SEER_DOMAIN_ALLOWLIST` is enforced inside the normalizer, which
@@ -1298,10 +1398,10 @@ fn prepare_query_with(
             // obeys the allowlist exactly like the equivalent
             // `x.x.x.x.in-addr.arpa` query does.
             normalize(&reverse_dns_name(&ip))?;
-            return Ok(ip.to_string());
+            return Ok(PreparedName(ip.to_string()));
         }
     }
-    normalize(domain)
+    normalize(domain).map(PreparedName)
 }
 
 /// Parses a `dig`-style SRV query name of the form `_service._proto.name` into
@@ -1852,14 +1952,74 @@ mod tests {
         assert_eq!(rebuilt.transport.timeout(), Duration::from_secs(3));
     }
 
+    /// `query()`'s deadline is as many timeouts as a resolver lookup is
+    /// sent: hickory's `attempts` re-sends, plus the first send.
     #[test]
-    fn transport_budget_is_the_resolvers_attempts() {
+    fn transport_budget_is_the_resolvers_sends() {
         let mut opts = ResolverOpts::default();
         apply_standard_opts(&mut opts, Duration::from_secs(5));
-        assert_eq!(
-            opts.attempts as u32,
-            crate::dns::transport::QUERY_BUDGET_TIMEOUTS
-        );
+        assert_eq!(opts.attempts, RESOLVER_ATTEMPTS);
+        assert_eq!(opts.attempts as u32 + 1, RESOLVER_SENDS);
+        assert_eq!(crate::dns::transport::QUERY_BUDGET_TIMEOUTS, RESOLVER_SENDS);
+        assert_eq!(RESOLVER_SENDS, 2);
+    }
+
+    /// Pins what hickory's `attempts` means, which every DNS budget rests
+    /// on: it is the number of re-sends after the first send. With
+    /// `attempts = 2` — read as "two sends" — a lookup was sent three times
+    /// and took three timeouts where the comments and budgets assumed two.
+    ///
+    /// The servers count the queries they see. One answers SERVFAIL at
+    /// once, so no timer is involved; one never answers, with a timeout
+    /// shorter than hickory's 333 ms datagram-retransmission floor, so each
+    /// send is exactly one datagram.
+    #[tokio::test]
+    async fn a_lookup_without_an_answer_is_sent_twice_in_all() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn counting(reply: fn() -> MockReply) -> (u16, Arc<AtomicUsize>) {
+            let queries = Arc::new(AtomicUsize::new(0));
+            let seen = queries.clone();
+            let port = spawn_mock_dns_fn(move |_, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                reply()
+            })
+            .await;
+            (port, queries)
+        }
+        let timeout = Duration::from_millis(200);
+        let resolver = |port| {
+            DnsResolver::new()
+                .with_timeout(timeout)
+                .allowing_private_hosts()
+                .with_port(port)
+        };
+
+        let (port, queries) = counting(|| MockReply::Rcode(ResponseCode::ServFail)).await;
+        resolver(port)
+            .resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect_err("SERVFAIL is not an answer");
+        assert_eq!(queries.load(Ordering::SeqCst), RESOLVER_SENDS as usize);
+
+        let (port, queries) = counting(|| MockReply::NoReply).await;
+        let started = Instant::now();
+        resolver(port)
+            .resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect_err("a silent server is not an answer");
+        assert_eq!(queries.load(Ordering::SeqCst), RESOLVER_SENDS as usize);
+        // Each send waits out its own full timeout.
+        assert!(started.elapsed() >= timeout * RESOLVER_SENDS);
+
+        // A negative answer is an answer: it is not sent again.
+        let (port, queries) = counting(|| MockReply::NxDomain).await;
+        let records = resolver(port)
+            .resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect("NXDOMAIN folds to an empty list");
+        assert!(records.is_empty());
+        assert_eq!(queries.load(Ordering::SeqCst), 1);
     }
     use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -2566,7 +2726,7 @@ mod tests {
         // Regression: normalize_domain's port-strip heuristic mangled IPv6
         // literals (the trailing `:1111` group looks like a `:port`), so IPv6
         // reverse lookups failed with "Invalid domain name" before ever
-        // reaching resolve_ptr. PTR queries for IP literals must bypass domain
+        // reaching `ptr_query_name`. PTR queries for IP literals must bypass domain
         // normalization.
         let out = prepare_query("2606:4700:4700::1111", RecordType::PTR).unwrap();
         assert_eq!(out, "2606:4700:4700::1111");
@@ -4129,7 +4289,8 @@ mod tests {
     #[tokio::test]
     async fn mock_timeout_errors_and_classifies_unknown() {
         let port = spawn_mock_dns(MockMode::Ignore).await;
-        // Short timeout keeps the test fast: 2 attempts × 200ms ≈ 400ms.
+        // Short timeout keeps the test fast: the lookup is sent twice
+        // (`RESOLVER_SENDS`), each send waiting out 200ms ≈ 400ms.
         let resolver = DnsResolver::new()
             .with_timeout(Duration::from_millis(200))
             .allowing_private_hosts()
@@ -4231,11 +4392,66 @@ mod tests {
         assert!(a.failed_types.is_empty());
     }
 
+    /// Regression: `query_server` and the uncached resolve prepared the
+    /// name they were given, which compare, propagation and follow had
+    /// already prepared. An absolute single label (`com.`) comes out of
+    /// preparation without its dot and is refused as a bare label the
+    /// second time, so every server "failed" with an invalid-domain error;
+    /// `localhost.` failed in `query_server` even on its own, through the
+    /// branch that answers special-use names. A prepared name is now used
+    /// as it is.
+    #[tokio::test]
+    async fn an_absolute_single_label_is_prepared_only_once() {
+        use crate::dns::test_support::{a_rdata, spawn_mock_dns_fn, MockReply};
+
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "com" => MockReply::Answer(vec![a_rdata([192, 0, 2, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let resolver = mock_dns_resolver(port);
+
+        let tld = prepare_query("com.", RecordType::A).unwrap();
+        assert_eq!(tld, "com");
+        // What a second preparation would do to it.
+        assert!(prepare_query(&tld, RecordType::A).is_err());
+
+        let reply = resolver
+            .query_server(&tld, RecordType::A, "127.0.0.1")
+            .await
+            .expect("a prepared single label is a valid query");
+        let ServerReply::Response(result) = reply else {
+            panic!("the mock answers: {reply:?}");
+        };
+        assert_eq!(result.name, "com");
+        assert_eq!(result.records().count(), 1);
+
+        let records = resolver
+            .resolve_uncached_prepared(&tld, RecordType::A, Some("127.0.0.1"))
+            .await
+            .expect("a prepared single label resolves");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, "com");
+
+        // Answered by the resolver itself; nothing is sent.
+        let localhost = prepare_query("localhost.", RecordType::A).unwrap();
+        let reply = resolver
+            .query_server(&localhost, RecordType::A, "127.0.0.1")
+            .await
+            .expect("localhost. is answered locally");
+        let ServerReply::Response(result) = reply else {
+            panic!("a local answer is a response: {reply:?}");
+        };
+        assert!(result.answered_locally);
+        assert_eq!(result.records().count(), 1);
+    }
+
     #[tokio::test]
     async fn mock_query_server_any_keeps_partial_failures_apart_from_silence() {
         let port = partly_silent_zone().await;
+        let name = prepare_query("www.seer.test", RecordType::ANY).unwrap();
         let reply = short_resolver(port)
-            .query_server("www.seer.test", RecordType::ANY, "127.0.0.1")
+            .query_server(&name, RecordType::ANY, "127.0.0.1")
             .await
             .unwrap();
         let ServerReply::Response(result) = reply else {
@@ -4248,7 +4464,7 @@ mod tests {
         // No sub-query answered: the server is silent, not empty.
         let silent = spawn_mock_dns(MockMode::Ignore).await;
         let reply = short_resolver(silent)
-            .query_server("www.seer.test", RecordType::ANY, "127.0.0.1")
+            .query_server(&name, RecordType::ANY, "127.0.0.1")
             .await
             .unwrap();
         assert!(
@@ -4305,9 +4521,9 @@ mod tests {
     }
 
     /// Regression: a nameserver given by hostname was resolved with no
-    /// deadline of its own, so the bootstrap lookup's retransmissions
-    /// (`attempts`) ran on before any query was sent. It is held to one
-    /// timeout.
+    /// deadline of its own, so the bootstrap lookup's re-send
+    /// (`RESOLVER_SENDS`) ran on before any query was sent. It is held to
+    /// one timeout.
     #[tokio::test]
     async fn a_nameserver_hostname_lookup_is_held_to_one_timeout() {
         use crate::dns::test_support::{spawn_mock_dns_fn, MockReply};
@@ -4334,7 +4550,7 @@ mod tests {
             };
             let elapsed = started.elapsed();
             assert!(err.to_string().contains("ns.bootstrap.test"), "{err}");
-            // Two attempts took at least two timeouts.
+            // Both sends would have taken at least two timeouts.
             assert!(elapsed < timeout * 2 - timeout / 5, "took {elapsed:?}");
         }
     }

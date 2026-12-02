@@ -18,18 +18,19 @@ def _too_many():
 
 
 @pytest.mark.parametrize(
-    "func, args",
+    "func",
     [
-        (lambda d: seer.bulk_lookup(d), None),
-        (lambda d: seer.bulk_whois(d), None),
-        (lambda d: seer.bulk_dig(d), None),
-        (lambda d: seer.bulk_status(d), None),
-        (lambda d: seer.bulk_ssl(d), None),
-        (lambda d: seer.bulk_propagation(d), None),
-        (lambda d: seer.bulk_availability(d), None),
+        seer.bulk_lookup,
+        seer.bulk_whois,
+        seer.bulk_dig,
+        seer.bulk_status,
+        seer.bulk_ssl,
+        seer.bulk_propagation,
+        seer.bulk_availability,
+        seer.bulk_info,
     ],
 )
-def test_bulk_rejects_too_many_domains(func, args):
+def test_bulk_rejects_too_many_domains(func):
     with pytest.raises(ValueError):
         func(_too_many())
 

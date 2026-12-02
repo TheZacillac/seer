@@ -1,0 +1,9 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_availability (& fixture_availability_likely_available())
+---
+## Availability: maybe.example
+
+- **Result**: **MAY BE AVAILABLE**
+- **Confidence**: medium
+- **Method**: dns_nxdomain

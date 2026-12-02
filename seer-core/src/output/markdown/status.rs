@@ -14,6 +14,8 @@ impl MarkdownFormatter {
                 "HTTP Status",
                 format!("`{}` ({})", status, MdSafe(status_text)),
             );
+        } else if let Some(cause) = status_check_error(response, "http") {
+            b.raw("HTTP Status", check_failed(Some(MdSafe(cause))));
         }
         b.opt("Site Title", &response.title);
 
@@ -37,7 +39,12 @@ impl MarkdownFormatter {
             b.date("Valid From", Some(cert.valid_from));
             b.raw("Expires", expiry(cert.valid_until, cert.days_until_expiry));
         } else {
-            b.push("*Not available (HTTPS may not be configured)*".to_string());
+            // The guess is only for a probe that recorded no cause. A cause
+            // is remote text, so it is not wrapped in emphasis it could close.
+            match status_check_error(response, "ssl") {
+                Some(cause) => b.push(check_failed(Some(MdSafe(cause)))),
+                None => b.push("*Not available (HTTPS may not be configured)*".to_string()),
+            }
         }
 
         if let Some(ref caa) = response.caa {
@@ -66,7 +73,10 @@ impl MarkdownFormatter {
             b.code_list("IPv6 (AAAA)", &dns.aaaa_records);
             b.code_list("Nameservers", &dns.nameservers);
         } else {
-            b.push("*Check failed*".to_string());
+            match status_check_error(response, "dns") {
+                Some(cause) => b.push(check_failed(Some(MdSafe(cause)))),
+                None => b.push(format!("*{}*", check_failed(None::<&str>))),
+            }
         }
 
         output.join("\n")

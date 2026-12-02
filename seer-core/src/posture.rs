@@ -149,12 +149,17 @@ pub struct DmarcPolicy {
 /// policy file and is not fetched here to avoid an outbound SSRF surface).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MtaStsPolicy {
+    /// A `v=STSv1` record is published (usable or not).
     pub present: bool,
+    /// The record, when exactly one is published.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<String>,
-    /// The policy `id=` from the TXT record (changes when the policy updates).
+    /// The policy `id=` from the TXT record (changes when the policy
+    /// updates). `None` when the record has none or it is not valid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// `Present` only for exactly one record with a valid `id=`: senders
+    /// treat anything else as no policy (RFC 8461 §3.1), which is `Absent`.
     pub verdict: PostureVerdict,
 }
 
@@ -329,8 +334,9 @@ fn has_version_tag(record: &str, tag: &str, allow_semicolon: bool) -> bool {
 enum Selection<'a> {
     None,
     One(&'a str),
-    /// More than one — SPF evaluation is a permerror (RFC 7208 §4.5) and
-    /// DMARC is not applied at all (RFC 7489 §6.6.3).
+    /// More than one — SPF evaluation is a permerror (RFC 7208 §4.5), and
+    /// DMARC (RFC 7489 §6.6.3), MTA-STS (RFC 8461 §3.1) and TLS-RPT
+    /// (RFC 8460 §3) are not applied at all.
     Multiple(usize),
 }
 
@@ -839,27 +845,70 @@ pub(crate) fn dmarc_from_records(domain: &str, at: &str, txts: &[&str]) -> Dmarc
     build_dmarc(domain, &DmarcDiscovery::Found(source)).policy
 }
 
-fn build_mta_sts(txt: &TxtLookup) -> MtaStsPolicy {
-    let absent = |verdict| MtaStsPolicy {
-        present: false,
-        record: None,
-        id: None,
-        verdict,
+/// An MTA-STS `id=` is 1–32 letters and digits (RFC 8461 §3.1).
+fn valid_mta_sts_id(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Assembles the MTA-STS policy from the TXT set at `_mta-sts.<domain>`.
+/// Senders treat several records, or one without a valid `id=`, as no
+/// MTA-STS policy at all (RFC 8461 §3.1).
+fn build_mta_sts(txt: &TxtLookup) -> Assessed<MtaStsPolicy> {
+    let assessed = |present, record: Option<&str>, id, verdict, note: Option<String>| Assessed {
+        policy: MtaStsPolicy {
+            present,
+            record: record.map(str::to_string),
+            id,
+            verdict,
+        },
+        notes: note.into_iter().collect(),
     };
     let Ok(txt) = txt else {
-        return absent(PostureVerdict::Unknown);
+        return assessed(
+            false,
+            None,
+            None,
+            PostureVerdict::Unknown,
+            Some("MTA-STS lookup failed — its state is unknown.".to_string()),
+        );
     };
-    match txt.iter().find(|t| has_version_tag(t, "v=STSv1", true)) {
-        Some(record) => {
-            let tags = parse_tag_value(record);
-            MtaStsPolicy {
-                present: true,
-                id: tags.get("id").cloned(),
-                record: Some(record.clone()),
-                verdict: PostureVerdict::Present,
+    match select(txt, "v=STSv1", true) {
+        Selection::None => assessed(
+            false,
+            None,
+            None,
+            PostureVerdict::Absent,
+            Some("MTA-STS is not configured — SMTP is vulnerable to downgrade.".to_string()),
+        ),
+        Selection::Multiple(count) => assessed(
+            true,
+            None,
+            None,
+            PostureVerdict::Absent,
+            Some(format!(
+                "{count} MTA-STS records — senders assume no MTA-STS policy when more than \
+                 one is published (RFC 8461 §3.1). Publish exactly one."
+            )),
+        ),
+        Selection::One(record) => {
+            match parse_tag_value(record)
+                .remove("id")
+                .filter(|id| valid_mta_sts_id(id))
+            {
+                Some(id) => assessed(true, Some(record), Some(id), PostureVerdict::Present, None),
+                None => assessed(
+                    true,
+                    Some(record),
+                    None,
+                    PostureVerdict::Absent,
+                    Some(
+                        "MTA-STS record has no valid id= (1–32 letters and digits) — senders \
+                         assume no MTA-STS policy (RFC 8461 §3.1)."
+                            .to_string(),
+                    ),
+                ),
             }
         }
-        None => absent(PostureVerdict::Absent),
     }
 }
 
@@ -999,7 +1048,7 @@ fn build_dane(tlsa: &TlsaSets) -> DanePolicy {
 fn build_notes(
     spf: &Assessed<SpfPolicy>,
     dmarc: &Assessed<DmarcPolicy>,
-    mta_sts: &MtaStsPolicy,
+    mta_sts: &Assessed<MtaStsPolicy>,
     tls_rpt: &Assessed<TlsRptPolicy>,
     bimi: &BimiPolicy,
     dane: &DanePolicy,
@@ -1007,13 +1056,7 @@ fn build_notes(
 ) -> Vec<String> {
     let mut notes = dmarc.notes.clone();
     notes.extend(spf.notes.iter().cloned());
-    let mta_sts_note = match mta_sts.verdict {
-        PostureVerdict::Absent => {
-            Some("MTA-STS is not configured — SMTP is vulnerable to downgrade.")
-        }
-        PostureVerdict::Unknown => Some("MTA-STS lookup failed — its state is unknown."),
-        _ => None,
-    };
+    notes.extend(mta_sts.notes.iter().cloned());
     let bimi_note = (bimi.verdict == PostureVerdict::Unknown)
         .then_some("BIMI lookup failed — its state is unknown.");
     let dane_note = match dane.verdict {
@@ -1026,17 +1069,18 @@ fn build_notes(
         _ => None,
     };
     notes.extend(
-        [mta_sts_note, bimi_note, dane_note]
+        [bimi_note, dane_note]
             .into_iter()
             .flatten()
             .map(str::to_string),
     );
     notes.extend(tls_rpt.notes.iter().cloned());
-    // Reporting only matters once there is a policy to report on.
+    // Reporting only matters once there is a policy to report on — one
+    // senders apply, not an MTA-STS record they ignore.
     let smtp_dane = dane.records.iter().any(|r| r.scope.starts_with("_25._tcp"));
     if tls_rpt.policy.verdict == PostureVerdict::Absent
         && !tls_rpt.policy.present
-        && (mta_sts.present || smtp_dane)
+        && (mta_sts.policy.verdict == PostureVerdict::Present || smtp_dane)
     {
         notes.push(
             "TLS-RPT is not configured — MTA-STS/DANE delivery failures go unreported.".to_string(),
@@ -1520,7 +1564,7 @@ pub async fn lookup_email_posture(
         domain,
         spf: spf.policy,
         dmarc: dmarc.policy,
-        mta_sts,
+        mta_sts: mta_sts.policy,
         tls_rpt: tls_rpt.policy,
         bimi,
         dane,
@@ -1787,7 +1831,7 @@ mod tests {
         assert_eq!(bimi.logo_url.as_deref(), Some("https://x.com/logo.svg"));
         assert_eq!(bimi.authority_url.as_deref(), Some("https://x.com/vmc.pem"));
 
-        let mta = build_mta_sts(&Ok(vec!["v=STSv1; id=20240101T000000".into()]));
+        let mta = build_mta_sts(&Ok(vec!["v=STSv1; id=20240101T000000".into()])).policy;
         assert!(mta.present);
         assert_eq!(mta.id.as_deref(), Some("20240101T000000"));
         assert_eq!(mta.verdict, PostureVerdict::Present);
@@ -1866,6 +1910,65 @@ mod tests {
         assert_eq!(
             posture.mx,
             MailExchangers::Hosts(vec!["mx1.mail.test".into(), "mx2.mail.test".into()])
+        );
+    }
+
+    /// RFC 8461 §3.1: several `v=STSv1` records, or one that is not valid
+    /// (no `id=`, or an `id=` outside 1–32 letters and digits), mean the
+    /// domain has no MTA-STS policy. Both were graded `present`.
+    #[test]
+    fn mta_sts_needs_exactly_one_record_with_a_valid_id() {
+        let build = |txts: &[&str]| build_mta_sts(&Ok(strings(txts)));
+
+        let ok = build(&["unrelated", "v=STSv1; id=20240101T000000;"]);
+        assert_eq!(ok.policy.verdict, PostureVerdict::Present);
+        assert_eq!(ok.policy.id.as_deref(), Some("20240101T000000"));
+        assert!(ok.notes.is_empty());
+
+        let none = build(&["v=spf1 -all"]);
+        assert!(!none.policy.present);
+        assert_eq!(none.policy.verdict, PostureVerdict::Absent);
+        assert!(none.notes[0].contains("not configured"), "{:?}", none.notes);
+
+        let too_long = format!("v=STSv1; id={}", "a".repeat(33));
+        for txts in [
+            &["v=STSv1; id=1", "v=STSv1; id=2"][..],
+            &["v=STSv1;"],
+            &["v=STSv1; id="],
+            &["v=STSv1; id=2024-01-01"],
+            &[too_long.as_str()],
+        ] {
+            let ignored = build(txts);
+            assert!(ignored.policy.present, "{txts:?}");
+            assert_eq!(ignored.policy.verdict, PostureVerdict::Absent, "{txts:?}");
+            assert_eq!(ignored.policy.id, None, "{txts:?}");
+            assert_eq!(ignored.notes.len(), 1, "{txts:?}");
+            assert!(ignored.notes[0].contains("RFC 8461"), "{:?}", ignored.notes);
+        }
+        // The one record is quoted; of several, none is "the" record.
+        let lone = build(&["v=STSv1;"]);
+        assert_eq!(lone.policy.record.as_deref(), Some("v=STSv1;"));
+        let several = build(&["v=STSv1; id=1", "v=STSv1; id=2"]);
+        assert_eq!(several.policy.record, None);
+
+        let failed = build_mta_sts(&Err("timeout".into()));
+        assert_eq!(failed.policy.verdict, PostureVerdict::Unknown);
+        assert!(failed.notes[0].contains("lookup failed"));
+
+        // An ignored MTA-STS record is no policy for TLS-RPT to report on.
+        let notes = build_notes(
+            &build_spf(&[], &SpfFollowUp::default()),
+            &build_dmarc("x.test", &DmarcDiscovery::NotFound),
+            &lone,
+            &build_tls_rpt(&Ok(Vec::new())),
+            &build_bimi(&Ok(Vec::new())),
+            &build_dane(&TlsaSets::default()),
+            &[],
+        );
+        assert!(!notes.iter().any(|n| n.contains("TLS-RPT")), "{notes:?}");
+        assert!(
+            !notes.iter().any(|n| n.contains("not configured")),
+            "{notes:?}"
         );
     }
 

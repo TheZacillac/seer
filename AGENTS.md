@@ -204,10 +204,16 @@ informational coverage. Python test failures block merges like Rust ones.
 ### Behavior
 
 - **Retry boundary.** WHOIS and RDAP retry via `retry.rs`. `dns/`,
-  `status/`, `ssl.rs`/`tls.rs`, `http.rs` are single-attempt on purpose —
-  health probes must not retry-mask flakiness. Failing over to the next
-  address/server is allowed; re-sending the same query is not. One
-  deliberate exception: `resolver::lookup_with_tcp_fallback` asks once
+  `status/`, `ssl.rs`/`tls.rs`, `http.rs` add no retry of their own, on
+  purpose — health probes must not retry-mask flakiness. Failing over to
+  the next address/server is allowed; re-sending the same query is not.
+  Two deliberate exceptions. `resolve()` goes through hickory-resolver,
+  which sends a lookup that ended without an answer (timeout, I/O error,
+  SERVFAIL — never NXDOMAIN/NODATA) once more: two sends in all, each under
+  a full DNS timeout. That is `resolver::RESOLVER_ATTEMPTS = 1` — hickory's
+  `attempts` counts re-sends, not sends — and a test pins the count;
+  `query()`/dig, trace, compare and propagation send each query to each
+  server once. And `resolver::lookup_with_tcp_fallback` asks once
   more over TCP when a lookup ends truncated (RFC 7766 §5), because
   hickory-resolver 0.26.3–0.26.4 can abandon a truncated answer without doing so.
   It is a protocol step, not a retry — keep it to that single TCP query,
@@ -364,8 +370,9 @@ step). The tables:
   only keyed callers may have. Don't add a response path that sends a
   keyed success with a bare `max-age`.
 - **seer-server's fan-out routes share the default deadline.** Only the
-  audit has its own. `/subdomains`, `/takeover` and `/confusables` can hit
-  `request_timeout_secs` when CT logs are slow; that is a 504 with every
+  audit has its own. `/subdomains` and `/takeover` can hit
+  `request_timeout_secs` when CT logs are slow, `/confusables` when
+  registries are (one lookup per candidate); that is a 504 with every
   slot returned, not a bug.
 - **seer-server mirrors seer-api's paths and JSON, not its edge:**
   validation failures are 400 (FastAPI: 422), and there is no server-side

@@ -112,7 +112,8 @@ impl WebhookClient {
     /// * `Err(SeerError::JsonError)` - payload failed to serialize
     /// * `Err(SeerError::HttpError)` - endpoint answered non-2xx (the error
     ///   names the status; the response body is untrusted and never read)
-    /// * `Err(SeerError::ReqwestError)` - transport failure (connect/timeout)
+    /// * `Err(SeerError::Timeout)` - the delivery ran out of time
+    /// * `Err(SeerError::ReqwestError)` - any other transport failure (connect)
     ///
     /// No error carries the URL: webhook URLs routinely embed a secret token
     /// in the path or query.
@@ -412,12 +413,13 @@ mod tests {
             .post_json(&format!("{}/hook", server.uri()), &serde_json::json!({}))
             .await
             .unwrap_err();
-        match err {
-            SeerError::ReqwestError { transient, .. } => {
-                assert!(transient, "timeouts must classify as transient");
-            }
-            other => panic!("expected ReqwestError from timeout, got {other:?}"),
-        }
+        // Regression: a reqwest timeout arrived as `ReqwestError`, so it was
+        // categorised Upstream (502) where every other timeout is 504.
+        assert!(matches!(err, SeerError::Timeout(_)), "got {err:?}");
+        assert_eq!(err.category(), crate::error::ErrorCategory::Timeout);
+        assert!(crate::retry::is_retryable(&err));
+        // The URL (webhook URLs embed tokens) must not ride along.
+        assert!(!err.to_string().contains("/hook"), "got {err}");
     }
 
     /// Regression: reqwest's transport-error text carries the request URL,

@@ -3,7 +3,7 @@
 An adversarial WHOIS or RDAP response could nest `serde_json::Value`
 deeply enough to overflow the thread stack during conversion, which
 aborts the Python process unrecoverably. The cap in `json_to_python`
-surfaces the failure as a catchable `ValueError` instead.
+surfaces the failure as a catchable `seer.UpstreamError` instead.
 
 The test hook `_json_to_python_nested_for_test(depth)` is a
 `#[pyfunction]` that builds a `depth`-deep nested array inside Rust and

@@ -107,6 +107,11 @@ impl BulkState {
     /// Append a result row (called from `App::update` on `Msg::BulkStep`).
     pub fn push(&mut self, r: BulkResult) {
         self.rows.push(r);
+        // Following the tail, the new row is now the one under the detail;
+        // a scroll kept from a longer row would leave the panel blank.
+        if self.selected.is_none() {
+            self.detail_scroll = 0;
+        }
     }
 
     /// Count of successful / failed rows in the current run.
@@ -258,6 +263,24 @@ mod tests {
             data: None,
             error: None,
             duration_ms: 5,
+        }
+    }
+
+    /// A row with enough detail lines to page through.
+    fn long(domain: &str) -> BulkResult {
+        BulkResult {
+            data: Some(seer_core::bulk::BulkResultData::Dns(vec![
+                seer_core::DnsRecord {
+                    name: "a.com".into(),
+                    record_type: seer_core::RecordType::A,
+                    ttl: 300,
+                    data: seer_core::dns::RecordData::A {
+                        address: "192.0.2.1".into(),
+                    },
+                };
+                4
+            ])),
+            ..make_lookup_result(domain)
         }
     }
 
@@ -570,21 +593,6 @@ mod tests {
     #[test]
     fn page_keys_scroll_the_open_detail_and_reset_on_move() {
         let mut s = BulkState::default();
-        // Rows with enough detail lines to page through.
-        let long = |domain: &str| BulkResult {
-            data: Some(seer_core::bulk::BulkResultData::Dns(vec![
-                seer_core::DnsRecord {
-                    name: "a.com".into(),
-                    record_type: seer_core::RecordType::A,
-                    ttl: 300,
-                    data: seer_core::dns::RecordData::A {
-                        address: "192.0.2.1".into(),
-                    },
-                };
-                4
-            ])),
-            ..make_lookup_result(domain)
-        };
         s.rows.push(long("a.com"));
         s.rows.push(long("b.com"));
         // Closed detail: PgDn is not the pane's.
@@ -614,5 +622,34 @@ mod tests {
             s.handle_key(key(KeyCode::PageDown), None);
         }
         assert!(s.detail_scroll <= 1, "scrolled to {}", s.detail_scroll);
+    }
+
+    /// Regression: while following the tail, a new row replaced the one
+    /// under the open detail but kept its scroll offset, so a shorter row
+    /// (a failure is two lines) rendered as an empty panel.
+    #[test]
+    fn a_new_tail_row_resets_the_detail_scroll() {
+        let mut s = BulkState::default();
+        s.push(long("a.com"));
+        s.handle_key(key(KeyCode::Char('v')), None);
+        s.handle_key(key(KeyCode::PageDown), None);
+        s.handle_key(key(KeyCode::PageDown), None);
+        assert_eq!(s.detail_scroll, 2 * DETAIL_PAGE);
+        assert!(s.selected.is_none(), "still following the tail");
+        s.push(BulkResult {
+            success: false,
+            error: Some("Invalid domain name".into()),
+            ..make_lookup_result("bad..name")
+        });
+        assert_eq!(s.detail_scroll, 0);
+
+        // A pinned selection keeps its row, so its scroll stays put.
+        s.push(long("b.com"));
+        s.handle_key(key(KeyCode::Char('k')), None);
+        s.handle_key(key(KeyCode::Char('j')), None);
+        s.handle_key(key(KeyCode::PageDown), None);
+        assert_eq!(s.detail_scroll, DETAIL_PAGE);
+        s.push(make_lookup_result("c.com"));
+        assert_eq!(s.detail_scroll, DETAIL_PAGE);
     }
 }

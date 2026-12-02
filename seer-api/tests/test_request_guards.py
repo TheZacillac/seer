@@ -189,6 +189,28 @@ def test_dns_rebinding_without_key_is_refused(monkeypatch, path):
     assert "Host" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("host", ["[", "[foo]:8000"])
+def test_malformed_host_is_refused_not_a_server_error(monkeypatch, host):
+    """Regression: `urlsplit` raises on an unbalanced or non-address bracketed
+    host, and the ValueError escaped the middleware as a 500 with a traceback."""
+    _no_key(monkeypatch)
+    monkeypatch.delenv("SEER_ALLOWED_HOSTS", raising=False)
+    c = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    resp = c.get("/health", headers={"Host": host})
+    assert resp.status_code == 421, (host, resp.text)
+    assert "Host" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("origin", ["http://[", "http://[foo]"])
+def test_malformed_origin_is_refused_not_a_server_error(monkeypatch, origin):
+    """Regression: the same ValueError, reached through the Origin guard."""
+    _no_key(monkeypatch)
+    c = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    resp = c.get("/health", headers={"Origin": origin})
+    assert resp.status_code == 403, (origin, resp.text)
+    assert "cross-origin" in resp.json()["detail"]
+
+
 @pytest.mark.parametrize("host", ["localhost:8000", "127.0.0.1:8000", "[::1]:8000", "localhost"])
 def test_loopback_host_is_served_without_key(monkeypatch, host):
     _no_key(monkeypatch)

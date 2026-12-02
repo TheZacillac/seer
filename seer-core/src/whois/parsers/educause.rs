@@ -220,7 +220,10 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
         registrar: has_data.then(|| "EDUCAUSE".to_string()),
         registrant: registrant.clone(),
         organization: registrant,
-        registrant_country: has_data.then(|| "US".to_string()),
+        // registrant_country is not inferred from the TLD: .edu holders
+        // include institutions outside the US, and the reply states no
+        // country as a field.
+        registrant_country: None,
         admin_name,
         admin_email,
         admin_phone,
@@ -365,10 +368,11 @@ Domain expires:             31-Jul-2027"#;
     }
 
     #[test]
-    fn test_educause_parser_country() {
+    fn country_is_not_inferred_from_the_tld() {
+        // Regression: every .edu record with data claimed "US".
         let result = parse("uw.edu", "whois.educause.edu", SAMPLE_EDUCAUSE_RESPONSE);
 
-        assert_eq!(result.registrant_country, Some("US".to_string()));
+        assert_eq!(result.registrant_country, None);
     }
 
     #[test]

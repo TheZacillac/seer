@@ -1,0 +1,8 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_availability (& fixture_availability_inconclusive())
+---
+refused.example: [1;91mUNKNOWN[0m
+  [1;96mConfidence[0m: [1;91mnone[0m
+  [1;96mMethod[0m: [97minconclusive[0m
+  [1;96mDetails[0m: [97mThe registry refused the query[0m

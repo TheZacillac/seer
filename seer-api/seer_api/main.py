@@ -19,7 +19,7 @@ from slowapi.errors import RateLimitExceeded
 from starlette.routing import Route
 
 from . import __version__
-from ._env import env_int
+from ._env import env_int, rate_limit_storage_uri
 from .limiting import get_client_ip, limiter
 from .mcp.server import mcp as mcp_server
 from .mcp.server import rate_limiter as mcp_rate_limiter
@@ -200,11 +200,19 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _header_host(value: str) -> str:
-    """Lowercased hostname of an Origin/Host header value, or '' if absent."""
+    """Lowercased hostname of an Origin/Host header value, or '' if it has none.
+
+    A value ``urlsplit`` cannot parse (``[``, ``[foo]:8000``, ``http://[``)
+    has no hostname either: left to raise, the ``ValueError`` escaped the
+    middleware as a 500 where the guards answer 421 / 403.
+    """
     if not value:
         return ""
-    parsed = urlsplit(value if "://" in value else "//" + value)
-    return (parsed.hostname or "").lower()
+    try:
+        hostname = urlsplit(value if "://" in value else "//" + value).hostname
+    except ValueError:
+        return ""
+    return (hostname or "").lower()
 
 
 def _origin_allowed(origin: str, allowed: list[str]) -> bool:
@@ -416,7 +424,7 @@ async def lifespan(_app: FastAPI):
     # multiprocessing, as it does its single --reload worker; gunicorn forks),
     # so those deployments are not caught. Documented in the READMEs rather
     # than guessed at from argv or the process tree.
-    storage_uri = os.environ.get("SEER_RATE_LIMIT_STORAGE", "memory://")
+    storage_uri = rate_limit_storage_uri()
     # WEB_CONCURRENCY wins; UVICORN_WORKERS is the fallback; default 1. A
     # non-integer (e.g. the PaaS convention WEB_CONCURRENCY=auto) raises a clear
     # RuntimeError here instead of an opaque ValueError traceback (issue #50).

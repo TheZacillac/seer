@@ -74,7 +74,8 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   `SEER_RATE_LIMIT_STORAGE=redis://...` whenever more than one process
   serves the API: on the default in-memory store each worker keeps its own
   budget, multiplying every rate limit by the worker count. The server
-  refuses to start on `memory://` when the worker count is visible to it —
+  refuses to start on `memory://` (a blank `SEER_RATE_LIMIT_STORAGE` counts
+  as unset, so it is `memory://` too) when the worker count is visible to it —
   `WEB_CONCURRENCY>1` (which `seer-api`, `uvicorn` and `gunicorn` all use as
   their worker count) or `UVICORN_WORKERS>1`. **A count given any other way
   is invisible to the app and is not caught**: `uvicorn seer_api.main:app
@@ -147,6 +148,19 @@ timeout (including `SEER_REQUEST_TIMEOUT`), `500` anything else. A bulk
 stream that fails or outlives `SEER_REQUEST_TIMEOUT` ends with an `error`
 event.
 
+Input the edge rejects before any lookup runs — a domain over 253
+characters, a record type that is not upper-case letters and digits
+(`/dns/example.com/a`), an out-of-range number, a malformed bulk body — is
+`422`, and there `detail` is a list, one `{"loc": [...], "msg": "...",
+"type": "..."}` object per problem, not a string. `400` is input that
+passed those checks and was refused afterwards.
+
+The request guards answer before routing, each with a string `detail`:
+`401` a missing or wrong `SEER_API_KEY`, `403` a cross-origin browser
+request, `413` a body over 64 KiB, `421` a `Host` the keyless API
+does not serve, and `503` a keyless request arriving on a non-loopback
+interface (see [Deployment defaults](#deployment-defaults)).
+
 A *hostname* that resolves to a reserved address is refused by seer-core
 when it connects, and answered exactly like a hostname that does not
 resolve (`ssl`: `502 SSL inspection failed`; `status`: a report whose
@@ -204,6 +218,13 @@ counted per route — requests for different domains on the same route share
 one budget, and an operation's `/bulk` and `/bulk/stream` routes share one
 budget between them. A limit is per route, not per argument: `/subdomains`
 is sized for its heavier `resolve=true` fan-out.
+
+A client is its socket address, or — only when that address is listed in
+`SEER_TRUSTED_PROXY_IPS` and `SEER_TRUST_PROXY` is on — the rightmost
+`X-Forwarded-For` entry that is not itself a trusted proxy (if that entry
+is not an IP address, the proxy's own address is used). IPv6 clients are
+counted by /64, and an IPv4-mapped address (`::ffff:10.0.0.1`) is the IPv4
+address it stands for, in the trusted-proxy list too.
 
 The expensive MCP tools carry the same limits as their REST routes
 (`seer_subdomains` and `seer_audit` get `5/minute`, like `/subdomains` and
@@ -356,7 +377,7 @@ limiting, SSRF guards) is mapped in the repository's
 |-------|-------|
 | Max domains per request | 100 |
 | Max concurrency | 50 |
-| Default concurrency | 10 |
+| Default concurrency | 10 (bulk propagation: 5) |
 | Concurrent bulk jobs per worker (`SEER_MAX_CONCURRENT_BULK`) | 8 |
 
 Every bulk job — a `/bulk` or `/bulk/stream` request, or an MCP

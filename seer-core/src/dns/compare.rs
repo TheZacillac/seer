@@ -1,3 +1,28 @@
+//! `compare`: one name and record type as two nameservers answer it.
+//!
+//! [`DnsComparator::compare`] sends the query to both servers at once and
+//! returns a [`DnsComparison`]: each server's [`ServerResult`], the record
+//! values only one of them has, the ones they share, and whether they
+//! match.
+//!
+//! - **The name is prepared and checked once**, up front (the resolver's
+//!   `prepare_query` and `wire_query_name`), so a bad name or a bare-domain
+//!   SRV query is one error rather than two failed servers.
+//! - **Each server is asked directly and once** (the resolver's
+//!   `query_server`: no cache, no wildcard probe), so the comparison sees
+//!   the response as sent — status, CNAME chain and records — where
+//!   `resolve` would fold NXDOMAIN and NODATA into the same empty list and
+//!   hide the chain.
+//! - **A match needs all of it**: both servers answered without an error,
+//!   with the same outcome (NXDOMAIN and NODATA differ), the same CNAME
+//!   chain and the same record values. A server that did not answer, or
+//!   answered SERVFAIL, REFUSED or a referral, never matches — it has an
+//!   `error`, and the comparison is still returned.
+//! - **Values are compared on `RecordData::comparison_key`** (domain-name
+//!   fields case-folded, case-sensitive data verbatim), while `only_in_a`,
+//!   `only_in_b` and `common` list them as the servers sent them. Owner
+//!   names and TTLs are not compared.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -201,6 +226,7 @@ impl DnsComparator {
         // what was queried: `www.` is kept, and an IPv6 PTR literal is passed
         // through instead of being mangled as `host:port`. A bad name (or a
         // bare-domain SRV query) fails once, here, not as two server errors.
+        // Prepared exactly once: `query_server` takes the prepared name.
         let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
         crate::dns::resolver::wire_query_name(&domain, record_type)?;
 
@@ -224,7 +250,7 @@ impl DnsComparator {
         common.sort();
 
         let mut comparison = DnsComparison {
-            domain,
+            domain: domain.into_string(),
             record_type,
             server_a,
             server_b,
@@ -464,6 +490,34 @@ mod tests {
             .expect("IPv6 PTR literal must be accepted");
         assert_eq!(cmp.domain, "2606:4700:4700::1111");
         assert_eq!(cmp.common, vec!["one.one.one.one.".to_string()]);
+    }
+
+    /// Regression: `compare` prepared the name and the resolver prepared it
+    /// again per server. `com.` is `com` after the first pass and a refused
+    /// bare label in the second, so both servers reported "Invalid domain
+    /// name: com" although `dig com.` worked.
+    #[tokio::test]
+    async fn compare_accepts_an_absolute_single_label() {
+        use crate::dns::test_support::{a_rdata, mock_dns_resolver, spawn_mock_dns_fn, MockReply};
+
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "com" => MockReply::Answer(vec![a_rdata([192, 0, 2, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let comparator = DnsComparator {
+            resolver: mock_dns_resolver(port),
+        };
+
+        let cmp = comparator
+            .compare("com.", RecordType::A, "127.0.0.1", "127.0.0.1")
+            .await
+            .expect("compare com.");
+        assert_eq!(cmp.domain, "com");
+        assert_eq!(cmp.server_a.error, None);
+        assert_eq!(cmp.server_b.error, None);
+        assert!(cmp.matches);
+        assert_eq!(cmp.common, vec!["192.0.2.7".to_string()]);
     }
 
     /// A comparator whose two servers are separate loopback mocks (the port

@@ -2,6 +2,7 @@
 
 use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
 use crate::audit::{AuditReport, CategoryState, CheckStatus};
+use crate::output::audit_gate;
 
 impl MarkdownFormatter {
     pub(super) fn format_audit(&self, report: &AuditReport) -> String {
@@ -23,15 +24,9 @@ impl MarkdownFormatter {
         if !report.complete {
             b.raw("Completeness", "incomplete — some checks did not finish");
         }
-        if let Some(t) = report.fail_under {
-            b.raw(
-                "Gate",
-                format_args!(
-                    "fail under {} — {}",
-                    t.as_str(),
-                    if report.passed { "passed" } else { "failed" }
-                ),
-            );
+        if let Some(gate) = audit_gate(report) {
+            let verdict = if report.passed { "passed" } else { "failed" };
+            b.raw("Gate", format_args!("{gate} — {verdict}"));
         }
         if let Some(diff) = &report.baseline {
             b.raw(

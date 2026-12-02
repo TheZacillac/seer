@@ -1008,14 +1008,16 @@ mod tests {
     /// Global serialization mutex for the tests that share `LOOKUP_INFLIGHT`
     /// or `LOOKUP_CACHE` state (map coalescing, waiter coalescing, cache
     /// clear, poison recovery, drop recovery).
-    /// Running them in parallel creates two races:
-    ///   1. Guard drop uses `try_lock`; if another test holds the mutex, the
-    ///      Drop path skips cleanup → stale entries fail later assertions.
+    /// Running them in parallel lets one test disturb another's state:
+    ///   1. A test that clears the cache or counts in-flight entries sees
+    ///      (or removes) what a concurrent test put there.
     ///   2. Poisoning one test leaves the mutex poisoned for the next test,
     ///      which is handled by `unwrap_or_else` but still disturbs state.
     ///
     /// Per-test unique keys (see `unique_test_key`) prevent entry-level
-    /// collisions; this mutex prevents lock-contention races on Drop.
+    /// collisions; this mutex keeps whole-map operations from interleaving.
+    /// (`InflightGuard::drop` always takes the lock; it no longer uses
+    /// `try_lock`.)
     static INFLIGHT_TEST_SERIAL: Mutex<()> = Mutex::new(());
 
     #[test]

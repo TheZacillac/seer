@@ -5,6 +5,7 @@ use seer_core::RecordType;
 
 use crate::dig_args::{self, DigFlags};
 use crate::tui::lenses;
+use crate::tui::options::OptId;
 use crate::tui::theme::Theme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,10 +125,7 @@ pub fn parse(raw: &str) -> CmdOutcome {
                 lens: head,
                 target: None,
             },
-            [_, _, _, ..] => CmdOutcome::Invalid(
-                "usage: compare <domain> <server-a> <server-b> — set the record type in Options (3)"
-                    .to_string(),
-            ),
+            [_, _, _, ..] => CmdOutcome::Invalid(compare_usage()),
             _ => CmdOutcome::Unknown(line.to_string()),
         };
     }
@@ -178,13 +176,17 @@ pub fn parse(raw: &str) -> CmdOutcome {
     }
 
     // A known lens command (whois, ssl, status, prop, rdap, ...).
-    if lenses::find_by_cmd_or_key(&head).is_some() {
+    if let Some(idx) = lenses::find_by_cmd_or_key(&head) {
         // One target at most: a trailing record type or flag would be
         // dropped without a word, and the lens would run with its defaults.
         if parts.len() > 2 {
-            return CmdOutcome::Invalid(format!(
-                "usage: {head} [domain] — set its other settings in Options (3)"
-            ));
+            // Options is only named when the lens has some to set.
+            let tail = if lenses::lenses()[idx].options.is_empty() {
+                ""
+            } else {
+                " — set its other settings in Options (3)"
+            };
+            return CmdOutcome::Invalid(format!("usage: {head} [domain]{tail}"));
         }
         return CmdOutcome::Lens {
             lens: head,
@@ -227,6 +229,23 @@ fn dig(args: &[&str]) -> CmdOutcome {
         server: args.server,
         trace: args.trace,
     }
+}
+
+/// `compare`'s usage line. It points at Options for the record type only
+/// when the Compare lens has that option; without it the lens compares A.
+fn compare_usage() -> String {
+    let has_type = lenses::find_by_cmd_or_key("compare").is_some_and(|idx| {
+        lenses::lenses()[idx]
+            .options
+            .iter()
+            .any(|o| o.id == OptId::RecordType)
+    });
+    let tail = if has_type {
+        " — set the record type in Options (3)"
+    } else {
+        " (compares A records)"
+    };
+    format!("usage: compare <domain> <server-a> <server-b>{tail}")
 }
 
 #[cfg(test)]
@@ -534,5 +553,47 @@ mod tests {
             }
         );
         assert!(matches!(parse("prop example.com"), CmdOutcome::Lens { .. }));
+    }
+
+    /// Regression: the usage messages sent the user to Options (3) for a
+    /// field the lens does not have (`:prop example.com MX`, then `3`
+    /// answered "no options for Propagation"; Compare has no record type).
+    #[test]
+    fn usage_names_options_only_where_the_lens_has_them() {
+        let usage = |line: &str| match parse(line) {
+            CmdOutcome::Invalid(msg) => msg,
+            other => panic!("{line}: expected a usage error, got {other:?}"),
+        };
+        // Every lens that reaches the generic message: Options is named
+        // exactly when the lens declares some.
+        let mut generic = 0;
+        for lens in lenses::lenses() {
+            let prefix = format!("usage: {} [domain]", lens.cmd);
+            let msg = match parse(&format!("{} example.com extra", lens.cmd)) {
+                CmdOutcome::Invalid(msg) if msg.starts_with(&prefix) => msg,
+                _ => continue, // the command has its own grammar
+            };
+            generic += 1;
+            assert_eq!(
+                msg.contains("Options"),
+                !lens.options.is_empty(),
+                "{}: {msg}",
+                lens.cmd
+            );
+        }
+        assert!(
+            generic > 5,
+            "only {generic} lenses reached the generic usage"
+        );
+        assert_eq!(usage("prop example.com MX"), "usage: prop [domain]");
+        assert_eq!(
+            usage("rdap example.com x"),
+            "usage: rdap [domain] — set its other settings in Options (3)"
+        );
+        // Compare has Server A/B but no record type to point at.
+        assert_eq!(
+            usage("compare example.com 8.8.8.8 1.1.1.1 MX"),
+            "usage: compare <domain> <server-a> <server-b> (compares A records)"
+        );
     }
 }

@@ -1,6 +1,7 @@
 //! Availability lens — big verdict header + KV details.
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use seer_core::output::{availability_label, Emphasis};
 
 use crate::tui::action::LensData;
 use crate::tui::theme::Theme;
@@ -11,14 +12,16 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
     let LensData::Avail(a) = data else {
         return None;
     };
-    // Big verdict header
-    let verdict_color = if a.available {
-        theme.green
-    } else {
-        theme.peach
+    // Big verdict header: the same word and emphasis `avail` and `lookup` print.
+    let (label, emphasis) = availability_label(a.verdict());
+    let verdict_color = match emphasis {
+        Emphasis::Good => theme.green,
+        Emphasis::Neutral => theme.text,
+        Emphasis::Caution => theme.yellow,
+        Emphasis::Bad => theme.red,
     };
     let verdict = Line::from(Span::styled(
-        a.verdict().to_uppercase(),
+        label,
         Style::default()
             .fg(verdict_color)
             .add_modifier(Modifier::BOLD),
@@ -68,5 +71,23 @@ mod tests {
         }));
         let text = render_text(70, 10, |f| render(f, f.area(), &theme, &data));
         assert!(text.contains("available"));
+    }
+
+    /// The header is the shared label, not the raw verdict id
+    /// ("LIKELY_REGISTERED"), so the TUI reads like `avail` and `lookup`.
+    #[test]
+    fn verdict_header_uses_the_shared_label() {
+        let theme = Theme::frappe();
+        let data = LensData::Avail(Box::new(AvailabilityResult {
+            domain: "x.com".into(),
+            available: false,
+            confidence: "medium".into(),
+            method: "dns".into(),
+            details: None,
+            block: None,
+        }));
+        let text = render_text(70, 10, |f| render(f, f.area(), &theme, &data));
+        assert!(text.contains("LIKELY REGISTERED"), "got: {text}");
+        assert!(!text.contains("LIKELY_REGISTERED"), "got: {text}");
     }
 }

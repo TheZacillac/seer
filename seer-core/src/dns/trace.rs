@@ -677,8 +677,9 @@ impl DnsTracer {
     /// lookup or the refused addresses.
     async fn resolve_glueless(&self, host: &Name) -> (Vec<IpAddr>, Vec<String>) {
         let text = name_text(host);
-        // The resolver re-sends a query that timed out (`attempts`), so only
-        // this deadline holds the lookup to one per-query timeout.
+        // The resolver sends a lookup that timed out once more
+        // (`resolver::RESOLVER_SENDS`), so only this deadline holds the
+        // lookup to one per-query timeout.
         let lookup = tokio::time::timeout(self.timeout, self.recursive.lookup_ip(text.as_str()))
             .await
             .unwrap_or(Err(NetError::Timeout));

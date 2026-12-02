@@ -4,7 +4,7 @@ expression: markdown ().format_availability (& fixture_availability())
 ---
 ## Availability: example.com
 
-- **Result**: **TAKEN**
+- **Result**: **LIKELY REGISTERED**
 - **Confidence**: medium
 - **Method**: whois
 - **Details**: WHOIS returned registration data

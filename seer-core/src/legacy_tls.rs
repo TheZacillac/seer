@@ -8,6 +8,12 @@
 //! dropped before any key exchange, so no cryptography from the old
 //! protocols is needed (or linked).
 //!
+//! Only a fatal alert is a refusal. A warning-level alert does not end the
+//! handshake — older servers send `unrecognized_name` that way for an SNI
+//! name they do not serve and then carry on (RFC 6066 §3) — so the probe
+//! reads past up to [`MAX_WARNING_ALERTS`] of them to the record that
+//! settles the offer.
+//!
 //! Two offers per host, run concurrently: "up to 1.1" and "up to 1.0". The
 //! hello carries no `supported_versions` extension, so a server negotiates
 //! down from the offered maximum, and no `TLS_FALLBACK_SCSV`, which would
@@ -35,6 +41,12 @@ const TLS_1_1: u16 = 0x0302;
 
 const RECORD_HANDSHAKE: u8 = 0x16;
 const RECORD_ALERT: u8 = 0x15;
+const ALERT_LEVEL_WARNING: u8 = 1;
+const ALERT_LEVEL_FATAL: u8 = 2;
+/// Warning alerts read past before the reply counts as unusable. One is
+/// what real servers send; the bound keeps a hostile peer from feeding the
+/// probe alerts until its timeout.
+const MAX_WARNING_ALERTS: usize = 2;
 const HANDSHAKE_CLIENT_HELLO: u8 = 0x01;
 const HANDSHAKE_SERVER_HELLO: u8 = 0x02;
 
@@ -104,7 +116,7 @@ impl LegacyTls {
 enum Offer {
     /// A ServerHello naming this version.
     Selected(u16),
-    /// An alert, or the connection closed or reset.
+    /// A fatal alert, or the connection closed or reset.
     Refused,
     /// No connection, no reply in time, or a reply that is not TLS.
     Unknown,
@@ -164,25 +176,44 @@ fn is_hang_up(e: &std::io::Error) -> bool {
     )
 }
 
-/// Reads the reply's record header and, for a handshake record, the six
-/// bytes that carry the message type and the version the server picked.
+/// Reads the reply up to the record that settles the offer: a handshake
+/// record (its first six bytes carry the message type and the version the
+/// server picked) or a fatal alert. Warning alerts are read past, at most
+/// [`MAX_WARNING_ALERTS`] of them; every read is a fixed-size one.
 async fn read_reply(stream: &mut TcpStream) -> std::io::Result<Offer> {
-    let mut record = [0u8; 5];
-    stream.read_exact(&mut record).await?;
-    match record[0] {
-        RECORD_ALERT => Ok(Offer::Refused),
-        RECORD_HANDSHAKE => {
-            // type (1), length (3), server_version (2).
-            let mut head = [0u8; 6];
-            stream.read_exact(&mut head).await?;
-            Ok(if head[0] == HANDSHAKE_SERVER_HELLO {
-                Offer::Selected(u16::from_be_bytes([head[4], head[5]]))
-            } else {
-                Offer::Unknown
-            })
+    for _ in 0..=MAX_WARNING_ALERTS {
+        let mut record = [0u8; 5];
+        stream.read_exact(&mut record).await?;
+        match record[0] {
+            RECORD_ALERT => {
+                // A cleartext alert is exactly level (1) + description (1).
+                if u16::from_be_bytes([record[3], record[4]]) != 2 {
+                    return Ok(Offer::Unknown);
+                }
+                let mut alert = [0u8; 2];
+                stream.read_exact(&mut alert).await?;
+                match alert[0] {
+                    ALERT_LEVEL_FATAL => return Ok(Offer::Refused),
+                    // The handshake goes on: the next record decides.
+                    ALERT_LEVEL_WARNING => {}
+                    _ => return Ok(Offer::Unknown),
+                }
+            }
+            RECORD_HANDSHAKE => {
+                // type (1), length (3), server_version (2).
+                let mut head = [0u8; 6];
+                stream.read_exact(&mut head).await?;
+                return Ok(if head[0] == HANDSHAKE_SERVER_HELLO {
+                    Offer::Selected(u16::from_be_bytes([head[4], head[5]]))
+                } else {
+                    Offer::Unknown
+                });
+            }
+            _ => return Ok(Offer::Unknown),
         }
-        _ => Ok(Offer::Unknown),
     }
+    // Nothing but warnings: not an answer either way.
+    Ok(Offer::Unknown)
 }
 
 /// Appends `body` behind a big-endian length prefix of `width` bytes. Every
@@ -254,6 +285,15 @@ mod tests {
         /// A ServerHello picking the lower of the offer and this version.
         UpTo(u16),
         Alert,
+        /// This many warning-level `unrecognized_name` alerts, then the
+        /// ServerHello of `UpTo`.
+        WarningsThen(usize, u16),
+        /// A warning alert, then a fatal one.
+        WarningThenFatal,
+        /// A warning alert, then the connection closes.
+        WarningThenClose,
+        /// An alert record whose length is not the two bytes of an alert.
+        OddAlert,
         Close,
         /// Accept, read, and never answer.
         Silent,
@@ -276,29 +316,42 @@ mod tests {
                     stream.read_exact(&mut hello).await.unwrap();
                     assert_eq!(hello[0], HANDSHAKE_CLIENT_HELLO);
                     let offered = u16::from_be_bytes([hello[4], hello[5]]);
+                    // Warning-level unrecognized_name (112).
+                    const WARNING: [u8; 7] = [RECORD_ALERT, 3, 1, 0, 2, 1, 112];
+                    const FATAL: [u8; 7] = [RECORD_ALERT, 3, 1, 0, 2, 2, 70];
+                    let server_hello = |max: u16| {
+                        let picked = offered.min(max).to_be_bytes();
+                        [
+                            RECORD_HANDSHAKE,
+                            3,
+                            1,
+                            0,
+                            6,
+                            HANDSHAKE_SERVER_HELLO,
+                            0,
+                            0,
+                            2,
+                            picked[0],
+                            picked[1],
+                        ]
+                    };
                     match reply {
-                        Reply::UpTo(max) => {
-                            let picked = offered.min(max).to_be_bytes();
-                            let bytes = [
-                                RECORD_HANDSHAKE,
-                                3,
-                                1,
-                                0,
-                                6,
-                                HANDSHAKE_SERVER_HELLO,
-                                0,
-                                0,
-                                2,
-                                picked[0],
-                                picked[1],
-                            ];
+                        Reply::UpTo(max) => stream.write_all(&server_hello(max)).await.unwrap(),
+                        Reply::WarningsThen(warnings, max) => {
+                            let mut bytes = WARNING.repeat(warnings);
+                            bytes.extend_from_slice(&server_hello(max));
                             stream.write_all(&bytes).await.unwrap();
                         }
-                        // Fatal protocol_version alert.
-                        Reply::Alert => stream
-                            .write_all(&[RECORD_ALERT, 3, 1, 0, 2, 2, 70])
+                        Reply::WarningThenFatal => {
+                            stream.write_all(&[WARNING, FATAL].concat()).await.unwrap();
+                        }
+                        Reply::WarningThenClose => stream.write_all(&WARNING).await.unwrap(),
+                        Reply::OddAlert => stream
+                            .write_all(&[RECORD_ALERT, 3, 1, 0, 3, 1, 112, 0])
                             .await
                             .unwrap(),
+                        // Fatal protocol_version alert.
+                        Reply::Alert => stream.write_all(&FATAL).await.unwrap(),
                         Reply::Close => {}
                         Reply::Silent => std::future::pending().await,
                         Reply::NotTls => stream.write_all(b"HTTP/1.1 400 Bad\r\n").await.unwrap(),
@@ -338,6 +391,36 @@ mod tests {
         assert_eq!(probed(Reply::Alert).await, known(false, false));
         assert_eq!(probed(Reply::Close).await, known(false, false));
         assert!(known(false, false).accepted().is_empty());
+    }
+
+    /// A warning-level alert does not end the handshake (RFC 6066 §3 lets a
+    /// server warn `unrecognized_name` and go on): the ServerHello behind
+    /// it is the answer. Reading every alert as a refusal reported a server
+    /// that completes TLS 1.0 hellos as not accepting it.
+    #[tokio::test]
+    async fn a_warning_alert_before_the_server_hello_is_not_a_refusal() {
+        assert_eq!(
+            probed(Reply::WarningsThen(1, TLS_1_0)).await,
+            known(true, false)
+        );
+        assert_eq!(
+            probed(Reply::WarningsThen(MAX_WARNING_ALERTS, TLS_1_2)).await,
+            known(true, true)
+        );
+        // What follows the warning still decides: fatal or a hang-up refuses.
+        assert_eq!(probed(Reply::WarningThenFatal).await, known(false, false));
+        assert_eq!(probed(Reply::WarningThenClose).await, known(false, false));
+    }
+
+    /// The read past warnings is bounded, and an alert record that is not
+    /// two bytes long is not read as an alert at all.
+    #[tokio::test]
+    async fn endless_warnings_and_malformed_alerts_are_unknown() {
+        assert_eq!(
+            probed(Reply::WarningsThen(MAX_WARNING_ALERTS + 1, TLS_1_0)).await,
+            LegacyTls::default()
+        );
+        assert_eq!(probed(Reply::OddAlert).await, LegacyTls::default());
     }
 
     /// Unknown is never "refused": a silent server, bytes that are not TLS

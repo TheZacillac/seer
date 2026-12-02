@@ -17,7 +17,8 @@
 //! the terminal-safety guard the human formatter applies to remote strings.
 //! Wording the formats share — [`availability_label`] (with its
 //! [`Emphasis`], also used by the TUI), the expiry phrase, the lookup source,
-//! the DNSSEC depth note, the propagation detail and the diff rows — is
+//! the DNSSEC depth note, the propagation detail, a failed status check's
+//! `Check failed: <cause>`, the audit's Gate row and the diff rows — is
 //! written once here and in `diff_table`.
 
 // The report-method list and the impl generators below must precede the
@@ -187,8 +188,9 @@ fn day_count(days: i64) -> String {
 }
 
 /// The one wording of an expiry `days_until` days away (see [`days_until`]):
-/// "expired N days ago" once past, else "expires in N days".
-fn expiry_phrase(days_until: i64) -> String {
+/// "expired N days ago" once past, else "expires in N days". The watchlist's
+/// expiry issues use it too.
+pub(crate) fn expiry_phrase(days_until: i64) -> String {
     if days_until < 0 {
         format!("expired {} ago", day_count(-days_until))
     } else {
@@ -233,6 +235,47 @@ pub fn availability_label(verdict: &str) -> (&'static str, Emphasis) {
         "blocked" => ("BLOCKED", Emphasis::Caution),
         _ => ("UNKNOWN", Emphasis::Bad),
     }
+}
+
+/// The recorded cause of a failed status sub-check — `check` is `"http"`,
+/// `"ssl"` or `"dns"` ([`crate::status::StatusError::check`]) — or `None`
+/// when that check recorded no error. The message is remote-derived text:
+/// callers pass it through their sanitizer.
+fn status_check_error<'a>(
+    response: &'a crate::status::StatusResponse,
+    check: &str,
+) -> Option<&'a str> {
+    response
+        .errors
+        .iter()
+        .find(|e| e.check == check)
+        .map(|e| e.message.as_str())
+}
+
+/// What a status section reads when its sub-check failed: "Check failed",
+/// with the cause when one was recorded (see [`status_check_error`]).
+/// `cause` is already sanitized for the format it is going into.
+fn check_failed(cause: Option<impl std::fmt::Display>) -> String {
+    match cause {
+        Some(cause) => format!("Check failed: {cause}"),
+        None => "Check failed".to_string(),
+    }
+}
+
+/// What an audit's gate requires, as the "Gate" row words it, or `None`
+/// when the audit ran without one. `--fail-under` and `--baseline` make one
+/// gate ([`crate::audit::AuditReport::passed`]), so they share the row and
+/// its single passed/failed verdict.
+fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
+    let threshold = report
+        .fail_under
+        .map(|letter| format!("fail under {}", letter.as_str()));
+    let baseline = report
+        .baseline
+        .as_ref()
+        .map(|_| "no new finding above info".to_string());
+    let conditions: Vec<String> = threshold.into_iter().chain(baseline).collect();
+    (!conditions.is_empty()).then(|| conditions.join(", "))
 }
 
 /// Where a lookup's data came from, as every formatter's "Source" line

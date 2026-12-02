@@ -1,6 +1,6 @@
 //! Parser for FRED-style object replies: CZ.NIC's FRED registry software
-//! (.cz and the registries running it: .cr .ls .mk .mw .tz .ve) and NIC.ar,
-//! which prints the same layout.
+//! (.cz and the registries running it: .cr .ls .mk and its IDN twin .мкд,
+//! .mw .tz .ve) and NIC.ar, which prints the same layout.
 //!
 //! The reply is a series of blank-line-separated objects, each opened by its
 //! class key (`domain:`, `contact:`, `nsset:`, `keyset:`). Contact and nsset
@@ -39,7 +39,7 @@ use super::{push_bounded, MAX_STATUSES};
 use crate::whois::parser::{parse_date, WhoisResponse};
 
 /// TLDs this parser handles.
-pub(super) const TLDS: &[&str] = &["ar", "cr", "cz", "ls", "mk", "mw", "tz", "ve"];
+pub(super) const TLDS: &[&str] = &["ar", "cr", "cz", "ls", "mk", "mw", "tz", "ve", "xn--d1alf"];
 
 /// Parses a FRED-style reply: the generic parser, with domain-level fields
 /// taken from the `domain:` object only.
@@ -186,6 +186,27 @@ created:\t2019-07-12 17:36:57.685138\n";
         let r = parse("nic.cz", "whois.nic.cz", &CZ.replace('\n', "\r\n"));
         assert_eq!(ymd(r.creation_date).as_deref(), Some("1997-10-30"));
         assert_eq!(r.status, vec!["Sponsoring registrar change forbidden"]);
+    }
+
+    /// Regression: .мкд shares whois.marnet.mk with .mk but was not in
+    /// `TLDS`, so its replies took the generic flat scan and a contact's
+    /// `created:` could stand in for the domain's.
+    #[test]
+    fn mkd_idn_twin_is_routed_to_this_parser() {
+        // The .cz fixture with the domain's own `registered:` line removed:
+        // the only dates left to a flat scan are the contacts' `created:`.
+        let domain = "xn--e1afmkfd.xn--d1alf";
+        let raw = CZ
+            .replace("registered:   30.10.1997 01:00:00\n", "")
+            .replace("nic.cz", domain);
+        let generic = WhoisResponse::parse_internal(domain, "whois.marnet.mk", &raw);
+        assert!(
+            generic.creation_date.is_some(),
+            "fixture must tempt the generic parser with a contact's date"
+        );
+        let r = crate::whois::parsers::parse(domain, "whois.marnet.mk", &raw);
+        assert!(r.creation_date.is_none(), "got {:?}", r.creation_date);
+        assert_eq!(ymd(r.expiration_date).as_deref(), Some("2027-03-15"));
     }
 
     #[test]

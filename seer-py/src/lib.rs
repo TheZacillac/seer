@@ -576,13 +576,6 @@ use seer_core::contract::CONCURRENCY_MAX as MAX_CONCURRENCY;
 /// `Vec` / JSON value / Python object graph with no backpressure (issue #58).
 const MAX_BULK_DOMAINS: usize = 100;
 
-/// Validates a requested bulk concurrency. The bounds are intentionally
-/// asymmetric: `> MAX_CONCURRENCY` is a hard ceiling and is *rejected* (a DoS
-/// guard — see issue #58), whereas `0` is a nonsensical request that is quietly
-/// *floored to 1* rather than erroring, so a caller that derives concurrency
-/// from arithmetic (e.g. `len / chunk`) can't accidentally deadlock on a
-/// zero-permit semaphore. Taken as `i64` so a negative value raises this
-/// `ValueError` rather than PyO3's `OverflowError` for an unsigned parameter.
 /// Extracts an integer argument, so that one too large for `i64` raises the
 /// `ValueError` every other out-of-range value does instead of PyO3's
 /// `OverflowError` (`rdap_asn(2**64)`); the caller's range check then never
@@ -597,6 +590,13 @@ fn int_arg(value: &Bound<'_, PyAny>) -> PyResult<i64> {
     })
 }
 
+/// Validates a requested bulk concurrency. The bounds are intentionally
+/// asymmetric: `> MAX_CONCURRENCY` is a hard ceiling and is *rejected* (a DoS
+/// guard — see issue #58), whereas `0` is a nonsensical request that is quietly
+/// *floored to 1* rather than erroring, so a caller that derives concurrency
+/// from arithmetic (e.g. `len / chunk`) can't accidentally deadlock on a
+/// zero-permit semaphore. Taken as `i64` so a negative value raises this
+/// `ValueError` rather than PyO3's `OverflowError` for an unsigned parameter.
 fn validate_concurrency(concurrency: i64) -> PyResult<usize> {
     match usize::try_from(concurrency) {
         Ok(c) if c <= MAX_CONCURRENCY => Ok(c.max(1)),

@@ -1270,6 +1270,22 @@ mod tests {
         );
     }
 
+    /// `csv_layout` re-types the op names and falls back to no columns, so
+    /// an op added to `BULK_OPS` alone would export a CSV with no data.
+    #[test]
+    fn every_bulk_op_has_csv_data_columns() {
+        let names = crate::ops::BULK_OPS.iter().map(|(name, _)| *name);
+        for op in names.chain(["dns", "propagation"]) {
+            assert!(
+                crate::ops::bulk_operation_for(op, String::new(), seer_core::RecordType::A)
+                    .is_some(),
+                "{op} is not a bulk op"
+            );
+            let (columns, _, _) = csv_layout(op);
+            assert!(column_count(columns) > 0, "{op} has no CSV layout");
+        }
+    }
+
     #[test]
     fn new_op_failure_rows_have_empty_data_columns() {
         for (op, operation) in [

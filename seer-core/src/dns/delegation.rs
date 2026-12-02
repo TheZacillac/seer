@@ -37,10 +37,12 @@
 //! the NS lookup on the synthesized parent simply fails with a typed error.
 //!
 //! **Retry boundary (deliberate):** like [`crate::dns::resolver`], this module
-//! does not wrap queries in [`crate::retry::RetryPolicy`]. hickory performs
-//! its own retransmission (`opts.attempts = 2`) within the per-query timeout;
-//! a lameness probe wrapped in an outer retry loop would only multiply
-//! worst-case latency without changing the verdict.
+//! does not wrap queries in [`crate::retry::RetryPolicy`]. hickory sends a
+//! lookup or query that ended without an answer once more — two sends in
+//! all, each under its own full per-query timeout (`opts.attempts = 1`,
+//! which counts the re-sends; see `resolver::RESOLVER_SENDS`). A lameness
+//! probe wrapped in an outer retry loop would only multiply worst-case
+//! latency without changing the verdict.
 //!
 //! **SSRF:** delegated NS hostnames come from untrusted DNS data, so every
 //! address they resolve to is checked against
@@ -81,10 +83,11 @@ use crate::error::{Result, SeerError};
 use crate::validation::normalize_domain;
 
 /// The whole check's deadline, in per-query timeouts. An address lookup is
-/// held to one timeout, but a lookup or query that hickory retransmits
-/// (`attempts = 2`) may take two: the parent NS lookup (2), then
-/// [`PARENT_SERVERS_WANTED`] parent servers that each answer only on the
-/// retransmission (3 each: lookup + query), then the concurrent probes (3).
+/// held to one timeout, but a lookup or query that hickory sends twice
+/// (`resolver::RESOLVER_SENDS`: once, and once more when that send times
+/// out, each under a full timeout) may take two: the parent NS lookup (2),
+/// then [`PARENT_SERVERS_WANTED`] parent servers that each answer only on
+/// the second send (3 each: lookup + query), then the concurrent probes (3).
 /// Without the bound, silent servers held the caller for up to 17 timeouts
 /// (85s at the default 5s): the parent phase is sequential over
 /// [`MAX_PARENT_SERVERS_TRIED`] servers.
@@ -205,9 +208,17 @@ fn routed_prefix(ip: IpAddr) -> String {
 }
 
 impl DelegationReport {
-    /// The one routed network (IPv4 /24, IPv6 /48, or both) that holds every
-    /// delegated nameserver, or `None` when they are spread over more than
-    /// one — or when that cannot be told: fewer than two nameservers (a
+    /// The one routed network that holds every delegated nameserver — an
+    /// IPv4 /24, an IPv6 /48, or one of each when every server has an
+    /// address in both — or `None` when they are spread over more than one.
+    ///
+    /// A network counts only if every nameserver has an address in it. So
+    /// an address family that only some of the servers use is diversity,
+    /// not a shared network: an IPv4-only and an IPv6-only server share
+    /// nothing, and a dual-stack server beside a single-stack one is still
+    /// reachable over a network the other is not on.
+    ///
+    /// Also `None` when it cannot be told: fewer than two nameservers (a
     /// single one is its own finding), or one whose addresses are not known.
     pub fn shared_network(&self) -> Option<String> {
         if self.delegated_ns.len() < 2
@@ -219,20 +230,30 @@ impl DelegationReport {
         {
             return None;
         }
-        let prefixes = |v4: bool| -> BTreeSet<String> {
+        let known = || {
             self.nameserver_addresses
                 .iter()
+                .filter(|a| !a.addresses.is_empty())
+        };
+        let mut networks = Vec::new();
+        for v4 in [true, false] {
+            let prefixes: BTreeSet<String> = known()
                 .flat_map(|a| &a.addresses)
                 .filter(|ip| ip.is_ipv4() == v4)
                 .map(|ip| routed_prefix(*ip))
-                .collect()
-        };
-        let (v4, v6) = (prefixes(true), prefixes(false));
-        // Either family spread over two networks is diversity enough.
-        if v4.len() > 1 || v6.len() > 1 {
-            return None;
+                .collect();
+            if prefixes.is_empty() {
+                continue;
+            }
+            // Diverse: the family is spread over two networks, or only some
+            // of the servers have an address in it.
+            let held_by_all = known().all(|a| a.addresses.iter().any(|ip| ip.is_ipv4() == v4));
+            if prefixes.len() > 1 || !held_by_all {
+                return None;
+            }
+            networks.extend(prefixes);
         }
-        Some(v4.into_iter().chain(v6).collect::<Vec<_>>().join(" and "))
+        Some(networks.join(" and "))
     }
 }
 
@@ -782,8 +803,9 @@ impl DelegationChecker {
     /// addresses of a nameserver host, IPv4 first ([`crate::net::ipv4_first`]). Errors
     /// carry a human-readable reason for the report's warnings.
     async fn resolve_host_ips(&self, host: &str) -> std::result::Result<Vec<IpAddr>, String> {
-        // The resolver re-sends a query that timed out (`attempts`), so only
-        // this deadline holds the lookup to one per-query timeout.
+        // The resolver sends a lookup that timed out once more
+        // (`resolver::RESOLVER_SENDS`), so only this deadline holds the
+        // lookup to one per-query timeout.
         let response = tokio::time::timeout(self.timeout, self.recursive.lookup_ip(fqdn(host)))
             .await
             .unwrap_or(Err(NetError::Timeout))
@@ -1574,6 +1596,40 @@ mod tests {
         assert_eq!(
             shared(&[("ns1", &["2001:db8:1::1"]), ("ns2", &["2001:db8:1::2"])]).as_deref(),
             Some("2001:db8:1::/48")
+        );
+        // Regression: prefixes were pooled per family across all servers,
+        // so a family only some servers use was reported as a network
+        // holding all of them. An IPv4-only and an IPv6-only server share
+        // no network.
+        assert_eq!(
+            shared(&[("ns1", &["192.0.2.1"]), ("ns2", &["2001:db8:9::1"])]),
+            None
+        );
+        // A dual-stack server beside a single-stack one in the same /24 (or
+        // /48) is also on a network the other is not: not "all on one".
+        assert_eq!(
+            shared(&[
+                ("ns1", &["192.0.2.1"]),
+                ("ns2", &["192.0.2.2", "2001:db8:9::1"]),
+            ]),
+            None
+        );
+        assert_eq!(
+            shared(&[
+                ("ns1", &["2001:db8:9::1"]),
+                ("ns2", &["192.0.2.2", "2001:db8:9::2"]),
+            ]),
+            None
+        );
+        // Three servers: the IPv6-only one keeps the two that share a /24
+        // from being the whole set.
+        assert_eq!(
+            shared(&[
+                ("ns1", &["192.0.2.1"]),
+                ("ns2", &["192.0.2.2"]),
+                ("ns3", &["2001:db8:9::1"]),
+            ]),
+            None
         );
         // Not known is not shared: a single server, or one with no address.
         assert_eq!(shared(&[("ns1", &["192.0.2.1"])]), None);

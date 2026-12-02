@@ -154,14 +154,10 @@ impl HumanFormatter {
         &self,
         result: &crate::availability::AvailabilityResult,
     ) -> String {
-        let status = if result.available {
-            self.success("AVAILABLE")
-        } else if result.block.is_some() {
-            // Nobody holds it, and nobody can register it.
-            self.warning("BLOCKED")
-        } else {
-            self.error("TAKEN")
-        };
+        // The same label `lookup` prints for this result: the verdict weighs
+        // confidence, so an inconclusive check reads UNKNOWN, not registered.
+        let (label, emphasis) = availability_label(result.verdict());
+        let status = self.emphasize(label, emphasis);
         let mut output = vec![format!("{}: {}", sanitize_line(&result.domain), status)];
         let mut rows = self.rows(&mut output, "  ");
         rows.kv("Confidence", self.confidence(&result.confidence));

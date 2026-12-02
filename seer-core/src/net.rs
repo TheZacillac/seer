@@ -228,6 +228,10 @@ pub async fn validate_public_host(host: &str, port: u16) -> Result<()> {
 /// resolved [`SocketAddr`]s so callers can pass them to
 /// [`tokio::net::TcpStream::connect`] without a second DNS round-trip.
 ///
+/// The addresses come back IPv4 first (`ipv4_first`), so every caller —
+/// the pinned reqwest clients included, which hand the list to hyper as
+/// given — tries them in the one documented order.
+///
 /// Use this from any outbound-connect path so a broken system resolver
 /// (corporate Macs, active VPNs, Tailscale Split-DNS claiming a domain
 /// MagicDNS can't answer) doesn't take the path down.
@@ -291,6 +295,14 @@ pub async fn resolve_public_host(host: &str, port: u16) -> Result<Vec<SocketAddr
             }
         };
 
+    vet_resolved(host, addrs)
+}
+
+/// The tail of [`resolve_public_host`], pure over a resolver's answer:
+/// refuses an empty answer and any answer holding a reserved address, then
+/// orders what is left IPv4 first. One reserved address refuses the whole
+/// host — the ordering never drops or adds an address.
+fn vet_resolved(host: &str, mut addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>> {
     if addrs.is_empty() {
         return Err(SeerError::DnsError(format!(
             "no addresses resolved for {host}"
@@ -314,6 +326,9 @@ pub async fn resolve_public_host(host: &str, port: u16) -> Result<Vec<SocketAddr
         }
     }
 
+    // Resolvers commonly answer AAAA first; reqwest's pinned clients pass
+    // the list to hyper untouched, which prefers the first address's family.
+    ipv4_first(&mut addrs, SocketAddr::ip);
     Ok(addrs)
 }
 
@@ -510,7 +525,58 @@ mod tests {
             ServerOrderingStrategy::UserProvidedOrder
         );
         assert_eq!(opts.timeout, Duration::from_secs(5));
-        assert_eq!(opts.attempts, 2);
+        // hickory's `attempts` counts re-sends: 1 is two sends in all.
+        assert_eq!(opts.attempts, 1);
+    }
+
+    /// Every address `resolve_public_host` hands out is IPv4 first, so the
+    /// reqwest pin sites (which pass the list to hyper as given) follow the
+    /// same rule as `connect_any`. They used to get resolver order — AAAA
+    /// first from hickory.
+    #[test]
+    fn vetted_addresses_come_back_ipv4_first() {
+        let sa = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let resolver_order = vec![
+            sa("[2606:4700::1]:443"),
+            sa("93.184.216.34:443"),
+            sa("[2606:4700::2]:443"),
+            sa("93.184.216.35:443"),
+        ];
+        assert_eq!(
+            vet_resolved("example.com", resolver_order).unwrap(),
+            vec![
+                sa("93.184.216.34:443"),
+                sa("93.184.216.35:443"),
+                sa("[2606:4700::1]:443"),
+                sa("[2606:4700::2]:443"),
+            ],
+            "IPv4 first, each family in the resolver's order, nothing dropped"
+        );
+    }
+
+    /// The ordering changes nothing about the guard: one reserved address
+    /// anywhere in the answer refuses the host, without naming the address,
+    /// and an empty answer is a DNS failure.
+    #[test]
+    fn vetting_still_refuses_any_reserved_address() {
+        let sa = |s: &str| s.parse::<SocketAddr>().unwrap();
+        for answer in [
+            vec![sa("93.184.216.34:443"), sa("[::1]:443")],
+            vec![sa("[2606:4700::1]:443"), sa("10.1.2.3:443")],
+            vec![sa("169.254.169.254:80")],
+        ] {
+            let err = vet_resolved("internal.test", answer.clone()).unwrap_err();
+            assert!(matches!(err, SeerError::InvalidInput(_)), "{answer:?}");
+            let text = err.to_string();
+            assert!(
+                !text.contains("10.1.2.3") && !text.contains("::1"),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            vet_resolved("nothing.test", Vec::new()),
+            Err(SeerError::DnsError(_))
+        ));
     }
 
     #[test]

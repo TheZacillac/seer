@@ -24,14 +24,18 @@
 //!   server.
 //!
 //! **Retry boundary (deliberate):** like the rest of `dns/`, no
-//! [`crate::retry::RetryPolicy`]. hickory's UDP transport retransmits a query
-//! within the per-query timeout; nothing here re-sends it.
+//! [`crate::retry::RetryPolicy`]. hickory's UDP stream may repeat a datagram
+//! within the per-query timeout; nothing here sends the query to a server a
+//! second time — the resolver's re-send of a failed lookup
+//! (`resolver::RESOLVER_SENDS`) belongs to hickory's lookup layers, which
+//! this path does not use.
 //!
 //! **Bounds:** every exchange — a TCP repeat of a truncated reply included —
 //! runs under the per-query timeout (the config file's DNS timeout), and a
 //! [`Transport::query`] under the caller's deadline — for
 //! [`DnsResolver::query`], [`QUERY_BUDGET_TIMEOUTS`] of them from its start
-//! ([`Transport::deadline`]), as many as the resolver's `attempts` setting.
+//! ([`Transport::deadline`]): two, as many as a resolver lookup that is
+//! sent twice may take.
 //!
 //! **SSRF:** the transport connects only to the addresses in the configs it
 //! is handed and never resolves a name. Callers vet those addresses first:
@@ -54,13 +58,15 @@ use hickory_resolver::{ConnectionProvider, PoolContext, TlsConfig};
 use tracing::debug;
 
 use super::delegation::is_local_no_route;
-use super::resolver::{apply_standard_opts, RESOLVER_ATTEMPTS};
+use super::resolver::{apply_standard_opts, RESOLVER_SENDS};
 
-/// A [`Transport::query`]'s deadline, in per-query timeouts: the resolver's
-/// `attempts` ([`RESOLVER_ATTEMPTS`]), so after one server times out there
-/// is time to ask the next — no longer than a resolver lookup, whose retry
-/// handle re-sends an attempt that timed out, may take.
-pub(crate) const QUERY_BUDGET_TIMEOUTS: u32 = RESOLVER_ATTEMPTS as u32;
+/// A [`Transport::query`]'s deadline, in per-query timeouts: two
+/// ([`RESOLVER_SENDS`]), so after one server times out there is time to ask
+/// the next — no longer than a resolver lookup may take, which hickory
+/// sends once and, when that send times out, once more, each under a full
+/// timeout. Here the second timeout is failover to another server, never a
+/// second send to the same one.
+pub(crate) const QUERY_BUDGET_TIMEOUTS: u32 = RESOLVER_SENDS;
 
 /// Sends DNS requests straight to given servers over hickory's transports
 /// and hands back the responses as sent. See the module docs.
