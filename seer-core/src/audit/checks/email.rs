@@ -143,11 +143,14 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
         .records
         .iter()
         .any(|r| r.scope.starts_with("_25._tcp"));
-    for (check, verdict, present, id, severity, title, fix) in [
+    for (check, verdict, present, evidence, id, severity, title, fix) in [
         (
             MTA_STS,
             p.mta_sts.verdict,
-            p.mta_sts.present,
+            // Several records, or one without a valid `id=`, are no policy
+            // to a sender (RFC 8461 §3.1): only the verdict says "usable".
+            p.mta_sts.verdict == PostureVerdict::Present,
+            p.mta_sts.record.as_ref(),
             "email.mta-sts.missing",
             Severity::Low,
             "No MTA-STS policy",
@@ -164,6 +167,7 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
                 PostureVerdict::Absent
             },
             smtp_tlsa,
+            None,
             "email.dane.missing",
             Severity::Info,
             "No DANE TLSA records at the MX hosts",
@@ -175,17 +179,20 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
             _ if !receives_mail => out.not_applicable(check, E, "domain receives no mail"),
             _ if verdict == PostureVerdict::Unknown => out.incomplete(check, E, "lookup failed"),
             _ if present => out.ran(check, E, Vec::new()),
-            _ => out.ran(
-                check,
-                E,
-                vec![Finding::new(id, E, severity, domain, title).fix(fix)],
-            ),
+            _ => {
+                let mut f = Finding::new(id, E, severity, domain, title).fix(fix);
+                // A published record senders ignore is quoted.
+                if let Some(record) = evidence {
+                    f = f.evidence(record.clone());
+                }
+                out.ran(check, E, vec![f]);
+            }
         }
     }
 
     // TLS-RPT reports on MTA-STS and DANE failures, so it is owed only
-    // where one of them is published.
-    let reportable = p.mta_sts.present || smtp_tlsa;
+    // where one of them is published in a form senders apply.
+    let reportable = p.mta_sts.verdict == PostureVerdict::Present || smtp_tlsa;
     let policy_unknown =
         p.mta_sts.verdict == PostureVerdict::Unknown || (p.dane.smtp_lookup_failed && !smtp_tlsa);
     match &p.mx {
@@ -663,6 +670,38 @@ mod tests {
                         reason: "domain receives no mail".into()
                     }));
         }
+    }
+
+    /// A published MTA-STS record senders ignore (RFC 8461 §3.1: several
+    /// records, or no valid `id=`) is the missing-policy finding, quoted —
+    /// not a clean check — and leaves TLS-RPT with nothing to report on.
+    #[test]
+    fn an_unusable_mta_sts_record_is_no_policy() {
+        let mut p = hardened();
+        p.mta_sts = MtaStsPolicy {
+            present: true,
+            record: Some("v=STSv1;".into()),
+            id: None,
+            verdict: PostureVerdict::Absent,
+        };
+        p.dane.records.clear();
+        p.dane.present = false;
+        p.tls_rpt = TlsRptPolicy {
+            verdict: PostureVerdict::Absent,
+            ..TlsRptPolicy::default()
+        };
+        let out = assess("example.com", &p);
+        let mta = out
+            .findings
+            .iter()
+            .find(|f| f.id == "email.mta-sts.missing")
+            .expect("an ignored record is a missing policy");
+        assert_eq!(mta.evidence.as_deref(), Some("v=STSv1;"));
+        assert!(!ids(&out).contains(&"email.tls-rpt.missing"));
+        assert!(matches!(
+            status(&out, TLS_RPT),
+            CheckStatus::NotApplicable { .. }
+        ));
     }
 
     #[test]
