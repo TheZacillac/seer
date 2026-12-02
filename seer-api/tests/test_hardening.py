@@ -817,8 +817,9 @@ def test_mcp_ssrf_guard_rejects_reserved():
     ],
 )
 def test_mcp_dispatch_table_reaches_seer_binding(monkeypatch, tool, args, seer_fn):
-    """Every tool arm in execute_tool must dispatch to its seer binding
-    function. Covers all 27 dispatch arms (seer_subdomains has two paths).
+    """Each tool listed above must dispatch to its seer binding function
+    (seer_subdomains has two paths). The list is hand-kept, not derived from
+    `_TOOLS`, and does not name every tool.
     """
     import asyncio
 
@@ -1084,7 +1085,8 @@ def test_non_loopback_binds_still_refused_without_auth(monkeypatch, host):
 MOUNTED_PREFIXES = [
     "/lookup", "/whois", "/rdap", "/dns", "/propagation", "/status", "/ssl",
     "/availability", "/info", "/subdomains", "/dnssec", "/delegation",
-    "/diff", "/caa", "/posture", "/confusables", "/tld",
+    "/diff", "/caa", "/posture", "/headers", "/audit", "/takeover",
+    "/confusables", "/tld",
 ]
 
 
