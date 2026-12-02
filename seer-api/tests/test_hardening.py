@@ -1568,6 +1568,84 @@ def test_trusted_proxy_cidr_warning_logged_once(monkeypatch, caplog):
     assert limiting._trusted_proxies() == frozenset({"10.0.0.1"})
 
 
+def _client_ip(peer: str, forwarded: str | None = None) -> str:
+    from fastapi import Request
+
+    from seer_api.limiting import get_client_ip
+
+    headers = [] if forwarded is None else [(b"x-forwarded-for", forwarded.encode())]
+    return get_client_ip(
+        Request({"type": "http", "client": (peer, 1234), "headers": headers})
+    )
+
+
+def test_ipv6_callers_are_counted_by_slash_64(monkeypatch):
+    """Regression: the key was the raw address, so every address in a
+    caller's own /64 had a fresh budget."""
+    monkeypatch.delenv("SEER_TRUST_PROXY", raising=False)
+    assert _client_ip("2001:db8:1:2::1") == "2001:db8:1:2::"
+    assert _client_ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::"
+    assert _client_ip("2001:db8:1:3::1") == "2001:db8:1:3::"
+    # One spelling per address, and no zone in the key.
+    assert _client_ip("2001:0DB8:0001:0002:0000:0000:0000:0001") == "2001:db8:1:2::"
+    assert _client_ip("fe80::1%eth0") == "fe80::"
+    # IPv4 is unchanged, and a mapped address is the IPv4 caller it stands for.
+    assert _client_ip("203.0.113.5") == "203.0.113.5"
+    assert _client_ip("::ffff:203.0.113.5") == "203.0.113.5"
+
+
+def test_addresses_in_one_slash_64_share_a_budget(monkeypatch):
+    """Regression, end to end: 80 addresses in one /64 got 80 budgets on a
+    60/minute route."""
+    monkeypatch.delenv("SEER_API_KEY", raising=False)
+    from seer_api.main import app
+
+    codes = []
+    for i in range(80):
+        c = TestClient(
+            app, base_url="http://localhost", client=(f"2001:db8:1:2::{i + 1:x}", 5555)
+        )
+        codes.append(c.get("/").status_code)
+    assert codes.count(200) == 60, codes
+    assert codes.count(429) == 20, codes
+
+
+def test_mapped_peer_matches_ipv4_trusted_proxy(monkeypatch):
+    """Regression: a dual-stack listener reports the proxy as
+    `::ffff:10.0.0.1`, which never equalled the trusted entry `10.0.0.1`, so
+    every client behind the proxy shared the proxy's bucket."""
+    monkeypatch.setenv("SEER_TRUST_PROXY", "true")
+    monkeypatch.setenv("SEER_TRUSTED_PROXY_IPS", "10.0.0.1")
+    assert _client_ip("::ffff:10.0.0.1", "203.0.113.9") == "203.0.113.9"
+    # And the other way round: a mapped entry, a plain peer and hop.
+    monkeypatch.setenv("SEER_TRUSTED_PROXY_IPS", "::ffff:10.0.0.1,::ffff:10.0.0.2")
+    assert _client_ip("10.0.0.1", "203.0.113.9, 10.0.0.2") == "203.0.113.9"
+
+
+def test_forwarded_address_is_canonical_and_bucketed(monkeypatch):
+    monkeypatch.setenv("SEER_TRUST_PROXY", "true")
+    monkeypatch.setenv("SEER_TRUSTED_PROXY_IPS", "10.0.0.1,2001:DB8::1")
+    assert _client_ip("10.0.0.1", "2001:db8:1:2::9") == "2001:db8:1:2::"
+    assert _client_ip("10.0.0.1", "::ffff:203.0.113.9") == "203.0.113.9"
+    # A trusted IPv6 proxy is matched as an address, whatever its spelling,
+    # not as its /64: a neighbour in the same /64 is not trusted.
+    assert _client_ip("2001:db8:0:0::1", "203.0.113.9") == "203.0.113.9"
+    assert _client_ip("2001:db8::2", "203.0.113.9") == "2001:db8::"
+
+
+@pytest.mark.parametrize(
+    "forwarded",
+    ["not an ip", "203.0.113.9:51234", "198.51.100.7, not-an-ip", "198.51.100.7, [::1]"],
+)
+def test_non_address_forwarded_entry_falls_back_to_peer(monkeypatch, forwarded):
+    """Regression: the deciding forwarded entry was used verbatim as the
+    identity. It must be an address; otherwise the socket peer is the client,
+    never an entry further left (which the client chose)."""
+    monkeypatch.setenv("SEER_TRUST_PROXY", "true")
+    monkeypatch.setenv("SEER_TRUSTED_PROXY_IPS", "10.0.0.1")
+    assert _client_ip("10.0.0.1", forwarded) == "10.0.0.1"
+
+
 def test_run_disables_uvicorn_proxy_headers(monkeypatch):
     """uvicorn's default proxy_headers=True rewrites the client address from
     X-Forwarded-For (for FORWARDED_ALLOW_IPS peers) before the app runs, a

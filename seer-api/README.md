@@ -206,6 +206,13 @@ one budget, and an operation's `/bulk` and `/bulk/stream` routes share one
 budget between them. A limit is per route, not per argument: `/subdomains`
 is sized for its heavier `resolve=true` fan-out.
 
+A client is its socket address, or — only when that address is listed in
+`SEER_TRUSTED_PROXY_IPS` and `SEER_TRUST_PROXY` is on — the rightmost
+`X-Forwarded-For` entry that is not itself a trusted proxy (if that entry
+is not an IP address, the proxy's own address is used). IPv6 clients are
+counted by /64, and an IPv4-mapped address (`::ffff:10.0.0.1`) is the IPv4
+address it stands for, in the trusted-proxy list too.
+
 The expensive MCP tools carry the same limits as their REST routes
 (`seer_subdomains` and `seer_audit` get `5/minute`, like `/subdomains` and
 `/audit`), counted per client like REST — by client IP over HTTP; the stdio
