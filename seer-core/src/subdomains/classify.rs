@@ -31,10 +31,13 @@ struct WildcardAnswer {
 
 /// Upper bound on the number of enumerated names that get resolved and
 /// classified in a single pass. CT logs can return tens of thousands of names
-/// for a large target, and each name issues two live DNS queries (A + CNAME);
-/// the `concurrency` limit caps parallelism but not total work. 2000 names
-/// (up to ~4000 queries) is a defensible ceiling that covers essentially every
-/// real zone while bounding the DNS fan-out. Names beyond the cap are reported
+/// for a large target, and each name costs one `resolve_host`: three live DNS
+/// queries (A, AAAA, CNAME) plus one more per CNAME hop it walks, up to
+/// `MAX_CNAME_HOPS` — and each distinct parent level costs one more
+/// `resolve_host` for its wildcard probe. The `concurrency` limit caps
+/// parallelism but not total work. 2000 names (6000 queries before any CNAME
+/// hops or wildcard probes) is a defensible ceiling that covers essentially
+/// every real zone while bounding the DNS fan-out. Names beyond the cap are reported
 /// as skipped rather than silently dropped. The public docs of
 /// [`classify_subdomains`] and [`SubdomainClassification::names_skipped`]
 /// state the value; keep them in step.
