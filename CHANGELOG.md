@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`[repl] banner` config setting** — `"full"` (the default), `"compact"`
+  (one line) or `"off"` sets how much the REPL prints when it starts. An
+  unknown value is `"full"`.
+
+### Changed
+- **The REPL has a new welcome screen.** Below the logo it suggests four
+  starter commands for the last domain in your history (`example.com` on a
+  first run), shows the watchlist count and any non-default output format or
+  nameserver, a tip, and the keys for help, completion, history and exit.
+  Everything on it is local state; startup still makes no network call. What
+  does not fit a narrow terminal is left out.
+- **The REPL prints no welcome screen when stdout is not a terminal**, so
+  piped output starts with the first result.
+
 ## [0.61.0] - 2026-12-02
 
 ### Added

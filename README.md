@@ -488,6 +488,13 @@ seer> exit
 
 Features: command history (`~/.seer_history`), tab completion, loading spinners, persistent session state.
 
+The welcome screen suggests starter commands for the last domain you
+queried (`example.com` on a first run), shows the watchlist count and any
+non-default output format or nameserver, and adds a tip. It reads local
+state only — nothing is sent at startup — and is skipped when stdout is not
+a terminal. `[repl] banner` in `~/.seer/config.toml` sets its size: `"full"`
+(the default), `"compact"` (one line) or `"off"`.
+
 ---
 
 ## 🐍 Python Library
@@ -886,8 +893,9 @@ seer config --init
 Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
-delivery) and a `[tui]` table (`theme = "frappe"` or `"latte"`). Applies to
-the CLI and REPL; the TUI reads the output format and theme.
+delivery), a `[tui]` table (`theme = "frappe"` or `"latte"`) and a `[repl]`
+table (`banner = "full"`, `"compact"` or `"off"`). Applies to the CLI and
+REPL; the TUI reads the output format and theme.
 
 ### Timeouts
 

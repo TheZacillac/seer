@@ -5,8 +5,10 @@
 //! leading space is not recorded). Ctrl-C cancels the running command and
 //! returns to the prompt. [`CommandContext`] holds the session state: the
 //! output format (`set output`) and the user config the clients are built
-//! from. `copy` puts the last result on the clipboard.
+//! from. `copy` puts the last result on the clipboard. [`banner`] is the
+//! welcome screen printed at startup.
 
+mod banner;
 mod catalog;
 mod commands;
 mod completer;
@@ -14,11 +16,11 @@ mod completer;
 pub use commands::{CommandContext, CommandResult};
 pub use completer::SeerCompleter;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 use colored::Colorize;
 use rustyline::error::ReadlineError;
-use rustyline::history::DefaultHistory;
+use rustyline::history::{DefaultHistory, History};
 use rustyline::{CompletionType, Editor};
 use seer_core::colors::CatppuccinExt;
 
@@ -94,7 +96,7 @@ impl Repl {
     }
 
     pub async fn run(&mut self) -> anyhow::Result<()> {
-        self.print_banner();
+        self.print_banner().await;
 
         let mut last_ctrl_c: Option<std::time::Instant> = None;
 
@@ -176,21 +178,40 @@ impl Repl {
         }
     }
 
-    fn print_banner(&self) {
-        println!();
-        println!("{}", "  ✦ ·:*¨¨¨¨¨¨¨¨¨¨¨¨¨¨¨¨*:· ✦".bright_cyan());
-        println!("{}", "   ╔═╗    ╔═╗    ╔═╗    ╦═╗".bright_purple());
-        println!("{}", "   ╚═╗    ╠═     ╠═     ╠╦╝".bright_purple());
-        println!("{}", "   ╚═╝    ╚═╝    ╚═╝    ╩╚═".bright_purple());
-        println!("{}", "  ✦ '·:*¨¨¨¨¨¨¨¨¨¨¨¨¨¨*:·' ✦".bright_cyan());
-        println!();
-        println!(
-            "  {} - Domain Name Helper",
-            format!("Seer v{}", env!("CARGO_PKG_VERSION"))
-                .bright_purple()
-                .bold()
-        );
-        println!("  Type {} for available commands\n", "help".bright_green());
+    /// Prints the welcome screen (`[repl] banner`). Skipped when stdout is
+    /// not a terminal, so piped output starts with the first result.
+    /// Everything on it is local state — startup makes no network call.
+    async fn print_banner(&self) {
+        let mode = self.context.config.repl_banner();
+        if mode == seer_core::BannerMode::Off || !std::io::stdout().is_terminal() {
+            return;
+        }
+        let history = self.editor.history();
+        let session = banner::Session {
+            last_domain: banner::last_domain(history.iter().rev().map(String::as_str)),
+            // An unreadable watchlist is `watch`'s error to report.
+            watching: crate::ops::load_watchlist()
+                .await
+                .map_or(0, |watchlist| watchlist.domains.len()),
+            output: match self.context.output_format {
+                seer_core::output::OutputFormat::Human => None,
+                seer_core::output::OutputFormat::Json => Some("json"),
+                seer_core::output::OutputFormat::Yaml => Some("yaml"),
+                seer_core::output::OutputFormat::Markdown => Some("markdown"),
+            },
+            resolver: self
+                .context
+                .config
+                .nameserver
+                .as_deref()
+                .map(seer_core::output::sanitize_line),
+            // Advances as the history grows, with no state of its own.
+            tip: history.len(),
+        };
+        let width = crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns));
+        for line in banner::lines(mode, &session, width) {
+            println!("{}", banner::paint(&line));
+        }
     }
 
     fn get_prompt(&self) -> String {
