@@ -879,6 +879,7 @@ async fn execute_command(
         }
     };
 
+    query.warn_unknown_tld();
     let spin = cli_spinner(&query);
     let clients = query::Clients::from_config(config);
     let outcome = query::run(query, &clients, config, spin).await?;

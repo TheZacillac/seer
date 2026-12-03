@@ -96,6 +96,67 @@ pub enum Query {
     Delegation(String),
 }
 
+impl Query {
+    /// The domain names the query is about. Empty for the ones about
+    /// something else (an IP address, the environment).
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Query::Lookup(name)
+            | Query::Info(name)
+            | Query::Whois(name)
+            | Query::Rdap(name)
+            | Query::Status(name)
+            | Query::Avail(name)
+            | Query::Dnssec(name)
+            | Query::Ssl(name)
+            | Query::Tld(name)
+            | Query::Caa(name)
+            | Query::Posture(name)
+            | Query::Headers(name)
+            | Query::Confusables(name)
+            | Query::Delegation(name)
+            | Query::Dig { name, .. }
+            | Query::Trace { name, .. }
+            | Query::Prop { domain: name, .. }
+            | Query::Compare { domain: name, .. }
+            | Query::Subdomains { domain: name, .. }
+            | Query::Drift { domain: name, .. }
+            | Query::Audit { domain: name, .. }
+            | Query::Takeover { domain: name, .. } => vec![name],
+            Query::Diff(a, b) => vec![a, b],
+            Query::Reverse(_) | Query::Doctor => Vec::new(),
+        }
+    }
+
+    /// A warning for each name whose TLD does not appear to exist (see
+    /// [`seer_core::unknown_tld`]): a typo otherwise surfaces as a slow
+    /// failure, or as "available". Advisory — the query still runs.
+    pub fn tld_warnings(&self) -> Vec<String> {
+        let bare_tld = matches!(self, Query::Tld(_));
+        let mut tlds: Vec<String> = self
+            .names()
+            .into_iter()
+            .filter_map(|name| seer_core::unknown_tld(name, bare_tld))
+            .collect();
+        tlds.dedup();
+        tlds.iter().map(|tld| unknown_tld_message(tld)).collect()
+    }
+
+    /// Prints [`tld_warnings`](Self::tld_warnings) to stderr. The CLI and
+    /// the REPL call it before [`run`], so the warning is up before the
+    /// lookup starts and whether or not it fails.
+    pub fn warn_unknown_tld(&self) {
+        for warning in self.tld_warnings() {
+            eprintln!("{} {}", "Warning:".ctp_yellow(), warning);
+        }
+    }
+}
+
+/// The unknown-TLD warning for `tld`, shared with the TUI's toast.
+pub fn unknown_tld_message(tld: &str) -> String {
+    format!(".{tld} does not appear to be a TLD — check the spelling")
+}
+
 /// What a [`Query`] produced: its result plus advisory notes for stderr.
 pub struct Outcome {
     pub payload: Payload,
@@ -934,6 +995,36 @@ mod tests {
     }
 
     /// A failed history save after a lookup was swallowed without a word.
+    #[test]
+    fn an_unknown_tld_is_warned_about_once_per_tld() {
+        let warnings = |query: Query| query.tld_warnings();
+        assert_eq!(
+            warnings(Query::Lookup("example.comm".into())),
+            [".comm does not appear to be a TLD — check the spelling"]
+        );
+        assert_eq!(warnings(Query::Tld("notatld".into())).len(), 1);
+        assert_eq!(
+            warnings(Query::Diff("a.notatld".into(), "b.notatld".into())).len(),
+            1
+        );
+        assert_eq!(
+            warnings(Query::Diff("a.notatld".into(), "b.alsonot".into())).len(),
+            2
+        );
+        // Real TLDs, a bare TLD queried as a DNS name, and non-domains.
+        for query in [
+            Query::Lookup("example.com".into()),
+            Query::Tld(".com".into()),
+            Query::Rdap("192.0.2.1".into()),
+            Query::Rdap("AS15169".into()),
+            Query::Whois("localhost".into()),
+            Query::Reverse("192.0.2.1".into()),
+            Query::Doctor,
+        ] {
+            assert!(query.tld_warnings().is_empty());
+        }
+    }
+
     #[test]
     fn a_failed_history_save_is_a_footnote_not_a_failure() {
         assert_eq!(history_warning(Ok(())), None);

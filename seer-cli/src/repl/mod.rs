@@ -343,6 +343,7 @@ impl Repl {
     /// Runs a single-shot query, prints it in the session's output format
     /// (advisory notes on stderr, as in the CLI), and keeps it for `copy`.
     async fn execute_query(&mut self, query: Query) -> CommandResult {
+        query.warn_unknown_tld();
         match crate::query::run(query, &self.clients, &self.context.config, true).await {
             Ok(outcome) => {
                 let format = self.context.output_format;

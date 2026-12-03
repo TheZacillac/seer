@@ -299,6 +299,13 @@ seer completions zsh >> ~/.zshrc
 seer mangen ./man                 # Write seer.1 + one page per subcommand
 ```
 
+A domain whose TLD is in neither seer's TLD catalog nor the Public Suffix
+List gets a warning on stderr before the command runs (`Warning: .comm does
+not appear to be a TLD — check the spelling`); the TUI shows it as a toast.
+Both lists are compiled in, so the check costs nothing and can lag a newly
+delegated TLD: it is advisory, the command still runs and its exit code is
+unchanged. `seer bulk` does not warn.
+
 `seer watch --webhook` (or `webhook_url` under `[watch]` in `~/.seer/config.toml` — the flag wins) POSTs the check-all report as JSON. Delivery is best-effort: a failed POST prints a stderr warning and never changes the exit code, and the URL passes the same SSRF guard as every other outbound request.
 
 ### Security Audit

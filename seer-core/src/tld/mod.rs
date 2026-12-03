@@ -67,6 +67,41 @@ pub async fn lookup_tld_with(tld: &str, rdap: &RdapClient) -> TldInfo {
     }
 }
 
+/// The TLD of `name` when it does not appear to exist: it is in neither
+/// seer's catalog ([`all_tlds`]) nor the Public Suffix List. Both are
+/// compiled in, so this is a hint that can lag a newly delegated TLD,
+/// never proof — callers warn and carry on.
+///
+/// `name` is a domain, a host or a bare TLD, in any case, with or without
+/// surrounding dots; an IDN TLD may be a U-label. `None` for an IP
+/// address, for a single label that is not being asked about as a TLD
+/// (pass `bare_tld` for `seer tld <tld>`), and for a last label that is not
+/// a valid one — validation reports that itself.
+pub fn unknown_tld(name: &str, bare_tld: bool) -> Option<String> {
+    let name = name.trim().trim_end_matches('.');
+    if name.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let label = match name.rsplit_once('.') {
+        Some((_, label)) => label,
+        None if bare_tld => name,
+        None => return None,
+    };
+    let tld = if label.is_ascii() {
+        label.to_ascii_lowercase()
+    } else {
+        crate::validation::domain_to_ascii(label).ok()?
+    };
+    // Only a well-formed label is echoed back to the user.
+    let well_formed = !tld.is_empty()
+        && tld.len() <= 63
+        && tld.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !tld.starts_with('-')
+        && !tld.ends_with('-');
+    let known = all_tlds().binary_search(&tld.as_str()).is_ok() || crate::psl::lists_tld(&tld);
+    (well_formed && !known).then_some(tld)
+}
+
 /// Internationalized country-code TLDs (IANA root-zone type
 /// "country-code"), as A-labels, sorted for binary search. ASCII ccTLDs are
 /// recognised by shape (two letters); IDN ccTLDs have no such shape, so they
@@ -237,6 +272,44 @@ mod tests {
         // gTLDs, IDN gTLDs, digits, and a U-label (convert it first).
         for tld in ["com", "xn--80asehdb", "42", "рф", ""] {
             assert!(!is_cctld(tld), "{tld}");
+        }
+    }
+
+    #[test]
+    fn unknown_tld_names_only_tlds_in_neither_list() {
+        for (name, bare, want) in [
+            ("foo.notatld", false, Some("notatld")),
+            ("Mail.Example.COMM.", false, Some("comm")),
+            (".notatld", true, Some("notatld")),
+            ("notatld", true, Some("notatld")),
+            // Real TLDs, in any form.
+            ("example.com", false, None),
+            ("example.co.uk", false, None),
+            ("*.example.dev", false, None),
+            ("4.3.2.1.in-addr.arpa", false, None),
+            ("пример.рф", false, None),
+            ("example.xn--p1ai", false, None),
+            (".com", true, None),
+            ("рф", true, None),
+            // Not a TLD question.
+            ("localhost", false, None),
+            ("192.0.2.1", false, None),
+            ("2001:db8::1", false, None),
+            ("", false, None),
+            ("", true, None),
+            // A malformed label is validation's to report, and is not echoed.
+            ("example.c\u{1b}m", false, None),
+            ("example.-x", false, None),
+        ] {
+            assert_eq!(unknown_tld(name, bare).as_deref(), want, "{name:?}");
+        }
+    }
+
+    /// Every TLD in the catalog is known, so the warning cannot fire on one.
+    #[test]
+    fn no_catalog_tld_is_unknown() {
+        for tld in all_tlds() {
+            assert_eq!(unknown_tld(&format!("example.{tld}"), false), None);
         }
     }
 

@@ -51,6 +51,12 @@ pub(crate) fn public_suffix(name: &str) -> Option<&str> {
     }
 }
 
+/// Whether the list names `tld` (one lowercase A-label) as a suffix, in
+/// either section, rather than covering it with the implicit `*` rule.
+pub(crate) fn lists_tld(tld: &str) -> bool {
+    !tld.contains('.') && ::psl::suffix(tld.as_bytes()).is_some_and(|suffix| suffix.is_known())
+}
+
 /// Returns the registrable domain of `name` — one label plus its ICANN
 /// public suffix: `example.co.uk` for `mail.example.co.uk`, `google.com` for
 /// `mail.google.com`, `github.io` for `foo.github.io`.
