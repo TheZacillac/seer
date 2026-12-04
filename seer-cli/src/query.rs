@@ -82,7 +82,8 @@ pub enum Query {
     Headers(String),
     Audit {
         domain: String,
-        fail_under: Option<seer_core::grade::Letter>,
+        /// The gate threshold and which checks run.
+        options: seer_core::AuditOptions,
         /// A baseline file to compare against (see `seer_core::audit::baseline`).
         baseline: Option<std::path::PathBuf>,
         /// Write the fresh findings to `baseline` after reporting.
@@ -502,7 +503,7 @@ async fn run_query(
         }
         Query::Audit {
             domain,
-            fail_under,
+            options,
             baseline,
             record,
             sarif,
@@ -510,7 +511,7 @@ async fn run_query(
         } => {
             let _spinner = spinner(format!("Auditing security posture of {}", domain));
             let mut report = seer_core::Auditor::from_config(config)
-                .audit(&domain, seer_core::AuditOptions { fail_under })
+                .audit(&domain, options)
                 .await?;
             if let Some(path) = baseline {
                 report = apply_baseline(report, path, record).await?;

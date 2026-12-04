@@ -32,10 +32,12 @@ const DELEGATION_CHECK: &str = "dns.delegation";
 pub(crate) const DNSSEC: CheckSpec = CheckSpec {
     checks: &[(DNSSEC_CHECK, D)],
     run: run_dnssec,
+    third_party: false,
 };
 pub(crate) const DELEGATION: CheckSpec = CheckSpec {
     checks: &[(DELEGATION_CHECK, D)],
     run: run_delegation,
+    third_party: false,
 };
 
 #[cfg(test)]

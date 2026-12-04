@@ -184,7 +184,7 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
         "headers" => Query::Headers(arg()?),
         "audit" => Query::Audit {
             domain: arg()?,
-            fail_under: None,
+            options: seer_core::AuditOptions::default(),
             baseline: None,
             record: false,
             sarif: None,

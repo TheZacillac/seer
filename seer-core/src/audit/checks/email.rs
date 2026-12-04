@@ -38,6 +38,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
         (BIMI, E),
     ],
     run,
+    third_party: false,
 };
 
 #[cfg(test)]

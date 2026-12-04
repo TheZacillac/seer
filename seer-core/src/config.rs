@@ -34,6 +34,8 @@ pub struct SeerConfig {
     pub bulk: BulkConfig,
     /// Watchlist settings (`seer watch`)
     pub watch: WatchConfig,
+    /// Audit settings (`seer audit`)
+    pub audit: AuditConfig,
     /// TUI settings (`seer tui`)
     pub tui: TuiConfig,
     /// HTTP server settings (`seer-server`)
@@ -81,6 +83,27 @@ pub struct WatchConfig {
     /// --audit` turns it on for one run). Off by default: an audit makes
     /// dozens of requests per domain.
     pub audit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditConfig {
+    /// Checks every audit leaves out: check names as the report's `runs`
+    /// list them (`email.blocklist`) or category names (`takeover`).
+    pub skip: Vec<String>,
+    /// Whether the audit may ask reputation and routing services about the
+    /// domain's addresses (DNS blocklists, Team Cymru, RIPEstat). On by
+    /// default; `seer audit --no-third-party` turns it off for one run.
+    pub third_party: bool,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            skip: Vec::new(),
+            third_party: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +191,7 @@ impl Default for SeerConfig {
             timeouts: TimeoutConfig::default(),
             bulk: BulkConfig::default(),
             watch: WatchConfig::default(),
+            audit: AuditConfig::default(),
             tui: TuiConfig::default(),
             server: ServerConfig::default(),
         }
@@ -731,6 +755,13 @@ concurrency = 20
         let config = SeerConfig::default();
         assert_eq!(config.watch.webhook_url, None);
         assert!(!config.watch.audit);
+        // [audit]: third-party checks are on unless turned off.
+        assert!(config.audit.third_party && config.audit.skip.is_empty());
+        let audit: SeerConfig =
+            toml::from_str("[audit]\nthird_party = false\nskip = [\"takeover\"]\n").unwrap();
+        assert!(!audit.audit.third_party);
+        assert_eq!(audit.audit.skip, ["takeover"]);
+        assert!(SeerConfig::unknown_keys("[audit]\nskip = []\nthird_party = true\n").is_empty());
         let config: SeerConfig = toml::from_str("[watch]\naudit = true\n").unwrap();
         assert!(config.watch.audit);
         assert!(SeerConfig::unknown_keys("[watch]\naudit = true\n").is_empty());

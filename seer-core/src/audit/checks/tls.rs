@@ -21,6 +21,7 @@ const CAA: &str = "tls.caa";
 pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CERT, T), (PROTOCOL, T), (CIPHER, T), (CAA, T)],
     run,
+    third_party: false,
 };
 
 #[cfg(test)]

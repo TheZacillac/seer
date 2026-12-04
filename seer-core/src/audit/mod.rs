@@ -46,11 +46,22 @@ use crate::ssl::SslChecker;
 use crate::validation::{normalize_domain, normalize_host};
 
 /// Per-run options.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct AuditOptions {
     /// Fail the gate ([`AuditReport::passed`]) when the overall letter is
     /// below this.
     pub fail_under: Option<Letter>,
+    /// Run only these checks (empty = all). Each entry is a check name as
+    /// [`CheckRun::check`] reports it (`tls.cipher`) or a category name
+    /// (`email`).
+    pub only: Vec<String>,
+    /// Leave these checks out (same names as `only`), in addition to the
+    /// config file's `[audit] skip`.
+    pub skip: Vec<String>,
+    /// Leave out the checks that ask a reputation or routing service about
+    /// the domain's addresses (DNS blocklists, RPKI), whatever the config
+    /// file's `[audit] third_party` says.
+    pub no_third_party: bool,
 }
 
 /// The graded audit of one domain.
@@ -136,6 +147,9 @@ pub struct Auditor {
     pub(crate) routing: RoutingChecker,
     pub(crate) http_timeout: Duration,
     pub(crate) deadline: Duration,
+    /// `[audit] skip` and `third_party` from the config file.
+    skip: Vec<String>,
+    third_party: bool,
 }
 
 impl Default for Auditor {
@@ -161,6 +175,8 @@ impl Auditor {
             routing: RoutingChecker::from_config(config),
             http_timeout: config.http_timeout(),
             deadline: config.audit_timeout(),
+            skip: config.audit.skip.clone(),
+            third_party: config.audit.third_party,
         }
     }
 
@@ -172,18 +188,26 @@ impl Auditor {
     /// Audits `input` (a domain or host).
     ///
     /// # Errors
-    /// Only for input that fails normalization; every check failure is
-    /// reported inside the [`AuditReport`] as an incomplete check.
+    /// For input that fails normalization, or an `only`/`skip` entry that
+    /// names no check; every check failure is reported inside the
+    /// [`AuditReport`] as an incomplete check.
     pub async fn audit(&self, input: &str, options: AuditOptions) -> Result<AuditReport> {
         let domain = normalize_domain(input)?;
         let host = normalize_host(input)?;
+        let skip: Vec<String> = self.skip.iter().chain(&options.skip).cloned().collect();
+        let selection = checks::Selection {
+            only: &options.only,
+            skip: &skip,
+            third_party: self.third_party && !options.no_third_party,
+        };
+        selection.validate(checks::CHECKS)?;
         let output = {
             let ctx = checks::AuditContext {
                 auditor: self,
                 domain: &domain,
                 host: &host,
             };
-            checks::run_specs(checks::CHECKS, &ctx, self.deadline).await
+            checks::run_specs(checks::CHECKS, &ctx, self.deadline, selection).await
         };
         Ok(AuditReport::assemble(
             domain,

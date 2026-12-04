@@ -104,7 +104,7 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
             sarif: None,
             junit: None,
             domain: d,
-            fail_under: None,
+            options: seer_core::AuditOptions::default(),
         },
         // No host list: enumerate via CT logs first, like `seer takeover`.
         FetchReq::Takeover(d) => Query::Takeover {

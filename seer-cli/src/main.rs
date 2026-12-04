@@ -433,6 +433,19 @@ enum Commands {
         /// (creates it on the first run)
         #[arg(long, requires = "baseline")]
         record: bool,
+        /// Run only these checks: names from the report's `runs`
+        /// (tls.cipher) or categories (email), comma-separated or repeated
+        #[arg(long, value_name = "CHECK", value_delimiter = ',')]
+        only: Vec<String>,
+        /// Leave these checks out (same names as --only), in addition to
+        /// `skip` under `[audit]` in the config file
+        #[arg(long, value_name = "CHECK", value_delimiter = ',')]
+        skip: Vec<String>,
+        /// Leave out the checks that ask outside reputation and routing
+        /// services about the domain's addresses (DNS blocklists, RPKI).
+        /// `third_party = false` under `[audit]` does the same
+        #[arg(long)]
+        no_third_party: bool,
         /// Also write the report as SARIF 2.1.0 to this file (for code
         /// scanning); the normal output still goes to stdout
         #[arg(long, value_name = "FILE")]
@@ -807,11 +820,19 @@ async fn execute_command(
             fail_under,
             baseline,
             record,
+            only,
+            skip,
+            no_third_party,
             sarif,
             junit,
         } => Query::Audit {
             domain,
-            fail_under,
+            options: seer_core::AuditOptions {
+                fail_under,
+                only,
+                skip,
+                no_third_party,
+            },
             baseline,
             record,
             sarif,
@@ -1472,6 +1493,35 @@ mod feature_suite_cli_tests {
             panic!("expected Watch command");
         };
         assert!(!audit);
+    }
+
+    #[test]
+    fn audit_check_selection_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--only",
+            "tls,email",
+            "--skip",
+            "email.blocklist",
+            "--skip",
+            "tls.caa",
+            "--no-third-party",
+        ])
+        .unwrap();
+        let Some(Commands::Audit {
+            only,
+            skip,
+            no_third_party,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected Audit command");
+        };
+        assert_eq!(only, ["tls", "email"]);
+        assert_eq!(skip, ["email.blocklist", "tls.caa"]);
+        assert!(no_third_party);
     }
 
     #[test]
