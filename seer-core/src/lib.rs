@@ -107,7 +107,7 @@ pub use headers::{
 };
 #[cfg(feature = "cli")]
 pub use history::{HistoryEntry, LookupHistory};
-pub use legacy_tls::LegacyTls;
+pub use legacy_tls::{LegacyTls, WeakCipher};
 #[cfg(feature = "cli")]
 pub use output::{OutputFormat, OutputFormatter};
 pub use posture::{

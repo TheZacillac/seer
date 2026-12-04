@@ -1,6 +1,7 @@
-//! Certificate, protocol versions and CAA, from one `SslChecker`
-//! inspection. Reads `CertWarning.kind`, `days_until_expiry`, `legacy_tls`
-//! and the embedded CAA policy — never warning text. Chain trust is not verified by `ssl` (inspection
+//! Certificate, protocol versions, cipher suites and CAA, from one
+//! `SslChecker` inspection. Reads `CertWarning.kind`, `days_until_expiry`,
+//! `legacy_tls`, `weak_cipher` and the embedded CAA policy — never warning
+//! text. Chain trust is not verified by `ssl` (inspection
 //! only), so there is no "untrusted chain" finding; self-signed is the
 //! structured signal. A failed handshake is the Web check's finding.
 
@@ -14,10 +15,11 @@ use crate::ssl::{CertWarningKind, SslReport};
 const T: Category = Category::Tls;
 const CERT: &str = "tls.certificate";
 const PROTOCOL: &str = "tls.protocol";
+const CIPHER: &str = "tls.cipher";
 const CAA: &str = "tls.caa";
 
 pub(crate) const SPEC: CheckSpec = CheckSpec {
-    checks: &[(CERT, T), (PROTOCOL, T), (CAA, T)],
+    checks: &[(CERT, T), (PROTOCOL, T), (CIPHER, T), (CAA, T)],
     run,
 };
 
@@ -32,7 +34,10 @@ pub(crate) const IDS: &[&str] = &[
     "tls.cert.ca-leaf",
     "tls.cert.expiring-14d",
     "tls.cert.expiring-30d",
+    "tls.cert.incomplete-chain",
+    "tls.cert.no-sct",
     "tls.protocol.legacy",
+    "tls.cipher.weak",
     "tls.caa.missing",
     "tls.caa.issuer-not-listed",
 ];
@@ -120,6 +125,18 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
                 "Leaf certificate is marked as a CA",
             )
             .fix("Reissue the leaf without the CA basic constraint."),
+            CertWarningKind::IncompleteChain => new(
+                "tls.cert.incomplete-chain",
+                Severity::Medium,
+                "Server does not send its intermediate certificate",
+            )
+            .fix("Serve the full chain (leaf plus intermediates): browsers may fetch a missing one, most other clients fail."),
+            CertWarningKind::NoSct => new(
+                "tls.cert.no-sct",
+                Severity::Low,
+                "Certificate embeds no Certificate Transparency timestamps",
+            )
+            .fix("Use a certificate logged to Certificate Transparency (every public CA embeds SCTs by default)."),
             // Graded below from the day count, which separates 14 from 30.
             CertWarningKind::ExpiringSoon => continue,
         };
@@ -170,6 +187,23 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
         out.incomplete(PROTOCOL, T, "legacy TLS probe got no answer");
     }
 
+    match r.weak_cipher.accepted {
+        Some(true) => {
+            let mut f = new(
+                "tls.cipher.weak",
+                Severity::Medium,
+                "Server accepts a broken or obsolete cipher suite",
+            )
+            .fix("Disable RC4, 3DES, DES, export, NULL and anonymous suites; offer AEAD suites (AES-GCM, ChaCha20-Poly1305) only.");
+            if let Some(suite) = &r.weak_cipher.suite {
+                f = f.evidence(suite.clone());
+            }
+            out.ran(CIPHER, T, vec![f]);
+        }
+        Some(false) => out.ran(CIPHER, T, Vec::new()),
+        None => out.incomplete(CIPHER, T, "weak-cipher probe got no answer"),
+    }
+
     match &r.caa {
         Some(p) if p.has_policy => {
             let mismatch = p.issuer_match == Some(IssuerCaaMatch::Mismatch);
@@ -207,7 +241,7 @@ mod tests {
     use super::*;
     use crate::audit::finding::CheckStatus;
     use crate::caa::CaaPolicy;
-    use crate::legacy_tls::LegacyTls;
+    use crate::legacy_tls::{LegacyTls, WeakCipher};
     use crate::ssl::{CertWarning, CertWarningSeverity};
 
     fn report() -> SslReport {
@@ -228,7 +262,51 @@ mod tests {
                 tls1_0: Some(false),
                 tls1_1: Some(false),
             },
+            weak_cipher: WeakCipher {
+                accepted: Some(false),
+                suite: None,
+            },
         }
+    }
+
+    #[test]
+    fn weak_cipher_chain_and_sct_findings() {
+        let mut r = report();
+        r.weak_cipher = WeakCipher {
+            accepted: Some(true),
+            suite: Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA".into()),
+        };
+        for kind in [CertWarningKind::IncompleteChain, CertWarningKind::NoSct] {
+            r.warnings.push(CertWarning {
+                severity: CertWarningSeverity::Warning,
+                kind,
+                message: String::new(),
+            });
+        }
+        let out = assess("example.com", &r);
+        let ids: Vec<_> = out.findings.iter().map(|f| f.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "tls.cert.incomplete-chain",
+                "tls.cert.no-sct",
+                "tls.cipher.weak"
+            ]
+        );
+        assert_eq!(out.findings[0].severity, Severity::Medium);
+        assert_eq!(out.findings[1].severity, Severity::Low);
+        assert_eq!(
+            out.findings[2].evidence.as_deref(),
+            Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA")
+        );
+        assert!(ids.iter().all(|id| IDS.contains(id)));
+
+        // No answer from the probe: incomplete, never a finding.
+        r.weak_cipher = WeakCipher::default();
+        let out = assess("example.com", &r);
+        let run = out.runs.iter().find(|r| r.check == CIPHER).unwrap();
+        assert!(matches!(run.status, CheckStatus::Incomplete { .. }));
+        assert!(!out.findings.iter().any(|f| f.id == "tls.cipher.weak"));
     }
 
     #[test]
@@ -269,7 +347,7 @@ mod tests {
     fn a_good_certificate_with_caa_is_clean() {
         let out = assess("example.com", &report());
         assert!(out.findings.is_empty());
-        assert_eq!(out.runs.len(), 3);
+        assert_eq!(out.runs.len(), 4);
     }
 
     #[test]

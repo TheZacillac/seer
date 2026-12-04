@@ -89,6 +89,7 @@ mod tests {
             caa: None,
             warnings: vec![],
             legacy_tls: seer_core::LegacyTls::default(),
+            weak_cipher: seer_core::WeakCipher::default(),
         }
     }
 

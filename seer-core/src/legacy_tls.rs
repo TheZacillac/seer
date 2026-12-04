@@ -24,6 +24,14 @@
 //! a timeout or bytes that are not TLS leave the answer unknown, and unknown
 //! is reported as such ([`LegacyTls`] fields are `None`), never as refused.
 //!
+//! A third offer asks a different question ([`WeakCipher`]): a TLS 1.2
+//! hello listing only suites no client should use any more
+//! ([`WEAK_SUITES`]: RC4, 3DES, single DES, export-grade, NULL encryption,
+//! anonymous key exchange). A server that picks one accepts it; the suite it
+//! names is read from the ServerHello. A server lists its suites in its own
+//! order, so the one reported is its favourite among the weak, not the only
+//! one it may take.
+//!
 //! Single attempt, like the rest of the probes; `addrs` must already be
 //! SSRF-vetted, as for [`crate::tls`]'s `inspect`.
 
@@ -38,6 +46,7 @@ use crate::net::connect_any;
 
 const TLS_1_0: u16 = 0x0301;
 const TLS_1_1: u16 = 0x0302;
+const TLS_1_2: u16 = 0x0303;
 
 const RECORD_HANDSHAKE: u8 = 0x16;
 const RECORD_ALERT: u8 = 0x15;
@@ -67,6 +76,37 @@ const CIPHER_SUITES: &[u16] = &[
     0x000A, // RSA-3DES-EDE-SHA
     0x0005, // RSA-RC4-128-SHA
     0x00FF, // TLS_EMPTY_RENEGOTIATION_INFO_SCSV
+];
+
+/// Cipher suites no client should negotiate, with their IANA names: the
+/// only suites the weak-cipher offer lists. RC4 (RFC 7465), 3DES and DES
+/// (64-bit blocks, Sweet32; RFC 8996 era), export-grade, NULL encryption
+/// and anonymous key exchange (no server authentication).
+const WEAK_SUITES: &[(u16, &str)] = &[
+    (0xC011, "TLS_ECDHE_RSA_WITH_RC4_128_SHA"),
+    (0xC007, "TLS_ECDHE_ECDSA_WITH_RC4_128_SHA"),
+    (0x0005, "TLS_RSA_WITH_RC4_128_SHA"),
+    (0x0004, "TLS_RSA_WITH_RC4_128_MD5"),
+    (0xC012, "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"),
+    (0xC008, "TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA"),
+    (0x0016, "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA"),
+    (0x000A, "TLS_RSA_WITH_3DES_EDE_CBC_SHA"),
+    (0x0009, "TLS_RSA_WITH_DES_CBC_SHA"),
+    (0x0008, "TLS_RSA_EXPORT_WITH_DES40_CBC_SHA"),
+    (0x0003, "TLS_RSA_EXPORT_WITH_RC4_40_MD5"),
+    (0x003B, "TLS_RSA_WITH_NULL_SHA256"),
+    (0x0002, "TLS_RSA_WITH_NULL_SHA"),
+    (0x0001, "TLS_RSA_WITH_NULL_MD5"),
+    (0xC018, "TLS_ECDH_anon_WITH_AES_128_CBC_SHA"),
+    (0x0034, "TLS_DH_anon_WITH_AES_128_CBC_SHA"),
+    (0x001B, "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA"),
+    (0x0018, "TLS_DH_anon_WITH_RC4_128_MD5"),
+];
+
+/// RSA and ECDSA with SHA-256/384/512 and SHA-1: sent with a TLS 1.2 hello,
+/// where a server may refuse a client that names no signature algorithms.
+const SIGNATURE_ALGORITHMS: &[u16] = &[
+    0x0401, 0x0501, 0x0601, 0x0403, 0x0503, 0x0603, 0x0201, 0x0203,
 ];
 
 /// x25519, secp256r1, secp384r1.
@@ -111,6 +151,52 @@ impl LegacyTls {
     }
 }
 
+/// Whether a server negotiates a cipher suite that is broken or obsolete
+/// (RC4, 3DES, DES, export-grade, NULL, anonymous) when offered nothing
+/// else. `accepted` is `None` when the probe got no usable answer — never
+/// read it as "refused".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeakCipher {
+    /// The server picked a weak suite.
+    pub accepted: Option<bool>,
+    /// The suite it picked (IANA name): the one it prefers among the weak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
+}
+
+impl WeakCipher {
+    /// One phrase for a report row, `None` while the answer is not known.
+    pub fn summary(&self) -> Option<String> {
+        match (self.accepted?, &self.suite) {
+            (true, Some(suite)) => Some(format!("accepts {suite}")),
+            (true, None) => Some("accepted".to_string()),
+            (false, _) => Some("not accepted".to_string()),
+        }
+    }
+
+    /// Reads the weak-cipher offer's outcome.
+    fn from_offer(offer: Offer, suite: Option<u16>) -> Self {
+        let named = suite.and_then(|picked| {
+            WEAK_SUITES
+                .iter()
+                .find(|(id, _)| *id == picked)
+                .map(|(_, name)| (*name).to_string())
+        });
+        match (offer, named) {
+            (Offer::Selected(_), Some(name)) => Self {
+                accepted: Some(true),
+                suite: Some(name),
+            },
+            (Offer::Refused, _) => Self {
+                accepted: Some(false),
+                suite: None,
+            },
+            // No answer, or a hello naming a suite that was never offered.
+            (Offer::Selected(_) | Offer::Unknown, _) => Self::default(),
+        }
+    }
+}
+
 /// What a server did with one offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Offer {
@@ -127,10 +213,22 @@ enum Offer {
 /// fails: what could not be learned is `None`.
 pub(crate) async fn probe(host: &str, addrs: &[SocketAddr], timeout: Duration) -> LegacyTls {
     let (up_to_1_1, up_to_1_0) = tokio::join!(
-        offer(host, addrs, TLS_1_1, timeout),
-        offer(host, addrs, TLS_1_0, timeout),
+        offer(host, addrs, TLS_1_1, CIPHER_SUITES, timeout),
+        offer(host, addrs, TLS_1_0, CIPHER_SUITES, timeout),
     );
-    combine(up_to_1_1, up_to_1_0)
+    combine(up_to_1_1.0, up_to_1_0.0)
+}
+
+/// Offers `host` at `addrs` only [`WEAK_SUITES`], at TLS 1.2 and below, and
+/// reports whether it picked one. Bounded like [`probe`]; never fails.
+pub(crate) async fn probe_weak_cipher(
+    host: &str,
+    addrs: &[SocketAddr],
+    timeout: Duration,
+) -> WeakCipher {
+    let suites: Vec<u16> = WEAK_SUITES.iter().map(|(id, _)| *id).collect();
+    let (offer, suite) = offer(host, addrs, TLS_1_2, &suites, timeout).await;
+    WeakCipher::from_offer(offer, suite)
 }
 
 /// Reads the two offers together: a server offered "up to 1.1" that picks
@@ -149,22 +247,53 @@ fn combine(up_to_1_1: Offer, up_to_1_0: Offer) -> LegacyTls {
     LegacyTls { tls1_0, tls1_1 }
 }
 
-/// Sends one ClientHello whose highest version is `max_version` and reads
-/// the server's first reply.
-async fn offer(host: &str, addrs: &[SocketAddr], max_version: u16, timeout: Duration) -> Offer {
+/// Sends one ClientHello whose highest version is `max_version`, listing
+/// `suites`, and reads the server's first reply: what it did with the
+/// offer and, when the ServerHello is complete enough to say, the cipher
+/// suite it picked.
+async fn offer(
+    host: &str,
+    addrs: &[SocketAddr],
+    max_version: u16,
+    suites: &[u16],
+    timeout: Duration,
+) -> (Offer, Option<u16>) {
     let Ok(mut stream) = connect_any(addrs, timeout, TcpStream::connect).await else {
-        return Offer::Unknown;
+        return (Offer::Unknown, None);
     };
-    let hello = client_hello(host, max_version, rand::random());
+    let hello = client_hello(host, max_version, suites, rand::random());
     let exchange = async {
         stream.write_all(&hello).await?;
-        read_reply(&mut stream).await
+        let offer = read_reply(&mut stream).await?;
+        let suite = match offer {
+            Offer::Selected(_) => read_selected_suite(&mut stream).await.ok(),
+            _ => None,
+        };
+        Ok::<_, std::io::Error>((offer, suite))
     };
     match tokio::time::timeout(timeout, exchange).await {
-        Ok(Ok(offer)) => offer,
-        Ok(Err(e)) if is_hang_up(&e) => Offer::Refused,
-        Ok(Err(_)) | Err(_) => Offer::Unknown,
+        Ok(Ok(answer)) => answer,
+        Ok(Err(e)) if is_hang_up(&e) => (Offer::Refused, None),
+        Ok(Err(_)) | Err(_) => (Offer::Unknown, None),
     }
+}
+
+/// Reads on from the ServerHello's version field to the suite it picked:
+/// random (32), session id (1 + up to 32), cipher suite (2).
+async fn read_selected_suite(stream: &mut TcpStream) -> std::io::Result<u16> {
+    let mut random_and_len = [0u8; 33];
+    stream.read_exact(&mut random_and_len).await?;
+    let session_id_len = usize::from(random_and_len[32]);
+    if session_id_len > 32 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut rest = [0u8; 34];
+    let rest = &mut rest[..session_id_len + 2];
+    stream.read_exact(rest).await?;
+    Ok(u16::from_be_bytes([
+        rest[session_id_len],
+        rest[session_id_len + 1],
+    ]))
 }
 
 /// The peer ended the connection instead of answering.
@@ -234,9 +363,10 @@ fn u16_list(values: &[u16]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
-/// A ClientHello record offering `max_version` as its highest version
-/// (RFC 4346 §7.4.1.2), with SNI unless `host` is an IP literal.
-fn client_hello(host: &str, max_version: u16, random: [u8; 32]) -> Vec<u8> {
+/// A ClientHello record offering `max_version` as its highest version and
+/// `suites` (RFC 4346 §7.4.1.2), with SNI unless `host` is an IP literal,
+/// and `signature_algorithms` from TLS 1.2 up.
+fn client_hello(host: &str, max_version: u16, suites: &[u16], random: [u8; 32]) -> Vec<u8> {
     let mut extensions = Vec::new();
     if host.parse::<IpAddr>().is_err() {
         // server_name: a list of one host_name (type 0) entry.
@@ -251,12 +381,17 @@ fn client_hello(host: &str, max_version: u16, random: [u8; 32]) -> Vec<u8> {
     extension(&mut extensions, 0x000A, &groups);
     // ec_point_formats: uncompressed only.
     extension(&mut extensions, 0x000B, &[1, 0]);
+    if max_version >= TLS_1_2 {
+        let mut algorithms = Vec::new();
+        length_prefixed(&mut algorithms, 2, &u16_list(SIGNATURE_ALGORITHMS));
+        extension(&mut extensions, 0x000D, &algorithms);
+    }
 
     let mut body = Vec::new();
     body.extend_from_slice(&max_version.to_be_bytes());
     body.extend_from_slice(&random);
     body.push(0); // no session id
-    length_prefixed(&mut body, 2, &u16_list(CIPHER_SUITES));
+    length_prefixed(&mut body, 2, &u16_list(suites));
     body.extend_from_slice(&[1, 0]); // one compression method: null
     length_prefixed(&mut body, 2, &extensions);
 
@@ -276,7 +411,6 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    const TLS_1_2: u16 = 0x0303;
     const TIMEOUT: Duration = Duration::from_secs(2);
 
     /// What the fake server does with a hello offering `max_version`.
@@ -295,6 +429,9 @@ mod tests {
         /// An alert record whose length is not the two bytes of an alert.
         OddAlert,
         Close,
+        /// A full ServerHello at the offered version picking this suite,
+        /// behind a session id of this many bytes.
+        Picks(u16, u8),
         /// Accept, read, and never answer.
         Silent,
         NotTls,
@@ -353,6 +490,19 @@ mod tests {
                         // Fatal protocol_version alert.
                         Reply::Alert => stream.write_all(&FATAL).await.unwrap(),
                         Reply::Close => {}
+                        Reply::Picks(suite, session_id_len) => {
+                            let mut body = offered.to_be_bytes().to_vec();
+                            body.extend_from_slice(&[9; 32]);
+                            body.push(session_id_len);
+                            body.extend(std::iter::repeat_n(1, usize::from(session_id_len)));
+                            body.extend_from_slice(&suite.to_be_bytes());
+                            body.push(0);
+                            let mut handshake = vec![HANDSHAKE_SERVER_HELLO];
+                            length_prefixed(&mut handshake, 3, &body);
+                            let mut record = vec![RECORD_HANDSHAKE, 3, 3];
+                            length_prefixed(&mut record, 2, &handshake);
+                            stream.write_all(&record).await.unwrap();
+                        }
                         Reply::Silent => std::future::pending().await,
                         Reply::NotTls => stream.write_all(b"HTTP/1.1 400 Bad\r\n").await.unwrap(),
                     }
@@ -443,6 +593,69 @@ mod tests {
         assert!(!unreachable.is_known());
     }
 
+    async fn weak(reply: Reply) -> WeakCipher {
+        probe_weak_cipher("legacy.test", &[serve(reply).await], TIMEOUT).await
+    }
+
+    /// The suite a server picks from a weak-only offer is named; a refusal
+    /// is "not accepted"; anything else is unknown.
+    #[tokio::test]
+    async fn a_weak_cipher_pick_is_named() {
+        let picked = weak(Reply::Picks(0x000A, 32)).await;
+        assert_eq!(picked.accepted, Some(true));
+        assert_eq!(
+            picked.suite.as_deref(),
+            Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA")
+        );
+        assert_eq!(
+            picked.summary().as_deref(),
+            Some("accepts TLS_RSA_WITH_3DES_EDE_CBC_SHA")
+        );
+        assert_eq!(
+            weak(Reply::Picks(0x0005, 0)).await.suite.as_deref(),
+            Some("TLS_RSA_WITH_RC4_128_SHA")
+        );
+
+        for refusal in [Reply::Alert, Reply::Close] {
+            let refused = weak(refusal).await;
+            assert_eq!(refused.accepted, Some(false));
+            assert_eq!(refused.summary().as_deref(), Some("not accepted"));
+        }
+
+        // A suite that was never offered, a hello cut off before the suite,
+        // and bytes that are not TLS: no claim either way.
+        for unusable in [Reply::Picks(0xC02F, 0), Reply::UpTo(TLS_1_2), Reply::NotTls] {
+            let unknown = weak(unusable).await;
+            assert_eq!(unknown, WeakCipher::default());
+            assert_eq!(unknown.summary(), None);
+        }
+    }
+
+    /// The weak offer lists only weak suites, and names its signature
+    /// algorithms as a TLS 1.2 client must.
+    #[test]
+    fn the_weak_offer_lists_no_sound_suite() {
+        let ids: Vec<u16> = WEAK_SUITES.iter().map(|(id, _)| *id).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "duplicate suite id");
+        for (_, name) in WEAK_SUITES {
+            assert!(
+                ["RC4", "3DES", "_DES", "NULL", "anon", "EXPORT"]
+                    .iter()
+                    .any(|weak| name.contains(weak)),
+                "{name} is not a weak suite"
+            );
+        }
+        let hello = client_hello("example.com", TLS_1_2, &ids, [0; 32]);
+        assert_eq!(&hello[9..11], &TLS_1_2.to_be_bytes());
+        assert!(hello.windows(4).any(|w| w == [0x00, 0x0D, 0x00, 0x12]));
+        // The legacy hellos stay as they were: no such extension.
+        let legacy = client_hello("example.com", TLS_1_1, CIPHER_SUITES, [0; 32]);
+        assert!(!legacy.windows(4).any(|w| w == [0x00, 0x0D, 0x00, 0x12]));
+    }
+
     #[test]
     fn offers_combine_per_version() {
         use Offer::*;
@@ -484,7 +697,7 @@ mod tests {
     /// fields sit where RFC 4346 §7.4.1.2 puts them.
     #[test]
     fn client_hello_is_well_formed() {
-        let hello = client_hello("example.com", TLS_1_1, [7; 32]);
+        let hello = client_hello("example.com", TLS_1_1, CIPHER_SUITES, [7; 32]);
         assert_eq!(&hello[..3], &[RECORD_HANDSHAKE, 3, 1]);
         let record_len = usize::from(u16::from_be_bytes([hello[3], hello[4]]));
         assert_eq!(record_len, hello.len() - 5);
@@ -514,7 +727,7 @@ mod tests {
             .any(|w| w == b"example.com"));
 
         // An IP literal carries no SNI (RFC 6066 §3).
-        let ip = client_hello("192.0.2.1", TLS_1_0, [0; 32]);
+        let ip = client_hello("192.0.2.1", TLS_1_0, CIPHER_SUITES, [0; 32]);
         assert!(!ip.windows(9).any(|w| w == b"192.0.2.1"));
         assert_eq!(&ip[9..11], &TLS_1_0.to_be_bytes());
     }

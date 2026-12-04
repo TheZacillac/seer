@@ -661,6 +661,10 @@ fn fixture_ssl_report_with_warnings() -> SslReport {
             tls1_0: Some(true),
             tls1_1: Some(true),
         },
+        weak_cipher: seer_core::WeakCipher {
+            accepted: Some(true),
+            suite: Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA".into()),
+        },
     }
 }
 
