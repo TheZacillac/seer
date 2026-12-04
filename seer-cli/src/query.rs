@@ -78,6 +78,30 @@ pub enum Query {
     Caa(String),
     Blocklist(String),
     Routing(String),
+    /// A domain, host or URL.
+    Abuse(String),
+    Parked(String),
+    Stack(String),
+    /// Empty `tlds` sweeps core's default list.
+    Sweep {
+        label: String,
+        tlds: Vec<String>,
+    },
+    /// A file of domains, or the watchlist when `None`.
+    Portfolio(Option<std::path::PathBuf>),
+    /// `verify` reads `target` as a saved bundle instead of capturing.
+    Evidence {
+        target: String,
+        output: Option<std::path::PathBuf>,
+        verify: bool,
+    },
+    Zone {
+        file: std::path::PathBuf,
+        origin: Option<String>,
+        nameserver: Option<String>,
+    },
+    MailReports(Vec<std::path::PathBuf>),
+    Service(String),
     /// `audit --estate`: the domain and its live subdomains.
     Estate {
         domain: String,
@@ -230,6 +254,16 @@ async fn write_export(path: std::path::PathBuf, text: String) -> seer_core::Resu
         std::fs::write(&path, text).map_err(|e| {
             seer_core::SeerError::InvalidInput(format!("audit export {}: {e}", path.display()))
         })
+    })
+    .await
+}
+
+/// Reads a text file the user named (a domain list, a zone file, a saved
+/// bundle) off the async runtime.
+async fn read_text(path: std::path::PathBuf) -> seer_core::Result<String> {
+    baseline_io(move || {
+        std::fs::read_to_string(&path)
+            .map_err(|e| seer_core::SeerError::InvalidInput(format!("{}: {e}", path.display())))
     })
     .await
 }
@@ -484,6 +518,124 @@ async fn run_query(
         Query::Routing(domain) => {
             let _spinner = spinner(format!("Looking up routing for {}", domain));
             Payload::Routing(Box::new(clients.routing.check(&domain).await?))
+        }
+        Query::Abuse(target) => {
+            let _spinner = spinner(format!("Finding abuse contacts for {}", target));
+            Payload::Abuse(Box::new(
+                seer_core::AbuseLookup::from_config(config)
+                    .lookup(&target)
+                    .await?,
+            ))
+        }
+        Query::Parked(domain) => {
+            let _spinner = spinner(format!("Classifying {}", domain));
+            Payload::Parked(Box::new(
+                seer_core::ParkingChecker::from_config(config)
+                    .check(&domain)
+                    .await?,
+            ))
+        }
+        Query::Stack(domain) => {
+            let _spinner = spinner(format!("Identifying providers for {}", domain));
+            Payload::Stack(Box::new(
+                seer_core::StackChecker::from_config(config)
+                    .check(&domain)
+                    .await?,
+            ))
+        }
+        Query::Sweep { label, tlds } => {
+            let _spinner = spinner(format!("Sweeping {} across TLDs", label));
+            let lookup = seer_core::SmartLookup::from_config(config);
+            Payload::Sweep(Box::new(seer_core::sweep(&lookup, &label, &tlds).await?))
+        }
+        Query::Portfolio(file) => {
+            let domains = match file {
+                Some(path) => read_text(path).await?.lines().map(str::to_string).collect(),
+                None => baseline_io(seer_core::Watchlist::load).await?.domains,
+            };
+            let _spinner = spinner(format!("Looking up {} domains", domains.len()));
+            let lookup = seer_core::SmartLookup::from_config(config);
+            Payload::Portfolio(Box::new(seer_core::portfolio(&lookup, &domains).await?))
+        }
+        Query::Evidence {
+            target,
+            output,
+            verify,
+        } => {
+            let bundle: seer_core::EvidenceBundle = if verify {
+                let text = read_text(std::path::PathBuf::from(&target)).await?;
+                serde_json::from_str(&text).map_err(|e| {
+                    seer_core::SeerError::InvalidInput(format!(
+                        "{target} is not an evidence bundle: {e}"
+                    ))
+                })?
+            } else {
+                let _spinner = spinner(format!("Capturing {}", target));
+                seer_core::EvidenceCollector::from_config(config)
+                    .collect(&target)
+                    .await?
+            };
+            if let Some(path) = output {
+                // Pretty-printed for reading; the digest is over the compact
+                // form, so re-indenting the file never breaks `--verify`.
+                write_export(path, serde_json::to_string_pretty(&bundle)?).await?;
+            }
+            Payload::Evidence(Box::new(bundle))
+        }
+        Query::Zone {
+            file,
+            origin,
+            nameserver,
+        } => {
+            let text = read_text(file).await?;
+            let _spinner = spinner("Comparing the zone file with live DNS".to_string());
+            Payload::ZoneCheck(Box::new(
+                seer_core::ZoneChecker::from_config(config)
+                    .check(&text, origin.as_deref(), nameserver.as_deref())
+                    .await?,
+            ))
+        }
+        Query::MailReports(files) => {
+            let parsed = baseline_io(move || {
+                Ok(files
+                    .into_iter()
+                    .map(|path| {
+                        let file = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        let report =
+                            std::fs::read(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|bytes| {
+                                    seer_core::parse_mail_report(&bytes)
+                                        .map_err(|e| e.sanitized_message())
+                                });
+                        match report {
+                            Ok(report) => seer_core::MailReportFile {
+                                file,
+                                report: Some(report),
+                                error: None,
+                            },
+                            Err(error) => seer_core::MailReportFile {
+                                file,
+                                report: None,
+                                error: Some(error),
+                            },
+                        }
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await?;
+            Payload::MailReports(Box::new(seer_core::mailreport::summarize(parsed)))
+        }
+        Query::Service(domain) => {
+            let _spinner = spinner(format!("Reading the HTTPS record of {}", domain));
+            Payload::Service(Box::new(
+                seer_core::ServiceChecker::from_config(config)
+                    .check(&domain)
+                    .await?,
+            ))
         }
         Query::Caa(domain) => {
             let _spinner = spinner(format!("Looking up CAA policy for {}", domain));

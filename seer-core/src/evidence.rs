@@ -109,7 +109,10 @@ impl EvidenceBundle {
     }
 
     /// Sets the digest over the current content.
-    fn seal(mut self) -> Result<Self> {
+    ///
+    /// # Errors
+    /// When the bundle cannot be serialized or hashed.
+    pub fn seal(mut self) -> Result<Self> {
         self.sha256 = self.digest()?;
         Ok(self)
     }

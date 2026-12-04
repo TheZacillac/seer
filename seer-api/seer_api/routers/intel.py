@@ -191,6 +191,46 @@ async def routing(request: Request, domain: Domain):
     return await as_http(run_seer(seer.routing, domain), "Routing lookup failed")
 
 
+# --- abuse, parked, stack, svcb -------------------------------------------
+
+abuse_router = APIRouter()
+parked_router = APIRouter()
+stack_router = APIRouter()
+svcb_router = APIRouter()
+
+
+@abuse_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def abuse(request: Request, domain: Domain):
+    """Who to report a domain to: the registrar's abuse contact and the
+    networks behind its web address, first nameserver and first mail host."""
+    return await as_http(run_seer(seer.abuse, domain), "Abuse contact lookup failed")
+
+
+@parked_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def parked(request: Request, domain: Domain):
+    """Classify a domain as for sale, parked, redirecting or live, with the
+    evidence behind the verdict."""
+    return await as_http(run_seer(seer.parked, domain), "Parking check failed")
+
+
+@stack_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def stack(request: Request, domain: Domain):
+    """The providers behind a domain's DNS, mail and web, from its host
+    names and the networks announcing its addresses."""
+    return await as_http(run_seer(seer.stack, domain), "Provider lookup failed")
+
+
+@svcb_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def svcb(request: Request, domain: Domain):
+    """A host's HTTPS (SVCB) records and Alt-Svc header, and whether HTTP/3
+    and ECH are advertised."""
+    return await as_http(run_seer(seer.https_service, domain), "HTTPS record lookup failed")
+
+
 # --- posture -------------------------------------------------------------
 
 posture_router = APIRouter()

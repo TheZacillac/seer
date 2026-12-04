@@ -2455,8 +2455,10 @@ fn fixture_evidence() -> seer_core::EvidenceBundle {
             body_bytes: 5120,
         }),
         errors: vec!["Certificate: connection timed out".into()],
-        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+        sha256: String::new(),
     }
+    .seal()
+    .unwrap()
 }
 
 fn fixture_zone_check() -> seer_core::ZoneCheckReport {
@@ -2607,6 +2609,10 @@ snapshot_tests! {
     markdown_portfolio_snapshot => markdown.format_portfolio(fixture_portfolio());
     human_evidence_snapshot => human.format_evidence(fixture_evidence());
     markdown_evidence_snapshot => markdown.format_evidence(fixture_evidence());
+    human_evidence_edited_snapshot => human.format_evidence(seer_core::EvidenceBundle {
+        domain: "edited.example.com".into(),
+        ..fixture_evidence()
+    });
     human_zone_check_snapshot => human.format_zone_check(fixture_zone_check());
     markdown_zone_check_snapshot => markdown.format_zone_check(fixture_zone_check());
     human_mail_reports_snapshot => human.format_mail_reports(fixture_mail_reports());

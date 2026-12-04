@@ -6,7 +6,7 @@ expression: human ().format_evidence (& fixture_evidence())
 [1;95mEvidence: shop.example.com[0m
 [37m──────────────────────────[0m
   [1;96mCaptured[0m: [97m2026-03-01T12:00:00Z[0m
-  [1;96mSHA-256[0m: [97me3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855[0m
+  [1;96mSHA-256[0m: [97m5325434c20021a0575dc1758dcd2e660c1f81ea402e06b9d5d122801cc34d7d6[0m ([1;92mmatches the content[0m)
   [1;96mRegistration[0m: [1;93mnot captured[0m
   [1;96mDNS[0m: [97m0 records[0m
   [1;96mCertificate[0m: [1;93mnot captured[0m

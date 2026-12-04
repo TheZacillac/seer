@@ -180,6 +180,23 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
         "caa" => Query::Caa(arg()?),
         "blocklist" | "dnsbl" => Query::Blocklist(arg()?),
         "routing" | "asn" => Query::Routing(arg()?),
+        "abuse" => Query::Abuse(arg()?),
+        "parked" => Query::Parked(arg()?),
+        "stack" | "providers" => Query::Stack(arg()?),
+        "sweep" => Query::Sweep {
+            label: arg()?,
+            tlds: Vec::new(),
+        },
+        "svcb" | "https-rr" => Query::Service(arg()?),
+        "evidence" => Query::Evidence {
+            target: arg()?,
+            output: None,
+            verify: false,
+        },
+        "portfolio" => {
+            no_args(command, args)?;
+            Query::Portfolio(None)
+        }
         "posture" => Query::Posture(arg()?),
         "headers" => Query::Headers(arg()?),
         "audit" => Query::Audit {

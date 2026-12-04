@@ -227,7 +227,15 @@ impl HumanFormatter {
         let mut out = vec![self.header(&format!("Evidence: {}", sanitize_line(&bundle.domain)))];
         let mut rows = self.rows(&mut out, "  ");
         rows.text("Captured", &bundle.captured_at.to_string());
-        rows.text("SHA-256", &bundle.sha256);
+        let seal = if bundle.verify() {
+            self.success("matches the content")
+        } else {
+            self.error("does not match the content")
+        };
+        rows.kv(
+            "SHA-256",
+            format!("{} ({seal})", self.value(&sanitize_line(&bundle.sha256))),
+        );
         match &bundle.registration {
             Some(result) => {
                 let registrar = result.registrar().unwrap_or_else(|| "unknown".into());

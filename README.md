@@ -254,6 +254,22 @@ seer drift example.com --record   # Diff registration vs. baseline, then update 
 seer takeover example.com         # Subdomain takeover scan (exit 1 on findings)
 seer takeover example.com --host app.example.com   # Check known hosts, skip CT lookup
 
+# Abuse handling and portfolio
+seer abuse https://shop.example.com/login   # Who to report it to: registrar, hosting, DNS, mail
+seer parked example.com           # for sale / parked / redirect / live, with the evidence
+seer stack example.com            # Providers behind DNS, mail and web
+seer sweep example                # The label across 40 TLDs: registered, by whom, or free
+seer sweep example --tlds com,net,de,fr
+seer portfolio                    # Roll up the watchlist (exit 1 when one expires within 30 days)
+seer portfolio domains.txt        # ...or a file, one domain per line
+seer evidence example.com -o evidence.json   # Hashed capture: registration, DNS, cert, HTTP
+seer evidence evidence.json --verify         # Exit 1 when the file was changed since
+
+# DNS operations and mail reports
+seer zone db.example.com --ns ns1.new-provider.net   # Zone file vs live answers (exit 1 on a difference)
+seer report *.xml.gz tls-report.json   # Summarize DMARC aggregate and SMTP TLS reports
+seer svcb example.com             # HTTPS record: ALPN, HTTP/3 and ECH advertisement
+
 # Reverse DNS
 seer reverse 8.8.8.8
 
@@ -315,6 +331,10 @@ seer mangen ./man                 # Write seer.1 + one page per subcommand
 `seer watch --certs` (or `certs = true` under `[watch]`) reads the Certificate Transparency logs (crt.sh) for every watched domain and compares the unexpired certificates with the ones the last run saw, kept in `~/.seer/cert-baselines.json`. A certificate that appeared since is a warning naming its issuer, date and names (`certificates` on each result: `total`, `had_baseline`, `new`); the first run only records. A log that cannot be read is reported as an issue, and the baseline is kept so nothing issued meanwhile is missed.
 
 `seer blocklist` asks ten DNS blocklists (Spamhaus SBL/XBL and DBL, SpamCop, Barracuda, PSBL, Mailspike, UCEPROTECT level 1, DroneBL, SURBL, URIBL) about the domain, its web addresses and the addresses of its first mail hosts. Several lists refuse queries that arrive through a large public resolver; a list that refused or failed is reported under `unavailable` and never counted as clean. `seer routing` shows the origin AS and announced prefix of each web, mail and nameserver address (from Team Cymru's DNS service) and whether RPKI finds that route `valid`, `invalid`, `not-found` (no ROA) or `unknown` (from RIPEstat).
+
+`seer abuse` joins the registrar's abuse contact (RDAP, else the WHOIS text) with the abuse contact of the network holding the web address, the first nameserver and the first mail host (the RIR's RDAP answer for each address). `seer parked` reads the nameservers, where the web address leads and the page wording; the verdict is a classification with its evidence listed, not proof. `seer stack` names providers from NS, MX and CNAME host names and falls back to the announcing network's name. `seer sweep` and `seer portfolio` make one registry lookup per name, five at a time; only a high-confidence "available" counts as available.
+
+`seer evidence` captures registration, DNS, the served certificate and the HTTP response (headers, title and a SHA-256 of the body) and seals the bundle with a SHA-256 over its JSON. `--verify` shows the file is unchanged since Seer wrote it; it is not a third-party timestamp. `seer zone` asks one nameserver for every RRset in a zone file and lists the ones that are missing or different, plus structural problems in the file; it cannot see records the server has that the file lacks, and it does not compare TTLs or the SOA. `seer report` reads DMARC aggregate reports (XML) and SMTP TLS reports (JSON), plain or gzipped — extract zip attachments first — and ranks the sources failing DMARC. `seer posture` now lists each record an SPF record includes with its own DNS-lookup cost.
 
 ### Security Audit
 
@@ -636,6 +656,10 @@ takeover    = seer.takeover("example.com")       # Subdomain takeover scan
 confusables = seer.confusables("example.com")    # Look-alike domains
 blocklist   = seer.blocklist("example.com")      # DNS blocklists (domain, web, mail)
 routing     = seer.routing("example.com")        # Origin AS + RPKI validity
+abuse       = seer.abuse("example.com")          # Abuse contacts: registrar, hosting, DNS, mail
+parked      = seer.parked("example.com")         # for-sale / parked / redirect / live
+stack       = seer.stack("example.com")          # DNS, mail and web providers
+service     = seer.https_service("example.com")  # HTTPS record, HTTP/3 and ECH
 
 # Availability & info
 available = seer.availability("example.com")
@@ -818,6 +842,10 @@ operation:
 | `/caa/{domain}` | CAA policy |
 | `/blocklist/{domain}` | DNS blocklist check (domain, web and mail addresses) |
 | `/routing/{domain}` | Origin AS and RPKI validity of web, mail and NS addresses |
+| `/abuse/{domain}` | Abuse contacts: registrar, hosting, DNS and mail networks |
+| `/parked/{domain}` | Parked, for sale, redirecting or live |
+| `/stack/{domain}` | Providers behind DNS, mail and web |
+| `/svcb/{domain}` | HTTPS record, HTTP/3 and ECH advertisement |
 | `/posture/{domain}` | SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE |
 | `/headers/{domain}` | HTTP security headers |
 | `/diff/{domain_a}/{domain_b}` | Two domains side by side |

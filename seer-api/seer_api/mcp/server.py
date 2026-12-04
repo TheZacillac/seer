@@ -705,6 +705,36 @@ _TOOLS: dict[str, _Tool] = {
         _single("routing"),
         MODERATE_LIMIT,
     ),
+    "seer_abuse": _Tool(
+        "Find who to report a domain to: the registrar's abuse contact and the abuse "
+        "contacts of the networks behind its web address, first nameserver and first mail "
+        "host, each with the roles it holds.",
+        _DOMAIN_SCHEMA,
+        _single("abuse"),
+        MODERATE_LIMIT,
+    ),
+    "seer_parked": _Tool(
+        "Classify what a domain is used for: for-sale, parked, redirect, live, error or "
+        "no-web, with the evidence (parking nameservers, marketplace redirect, page "
+        "wording) behind the verdict.",
+        _DOMAIN_SCHEMA,
+        _single("parked"),
+        MODERATE_LIMIT,
+    ),
+    "seer_stack": _Tool(
+        "Name the providers behind a domain's DNS, mail and web, from its nameserver, MX "
+        "and CNAME host names and the networks announcing its addresses.",
+        _DOMAIN_SCHEMA,
+        _single("stack"),
+        MODERATE_LIMIT,
+    ),
+    "seer_https_service": _Tool(
+        "Read a host's HTTPS (SVCB) records and Alt-Svc header: priority, target, ALPN, "
+        "address hints, and whether HTTP/3 and Encrypted Client Hello are advertised.",
+        _DOMAIN_SCHEMA,
+        _single("https_service"),
+        MODERATE_LIMIT,
+    ),
     "seer_posture": _Tool(
         "Inspect a domain's email/DNS security posture: SPF, DMARC, MTA-STS, TLS-RPT, "
         "BIMI, and DANE (TLSA), with per-mechanism verdicts and advisories, plus MX hosts "

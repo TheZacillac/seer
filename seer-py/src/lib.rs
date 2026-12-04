@@ -319,6 +319,13 @@ static DOMAIN_DIFFER: LazyLock<DomainDiffer> = LazyLock::new(DomainDiffer::new);
 static AUDITOR: LazyLock<Auditor> = LazyLock::new(Auditor::new);
 static ROUTING_CHECKER: LazyLock<seer_core::RoutingChecker> =
     LazyLock::new(seer_core::RoutingChecker::new);
+static ABUSE_LOOKUP: LazyLock<seer_core::AbuseLookup> = LazyLock::new(seer_core::AbuseLookup::new);
+static PARKING_CHECKER: LazyLock<seer_core::ParkingChecker> =
+    LazyLock::new(seer_core::ParkingChecker::new);
+static STACK_CHECKER: LazyLock<seer_core::StackChecker> =
+    LazyLock::new(seer_core::StackChecker::new);
+static SERVICE_CHECKER: LazyLock<seer_core::ServiceChecker> =
+    LazyLock::new(seer_core::ServiceChecker::new);
 
 /// Validate that a host is safe to connect to (not a reserved/loopback/private IP).
 ///
@@ -446,6 +453,24 @@ call_fn! {
     /// Origin AS, announced prefix and RPKI validity for a domain's web,
     /// mail and nameserver addresses. Returns the report as a dict.
     routing(domain: String) => ROUTING_CHECKER.check(&domain);
+    /// Find who to report a domain to. `target` is a domain, a host or a
+    /// URL. Returns a dict whose `contacts` list holds the registrar's abuse
+    /// contact and the networks behind the web address, the first
+    /// nameserver and the first mail host, each with `roles`, `name`,
+    /// `email` and `phone` where the registry publishes them.
+    abuse(target: String) => ABUSE_LOOKUP.lookup(&target);
+    /// Classify what a domain is used for. Returns a dict whose `use` is
+    /// one of `for-sale`, `parked`, `redirect`, `live`, `error` or
+    /// `no-web`, with the `evidence` behind it.
+    parked(domain: String) => PARKING_CHECKER.check(&domain);
+    /// Name the providers behind a domain's DNS, mail and web. Returns a
+    /// dict whose `layers` each carry `providers`, the `hosts` read and
+    /// the announcing `network`.
+    stack(domain: String) => STACK_CHECKER.check(&domain);
+    /// Read a host's HTTPS (SVCB) records and `Alt-Svc` header. Returns a
+    /// dict with the `bindings` and whether HTTP/3 (`http3_in_dns`,
+    /// `http3_in_alt_svc`) and ECH (`ech`) are advertised.
+    https_service(domain: String) => SERVICE_CHECKER.check(&domain);
 }
 
 /// Graded security audit across email, web, TLS, DNS, takeover and
@@ -1311,13 +1336,14 @@ fn _raise_retry_exhausted_for_test(kind: &str) -> PyResult<()> {
 mod _seer {
     #[pymodule_export]
     use super::{
-        _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, all_tlds, audit,
+        _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, abuse, all_tlds, audit,
         availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup,
         bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message,
         confusables, contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
-        error_status_table, headers, info, lookup, nameserver_target, normalize_host, posture,
-        propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip, record_types, routing, ssl, status,
-        subdomains, subdomains_classify, takeover, tld_info, validate_public_host, whois,
+        error_status_table, headers, https_service, info, lookup, nameserver_target,
+        normalize_host, parked, posture, propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip,
+        record_types, routing, ssl, stack, status, subdomains, subdomains_classify, takeover,
+        tld_info, validate_public_host, whois,
     };
 
     /// Forwards Rust `log` records into Python's `logging` — and `tracing`

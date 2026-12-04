@@ -12,6 +12,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`seer abuse <domain|url>`** lists who to report a domain to: the
+  registrar's abuse contact and the abuse contacts of the networks behind
+  its web address, first nameserver and first mail host. Also
+  `seer.abuse()`, `GET /abuse/{domain}` and the `seer_abuse` MCP tool.
+- **`seer parked`** classifies a domain as for sale, parked, redirecting,
+  live, erroring or without a website, and lists the evidence. Also
+  `seer.parked()`, `GET /parked/{domain}` and `seer_parked`.
+- **`seer stack`** names the providers behind a domain's DNS, mail and web.
+  Also `seer.stack()`, `GET /stack/{domain}` and `seer_stack`.
+- **`seer sweep <label> [--tlds …]`** looks one label up across many TLDs
+  (40 by default, 100 at most) and shows where it is registered, by whom,
+  and where it is free.
+- **`seer portfolio [file]`** rolls up the watchlist or a file of domains:
+  expiry within 30, 60 and 90 days, registrar and DNS-provider spread,
+  transfer-lock and DNSSEC coverage. Exits 1 when a domain has expired or
+  expires within 30 days.
+- **`seer evidence <domain> [-o file]`** captures registration, DNS, the
+  served certificate and the HTTP response in one bundle sealed with a
+  SHA-256 digest; `seer evidence <file> --verify` exits 1 when a saved
+  bundle no longer matches its digest.
+- **`seer zone <file> [--origin] [--ns]`** lints a zone file and compares
+  every RRset in it with a nameserver's answer. Exits 1 on any difference.
+- **`seer report <files…>`** summarizes DMARC aggregate reports (XML) and
+  SMTP TLS reports (JSON), plain or gzipped, and ranks the sources failing
+  DMARC. Exits 1 when a file cannot be read.
+- **`seer svcb <domain>`** (alias `https-rr`) shows a host's HTTPS records
+  and whether HTTP/3 and Encrypted Client Hello are advertised. Also
+  `seer.https_service()`, `GET /svcb/{domain}` and `seer_https_service`.
+- **SPF include tree.** `seer posture` lists each record the SPF record
+  includes or redirects to, with the record that named it and its own
+  DNS-lookup count (`spf.includes` in JSON).
 - **`seer audit --only`, `--skip` and `--no-third-party`** choose which
   checks run, by check name (`tls.cipher`) or category (`email`). A check
   left out is reported as not applicable (`skipped`). `[audit] skip` and

@@ -5,7 +5,7 @@ expression: markdown ().format_evidence (& fixture_evidence())
 ## Evidence: shop.example.com
 
 - **Captured**: `2026-03-01T12:00:00Z`
-- **SHA-256**: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+- **SHA-256**: `5325434c20021a0575dc1758dcd2e660c1f81ea402e06b9d5d122801cc34d7d6` (matches the content)
 - **Registration**: not captured
 - **DNS**: 0 records
 - **Certificate**: not captured

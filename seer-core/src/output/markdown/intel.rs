@@ -217,7 +217,18 @@ impl MarkdownFormatter {
         let mut out = heading(format!("## Evidence: {}", MdSafe(&bundle.domain)));
         let mut b = Bullets(&mut out);
         b.code("Captured", &bundle.captured_at.to_string());
-        b.code("SHA-256", &bundle.sha256);
+        b.raw(
+            "SHA-256",
+            format_args!(
+                "`{}` ({})",
+                MdCode(&bundle.sha256),
+                if bundle.verify() {
+                    "matches the content"
+                } else {
+                    "does not match the content"
+                }
+            ),
+        );
         match &bundle.registration {
             Some(result) => b.text(
                 "Registration",

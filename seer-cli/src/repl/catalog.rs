@@ -152,6 +152,49 @@ pub const SECTIONS: &[Section] = &[
         note: None,
     },
     Section {
+        title: "INTELLIGENCE",
+        commands: &[
+            cmd(
+                "abuse",
+                "<domain|url>",
+                "Who to report a domain to (registrar, hosting, DNS, mail)",
+            ),
+            cmd(
+                "parked",
+                "<domain>",
+                "Classify as parked, for sale, redirecting or live",
+            ),
+            cmd(
+                "stack",
+                "<domain>",
+                "Providers behind the domain's DNS, mail and web",
+            ),
+            cmd(
+                "sweep",
+                "<label>",
+                "Look one label up across the default TLD list",
+            ),
+            cmd(
+                "svcb",
+                "<domain>",
+                "HTTPS record, HTTP/3 and ECH advertisement",
+            ),
+            cmd(
+                "evidence",
+                "<domain>",
+                "Capture a hashed record of registration, DNS, cert and HTTP",
+            ),
+            cmd(
+                "portfolio",
+                "",
+                "Roll up the watchlist: expiry, registrars, locks, DNSSEC",
+            ),
+        ],
+        note: Some(|| {
+            "`seer zone` and `seer report` read files and are run from the shell.".to_string()
+        }),
+    },
+    Section {
         title: "COMPARISON",
         commands: &[cmd(
             "diff",

@@ -40,6 +40,7 @@ in `seer-core`. The other four parse input, call core and present results.
 | Registration | `lookup.rs` (RDAP-first, WHOIS fallback), `block.rs` (BSA GlobalBlock notices in WHOIS and RDAP 404s), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
 | DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
 | Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat), `smtp.rs` (STARTTLS probe of the MX hosts, MTA-STS policy file, TLSA match), `dependencies.rs` (registrable nameserver and mail-host domains), `subdomains/issuance.rs` (certificates in the CT logs) |
+| Intelligence | `abuse.rs` (registrar and network abuse contacts), `parked.rs` (parked / for sale / live), `stack.rs` (DNS, mail and web providers), `sweep.rs` (one label across TLDs), `portfolio.rs` (roll-up of a domain list), `evidence.rs` (hashed capture), `zone.rs` (zone file against live DNS), `mailreport.rs` (DMARC aggregate and TLS-RPT readers), `svcb.rs` (HTTPS records, HTTP/3, ECH) |
 | Assessment | `audit/` (finding model, scorer, `CHECKS` adapters and their `Selection`, `export.rs` for SARIF and JUnit, `estate.rs` for the domain-plus-subdomains roll-up), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
 | Infra | `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging.rs`, `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
@@ -257,7 +258,10 @@ step). The tables:
 | Letter-grade scale | `grade::Letter` |
 | DNS blocklists | `dnsbl::BLOCKLISTS` |
 | Weak TLS cipher suites probed | `legacy_tls::WEAK_SUITES` |
-| Takeover provider fingerprints | `takeover::PROVIDERS` (also used by `subdomains/classify.rs`) |
+| Takeover provider fingerprints | `takeover::PROVIDERS` (also used by `subdomains/classify.rs`, and first by `stack.rs` for a web CNAME) |
+| DNS, mail, web and network providers | `stack::DNS_PROVIDERS`, `MAIL_PROVIDERS`, `WEB_PROVIDERS`, `NETWORK_PROVIDERS` (sorted, test-enforced) |
+| Parking nameservers, marketplaces, lander wording | `parked::PARKING_NAMESERVERS`, `MARKETPLACES`, `FOR_SALE_PHRASES`, `PARKED_PHRASES` |
+| Default sweep TLDs | `sweep::DEFAULT_TLDS` |
 | Formatter methods | `with_report_methods!` in `output/mod.rs` |
 | Shared report / dig wording | `output/mod.rs`, `output::dig`, `output/diff_table.rs` |
 | Contact rendering | `output/contact.rs` |
@@ -325,7 +329,7 @@ step). The tables:
   probes its health (`follow`, `doctor`, propagation's per-vantage
   nameserver lookups) calls `resolve_uncached`.
 - **Exit codes are a contract.** Check-style commands (status, avail,
-  dnssec, compare, drift, takeover, blocklist, audit (and `audit --estate`), `subdomains --diff`, doctor, delegation)
+  dnssec, compare, drift, takeover, blocklist, audit (and `audit --estate`), `subdomains --diff`, doctor, delegation, portfolio, `evidence --verify`, zone, report)
   exit 1 on failure; dig, headers and posture don't. All of it lives in
   `exit_code` + its table test.
 - **`--format` goes before the subcommand**; `--fields` implies `-q`;
