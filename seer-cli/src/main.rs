@@ -461,6 +461,15 @@ enum Commands {
         /// reports)
         #[arg(long, value_name = "FILE")]
         junit: Option<std::path::PathBuf>,
+        /// Audit the whole estate: the domain in full, plus the web, TLS
+        /// and takeover checks on every live subdomain the certificate logs
+        /// name, rolled up into one report with one gate
+        #[arg(long, conflicts_with_all = ["baseline", "sarif", "junit"])]
+        estate: bool,
+        /// With --estate: audit at most this many subdomains (1-200)
+        #[arg(long, value_name = "N", requires = "estate",
+              default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT)]
+        estate_limit: usize,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
     ///
@@ -832,19 +841,32 @@ async fn execute_command(
             no_third_party,
             sarif,
             junit,
-        } => Query::Audit {
-            domain,
-            options: seer_core::AuditOptions {
+            estate,
+            estate_limit,
+        } => {
+            let options = seer_core::AuditOptions {
                 fail_under,
                 only,
                 skip,
                 no_third_party,
-            },
-            baseline,
-            record,
-            sarif,
-            junit,
-        },
+            };
+            if estate {
+                Query::Estate {
+                    domain,
+                    options,
+                    limit: estate_limit,
+                }
+            } else {
+                Query::Audit {
+                    domain,
+                    options,
+                    baseline,
+                    record,
+                    sarif,
+                    junit,
+                }
+            }
+        }
         Commands::Takeover { domain, hosts } => Query::Takeover { domain, hosts },
         Commands::Confusables { domain } => Query::Confusables(domain),
         Commands::Doctor => Query::Doctor,
@@ -1113,6 +1135,8 @@ fn exit_code(payload: &Payload) -> i32 {
         Payload::Delegation(d) => !d.in_sync || !d.lame.is_empty(),
         // Core computes the gate: graded, no Critical, and >= --fail-under.
         Payload::Audit(a) => !a.passed,
+        // One gate over the domain and every host audited.
+        Payload::Estate(e) => !e.passed,
         // Not check-style, like dig: an answered query is a result whatever
         // its status (NXDOMAIN, SERVFAIL), and a trace reports where it
         // stopped. Failed queries are errors, which exit 1 on their own.
@@ -1491,6 +1515,43 @@ mod feature_suite_cli_tests {
         };
         assert_eq!(baseline, Some(std::path::PathBuf::from("audit.json")));
         assert!(record);
+    }
+
+    #[test]
+    fn audit_estate_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--estate",
+            "--estate-limit",
+            "5",
+        ])
+        .unwrap();
+        let Some(Commands::Audit {
+            estate,
+            estate_limit,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected Audit");
+        };
+        assert!(estate);
+        assert_eq!(estate_limit, 5);
+        // The limit means nothing without --estate, and an estate has no
+        // single report to export or compare.
+        assert!(
+            Cli::try_parse_from(["seer", "audit", "example.com", "--estate-limit", "5"]).is_err()
+        );
+        assert!(Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--estate",
+            "--sarif",
+            "out.sarif"
+        ])
+        .is_err());
     }
 
     #[test]
@@ -2025,6 +2086,37 @@ mod exit_code_tests {
     fn audit_exits_on_its_gate() {
         assert_eq!(exit_code(&audit(true)), 0);
         assert_eq!(exit_code(&audit(false)), 1);
+        // The estate has one gate over every host.
+        let estate = |passed: bool| {
+            let summary = seer_core::AuditSummary {
+                domain: "example.com".into(),
+                grade: None,
+                score: None,
+                passed,
+                complete: true,
+                critical: 0,
+                high: 0,
+                medium: 0,
+                low: 0,
+                info: 0,
+                findings: vec![],
+            };
+            Payload::Estate(Box::new(seer_core::EstateReport {
+                domain: "example.com".into(),
+                worst: None,
+                apex: summary,
+                hosts: vec![],
+                hosts_found: 0,
+                hosts_live: 0,
+                truncated: false,
+                findings: vec![],
+                complete: true,
+                passed,
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&estate(true)), 0);
+        assert_eq!(exit_code(&estate(false)), 1);
     }
 
     #[test]

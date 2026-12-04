@@ -794,7 +794,7 @@ fn audit_cells(data: &BulkResultData) -> Option<Vec<String>> {
     // Finding ids are seer's own fixed vocabulary.
     let ids: Vec<&str> = s.findings.iter().map(|f| f.id.as_str()).collect();
     Some(vec![
-        text(s.grade.as_deref()),
+        plain(s.grade),
         plain(s.score),
         s.passed.to_string(),
         s.complete.to_string(),
@@ -2251,7 +2251,7 @@ mod tests {
 
             let summary = AuditSummary {
                 domain: "example.com".into(),
-                grade: Some("B".into()),
+                grade: Some(seer_core::grade::Letter::B),
                 score: Some(84),
                 passed: true,
                 complete: false,

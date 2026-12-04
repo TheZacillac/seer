@@ -71,7 +71,10 @@ pub mod watchlist;
 pub mod webhook;
 pub mod whois;
 
-pub use audit::{AuditBaseline, AuditOptions, AuditReport, AuditSummary, Auditor, SummaryFinding};
+pub use audit::{
+    AuditBaseline, AuditOptions, AuditReport, AuditSummary, Auditor, EstateFinding, EstateOptions,
+    EstateReport, SummaryFinding,
+};
 pub use availability::{AvailabilityChecker, AvailabilityResult};
 pub use block::{BlockProgram, RegistryBlock};
 pub use cache::TtlCache;

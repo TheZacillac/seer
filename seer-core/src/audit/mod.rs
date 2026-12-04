@@ -23,6 +23,7 @@
 
 pub mod baseline;
 pub(crate) mod checks;
+mod estate;
 mod export;
 pub mod finding;
 pub mod score;
@@ -32,6 +33,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use baseline::{AuditBaseline, BaselineDiff, FindingKey};
+pub use estate::{
+    EstateFinding, EstateOptions, EstateReport, ESTATE_DEFAULT_LIMIT, ESTATE_MAX_LIMIT,
+};
 pub use finding::{Category, CheckRun, CheckStatus, Finding, Severity};
 pub use score::{CategoryGrade, CategoryState, OverallGrade};
 
@@ -145,7 +149,7 @@ pub struct AuditSummary {
     pub domain: String,
     /// Letter grade, `None` when no category could be graded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grade: Option<String>,
+    pub grade: Option<Letter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<u32>,
     pub passed: bool,
@@ -174,7 +178,7 @@ impl AuditReport {
     pub fn summary(&self) -> AuditSummary {
         AuditSummary {
             domain: self.domain.clone(),
-            grade: self.overall.as_ref().map(|o| o.letter.as_str().to_string()),
+            grade: self.overall.as_ref().map(|o| o.letter),
             score: self.overall.as_ref().map(|o| o.score),
             passed: self.passed,
             complete: self.complete,

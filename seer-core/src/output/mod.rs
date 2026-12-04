@@ -58,6 +58,7 @@ macro_rules! with_report_methods {
             format_posture(posture: crate::posture::EmailPosture);
             format_headers(report: crate::headers::HeaderReport);
             format_audit(report: crate::audit::AuditReport);
+            format_estate(report: crate::audit::EstateReport);
             format_takeover(report: crate::takeover::TakeoverReport);
             format_caa(policy: crate::caa::CaaPolicy);
             format_blocklists(report: crate::dnsbl::BlocklistReport);

@@ -2205,3 +2205,62 @@ snapshot_tests! {
     human_routing_snapshot => human.format_routing(fixture_routing());
     markdown_routing_snapshot => markdown.format_routing(fixture_routing());
 }
+
+fn fixture_estate() -> seer_core::EstateReport {
+    use seer_core::{AuditSummary, EstateFinding, SummaryFinding};
+    let summary =
+        |host: &str, grade: Option<(Letter, u32)>, high: usize, complete: bool| AuditSummary {
+            domain: host.into(),
+            grade: grade.map(|(l, _)| l),
+            score: grade.map(|(_, s)| s),
+            passed: high == 0,
+            complete,
+            critical: 0,
+            high,
+            medium: 1,
+            low: 0,
+            info: 0,
+            findings: vec![SummaryFinding {
+                id: "web.csp.missing".into(),
+                severity: Severity::Medium,
+                title: "No Content-Security-Policy".into(),
+            }],
+        };
+    seer_core::EstateReport {
+        domain: "example.com".into(),
+        worst: Some(Letter::D),
+        apex: summary("example.com", Some((Letter::A, 93)), 0, true),
+        hosts: vec![
+            summary("old.example.com", Some((Letter::D, 61)), 1, true),
+            summary("www.example.com", Some((Letter::B, 84)), 0, false),
+            summary("quiet.example.com", None, 0, false),
+        ],
+        hosts_found: 41,
+        hosts_live: 30,
+        truncated: true,
+        findings: vec![
+            EstateFinding {
+                id: "tls.cert.expired".into(),
+                severity: Severity::High,
+                title: "Certificate has expired".into(),
+                hosts: vec!["old.example.com".into()],
+            },
+            EstateFinding {
+                id: "web.csp.missing".into(),
+                severity: Severity::Medium,
+                title: "No Content-Security-Policy".into(),
+                hosts: vec!["example.com".into(), "www.example.com".into()],
+            },
+        ],
+        complete: false,
+        passed: false,
+        notes: vec![
+            "30 live hosts; the first 3 were audited (raise the limit to cover more).".into(),
+        ],
+    }
+}
+
+snapshot_tests! {
+    human_estate_snapshot => human.format_estate(fixture_estate());
+    markdown_estate_snapshot => markdown.format_estate(fixture_estate());
+}

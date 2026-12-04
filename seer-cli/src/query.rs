@@ -78,6 +78,12 @@ pub enum Query {
     Caa(String),
     Blocklist(String),
     Routing(String),
+    /// `audit --estate`: the domain and its live subdomains.
+    Estate {
+        domain: String,
+        options: seer_core::AuditOptions,
+        limit: usize,
+    },
     Posture(String),
     Headers(String),
     Audit {
@@ -526,6 +532,26 @@ async fn run_query(
                 write_export(path, report.to_junit()).await?;
             }
             Payload::Audit(Box::new(report))
+        }
+        Query::Estate {
+            domain,
+            options,
+            limit,
+        } => {
+            let _spinner = spinner(format!("Auditing {} and its live subdomains", domain));
+            let report = seer_core::Auditor::from_config(config)
+                .audit_estate(
+                    &seer_core::SubdomainEnumerator::from_config(config),
+                    &domain,
+                    seer_core::EstateOptions {
+                        limit,
+                        // Each audit already runs its checks side by side.
+                        concurrency: config.bulk.concurrency.min(4),
+                        audit: options,
+                    },
+                )
+                .await?;
+            Payload::Estate(Box::new(report))
         }
         Query::Takeover { domain, hosts } => {
             let spinner = spinner(format!("Scanning {} for takeover exposure", domain));
