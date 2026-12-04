@@ -38,6 +38,8 @@ pub struct SeerConfig {
     pub audit: AuditConfig,
     /// TUI settings (`seer tui`)
     pub tui: TuiConfig,
+    /// REPL settings (bare `seer`)
+    pub repl: ReplConfig,
     /// HTTP server settings (`seer-server`)
     pub server: ServerConfig,
 }
@@ -120,6 +122,27 @@ pub struct TuiConfig {
     pub theme: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplConfig {
+    /// Welcome screen shown when the REPL starts: "full" (default, the
+    /// logo and starter commands), "compact" (one line) or "off". Read
+    /// through [`SeerConfig::repl_banner`], which falls back to "full" on
+    /// anything unrecognized so config parsing stays tolerant.
+    pub banner: String,
+}
+
+/// How much the REPL prints when it starts (`[repl] banner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerMode {
+    /// The logo, starter commands, session line, tip and key hints.
+    Full,
+    /// One line: version, watchlist count, last domain.
+    Compact,
+    /// Nothing.
+    Off,
+}
+
 /// Settings for the `seer-server` HTTP server. The CLI ignores them. The
 /// API key is not here: secrets stay out of the config file and come from
 /// the `SEER_API_KEY` environment variable.
@@ -193,6 +216,14 @@ impl Default for TuiConfig {
     }
 }
 
+impl Default for ReplConfig {
+    fn default() -> Self {
+        Self {
+            banner: "full".to_string(),
+        }
+    }
+}
+
 impl Default for SeerConfig {
     fn default() -> Self {
         Self {
@@ -203,6 +234,7 @@ impl Default for SeerConfig {
             watch: WatchConfig::default(),
             audit: AuditConfig::default(),
             tui: TuiConfig::default(),
+            repl: ReplConfig::default(),
             server: ServerConfig::default(),
         }
     }
@@ -456,6 +488,17 @@ impl SeerConfig {
         match self.tui.theme.trim().to_lowercase().as_str() {
             "latte" => "latte",
             _ => "frappe",
+        }
+    }
+
+    /// Returns the configured REPL welcome screen. Accepts "full",
+    /// "compact" and "off" (case-insensitive, trimmed); anything else is
+    /// [`BannerMode::Full`], as [`tui_theme`](Self::tui_theme) falls back.
+    pub fn repl_banner(&self) -> BannerMode {
+        match self.repl.banner.trim().to_lowercase().as_str() {
+            "compact" => BannerMode::Compact,
+            "off" => BannerMode::Off,
+            _ => BannerMode::Full,
         }
     }
 
@@ -813,6 +856,25 @@ concurrency = 20
         let config: SeerConfig = toml::from_str("[tui]\ntheme = \"nord\"\n").unwrap();
         assert_eq!(config.tui.theme, "nord");
         assert_eq!(config.tui_theme(), "frappe");
+    }
+
+    #[test]
+    fn repl_banner_parses_trims_and_falls_back_to_full() {
+        assert_eq!(SeerConfig::default().repl_banner(), BannerMode::Full);
+        for (raw, want) in [
+            ("compact", BannerMode::Compact),
+            (" OFF ", BannerMode::Off),
+            ("full", BannerMode::Full),
+            ("tiny", BannerMode::Full),
+        ] {
+            let config: SeerConfig =
+                toml::from_str(&format!("[repl]\nbanner = \"{raw}\"\n")).unwrap();
+            assert_eq!(config.repl_banner(), want, "input: {raw:?}");
+        }
+        // The section is a known setting and survives the default file.
+        let default = SeerConfig::default_toml();
+        assert!(default.contains("[repl]"));
+        assert!(SeerConfig::unknown_keys(&default).is_empty());
     }
 
     #[test]

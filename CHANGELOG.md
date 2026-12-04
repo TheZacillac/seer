@@ -166,6 +166,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `dns.ns.no-ipv6` (Info).
   - `dns.rpki.invalid` (High) — a nameserver sits on an RPKI-invalid route
     — and `dns.rpki.unsigned` (Info) — on a route with no ROA.
+- **`[repl] banner` config setting** — `"full"` (the default), `"compact"`
+  (one line) or `"off"` sets how much the REPL prints when it starts. An
+  unknown value is `"full"`.
+- **A warning when a TLD does not appear to exist.** A domain whose TLD is
+  in neither seer's TLD catalog nor the Public Suffix List (`example.comm`)
+  gets `Warning: .comm does not appear to be a TLD — check the spelling` on
+  stderr before the command runs, in the CLI and the REPL; the TUI shows a
+  toast. `seer tld <tld>` warns the same way. The check is local and
+  advisory: the command still runs and exit codes are unchanged. `seer bulk`
+  does not warn. `seer_core::unknown_tld` is the check.
 
 ### Changed
 - **`seer audit` sends more queries, some to third parties.** The blocklist
@@ -177,6 +187,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `seer delegation` runs its exposure probes after the NS comparison, under
   the same overall deadline; a probe that does not finish leaves the lists
   empty rather than failing the check.
+- **The REPL has a new welcome screen.** Below the logo it suggests four
+  starter commands for the last domain in your history (`example.com` on a
+  first run), shows the watchlist count and any non-default output format or
+  nameserver, a tip, and the keys for help, completion, history and exit.
+  Everything on it is local state; startup still makes no network call. What
+  does not fit a narrow terminal is left out.
+- **The REPL prints no welcome screen when stdout is not a terminal**, so
+  piped output starts with the first result.
 
 ### Fixed
 

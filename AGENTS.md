@@ -55,7 +55,8 @@ in `seer-core`. The other four parse input, call core and present results.
 - `bulk.rs`, `manage.rs` (watch/history/config), `ops.rs` (shared pieces,
   `BULK_OPS`, `STORE_LOCK`), `utils.rs`.
 - `repl/` — `catalog.rs` is the command table driving completion, hints,
-  help and usage errors.
+  help and usage errors (plus the welcome screen's `STARTERS` and `TIPS`);
+  `banner.rs` lays the welcome screen out (`[repl] banner`).
 - `tui/` — `app.rs` is pure state + `update()` (no I/O, no ratatui);
   `mod.rs` owns the event loop and I/O; `lenses/` holds the `LENSES`
   registry + renderers; `options.rs` the per-lens option specs and values

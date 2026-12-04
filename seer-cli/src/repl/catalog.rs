@@ -250,6 +250,58 @@ pub const SECTIONS: &[Section] = &[
     },
 ];
 
+/// A command the welcome screen suggests: `<command> <domain> <args>`.
+pub struct Starter {
+    pub command: &'static str,
+    /// Arguments after the domain (empty for none).
+    pub args: &'static str,
+    pub about: &'static str,
+}
+
+/// The welcome screen's starter commands, in the order shown. Each names a
+/// catalog command that takes a domain first (test-enforced).
+pub const STARTERS: &[Starter] = &[
+    Starter {
+        command: "lookup",
+        args: "",
+        about: "registration data, RDAP first",
+    },
+    Starter {
+        command: "dig",
+        args: "MX",
+        about: "DNS records, dig style",
+    },
+    Starter {
+        command: "status",
+        args: "",
+        about: "HTTP, SSL and expiry in one check",
+    },
+    Starter {
+        command: "audit",
+        args: "",
+        about: "graded security audit",
+    },
+];
+
+/// The welcome screen's tips: an invocation and what it does. The first
+/// word of each invocation is a catalog command (test-enforced).
+pub const TIPS: &[(&str, &str)] = &[
+    ("copy", "puts the last result on your clipboard"),
+    ("set output json", "switches every result to JSON"),
+    (
+        "drift <domain>",
+        "shows what changed since the last stored lookup",
+    ),
+    ("watch add <domain>", "tracks a domain's expiry and health"),
+    ("dig <name> +trace", "walks the delegation from the root"),
+];
+
+/// Whether `command`'s first positional argument is a domain name, read
+/// from its usage string (`<domain…>`, or dig's `<name>`).
+pub fn takes_domain(command: &ReplCommand) -> bool {
+    command.usage.contains("<domain") || command.usage.contains("<name>")
+}
+
 /// Alternate spellings and the command each one means.
 pub const ALIASES: &[(&str, &str)] = &[
     ("dns", "dig"),
@@ -305,6 +357,23 @@ mod tests {
         }
         for (alias, name) in ALIASES {
             assert!(find(alias).is_some_and(|c| c.name == *name), "{alias}");
+        }
+    }
+
+    #[test]
+    fn starters_and_tips_name_catalog_commands() {
+        for starter in STARTERS {
+            let command = find(starter.command);
+            assert!(
+                command.is_some_and(takes_domain),
+                "{} is not a command that takes a domain",
+                starter.command
+            );
+        }
+        assert!(!TIPS.is_empty());
+        for (invocation, _) in TIPS {
+            let word = invocation.split(' ').next().unwrap();
+            assert!(find(word).is_some(), "{word} is not a command");
         }
     }
 

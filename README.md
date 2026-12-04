@@ -324,6 +324,13 @@ seer completions zsh >> ~/.zshrc
 seer mangen ./man                 # Write seer.1 + one page per subcommand
 ```
 
+A domain whose TLD is in neither seer's TLD catalog nor the Public Suffix
+List gets a warning on stderr before the command runs (`Warning: .comm does
+not appear to be a TLD — check the spelling`); the TUI shows it as a toast.
+Both lists are compiled in, so the check costs nothing and can lag a newly
+delegated TLD: it is advisory, the command still runs and its exit code is
+unchanged. `seer bulk` does not warn.
+
 `seer watch --webhook` (or `webhook_url` under `[watch]` in `~/.seer/config.toml` — the flag wins) POSTs the check-all report as JSON. Delivery is best-effort: a failed POST prints a stderr warning and never changes the exit code, and the URL passes the same SSRF guard as every other outbound request.
 
 `seer watch --audit` (or `audit = true` under `[watch]`) also runs the [security audit](#security-audit) on every watched domain and compares it with the findings that domain's last audited run recorded in `~/.seer/audit-baselines.json`. Only findings that are new since then are reported, so a regression shows up once: a new High or Critical finding makes the domain critical, a new Medium or Low one a warning, and both reach the webhook in the report (`audit` on each result: `grade`, `complete`, `had_baseline`, `new`, `resolved`). The first audited run of a domain only records. An audit makes dozens of requests per domain, so at most three run at once. The same file keeps each domain's graded runs (the last 60), so the watch line shows the trend (`grade B — 0 new, 0 resolved (trend A → A → B)`, also `audit.trend` in JSON), and a grade that fell with no new finding to explain it is reported as an issue.
@@ -616,6 +623,13 @@ seer> exit
 ```
 
 Features: command history (`~/.seer_history`), tab completion, loading spinners, persistent session state.
+
+The welcome screen suggests starter commands for the last domain you
+queried (`example.com` on a first run), shows the watchlist count and any
+non-default output format or nameserver, and adds a tip. It reads local
+state only — nothing is sent at startup — and is skipped when stdout is not
+a terminal. `[repl] banner` in `~/.seer/config.toml` sets its size: `"full"`
+(the default), `"compact"` (one line) or `"off"`.
 
 ---
 
@@ -1042,8 +1056,10 @@ Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
 delivery, `audit = true` to audit every watched domain, `certs = true` to
-watch certificate issuance), an `[audit]` table (`skip`, `third_party`) and a `[tui]` table (`theme = "frappe"` or `"latte"`). Applies to
-the CLI and REPL; the TUI reads the output format and theme.
+watch certificate issuance), an `[audit]` table (`skip`, `third_party`), a
+`[tui]` table (`theme = "frappe"` or `"latte"`) and a `[repl]` table
+(`banner = "full"`, `"compact"` or `"off"`). Applies to the CLI and REPL;
+the TUI reads the output format and theme.
 
 ### Timeouts
 

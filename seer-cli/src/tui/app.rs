@@ -488,6 +488,10 @@ impl App {
         let mut actions = Vec::new();
         // A new target invalidates every cached lens.
         if self.domain.as_deref() != Some(target.as_str()) {
+            // Advisory, like the CLI's stderr warning: the lookup still runs.
+            if let Some(tld) = seer_core::unknown_tld(&target, false) {
+                self.set_toast("warn", &crate::query::unknown_tld_message(&tld));
+            }
             self.states.clear();
             self.last_req.clear();
             self.refetch_in = None;
@@ -3238,6 +3242,21 @@ mod tests {
                 Action::Fetch { req: FetchReq::Tld(t), .. } if t == ".io"
             )),
             "expected Fetch(Tld(.io)), got {actions:?}",
+        );
+    }
+
+    #[test]
+    fn a_domain_under_an_unknown_tld_warns_and_still_fetches() {
+        let mut app = App::new(Some("example.com".into()));
+        let _ = app.take_startup_actions();
+        assert!(app.toast.is_none(), "a real TLD is not warned about");
+
+        let actions = app.set_domain_and_fetch("example.comm".into());
+        assert!(!actions.is_empty(), "the lookup still runs");
+        assert_eq!(app.domain.as_deref(), Some("example.comm"));
+        assert!(
+            matches!(&app.toast, Some(t) if t.tone == "warn" && t.msg.starts_with(".comm ")),
+            "an unknown TLD sets a warn toast",
         );
     }
 
