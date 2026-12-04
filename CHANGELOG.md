@@ -178,6 +178,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same overall deadline; a probe that does not finish leaves the lists
   empty rather than failing the check.
 
+### Fixed
+
+- **seer-api with opentelemetry-api 1.46.** That release made two
+  `get_logger` arguments keyword-only, and FastAPI 0.165.1 still passes
+  them by position, so every request failed with a `TypeError`. seer-api
+  now requires `opentelemetry-api<1.46` until FastAPI is fixed.
+
 ## [0.61.0] - 2026-12-02
 
 ### Added
