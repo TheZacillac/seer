@@ -54,7 +54,7 @@ use seer_core::subdomains::{
 };
 use seer_core::takeover::{TakeoverFinding, TakeoverReport, TakeoverVerdict};
 use seer_core::tld::TldInfo;
-use seer_core::watchlist::{WatchReport, WatchResult};
+use seer_core::watchlist::{WatchAudit, WatchFinding, WatchReport, WatchResult};
 use seer_core::whois::WhoisResponse;
 
 fn human() -> Box<dyn OutputFormatter> {
@@ -1152,6 +1152,7 @@ fn fixture_watch() -> WatchReport {
                 registrar: Some("Mock Registrar Inc.".into()),
                 http_status: Some(200),
                 issues: Vec::new(),
+                audit: None,
             },
             WatchResult {
                 domain: "expiring.example".into(),
@@ -1160,12 +1161,47 @@ fn fixture_watch() -> WatchReport {
                 registrar: None,
                 http_status: None,
                 issues: vec!["SSL certificate expires in 5 days".into()],
+                audit: None,
             },
         ],
         total: 2,
         warnings: 1,
         critical: 0,
     }
+}
+
+/// A watch that also ran the audit: one domain with a new finding, one on
+/// its first audited run.
+fn fixture_watch_audited() -> WatchReport {
+    let mut report = fixture_watch();
+    report.results[0].audit = Some(WatchAudit {
+        grade: Some(Letter::B),
+        complete: true,
+        had_baseline: true,
+        new: vec![WatchFinding {
+            id: "web.hsts.missing".into(),
+            severity: Severity::Medium,
+            host: "example.com".into(),
+            title: "No HSTS header".into(),
+        }],
+        resolved: 2,
+    });
+    report.results[0]
+        .issues
+        .push("New audit finding (medium): No HSTS header [web.hsts.missing]".into());
+    report.results[1].audit = Some(WatchAudit {
+        grade: None,
+        complete: false,
+        had_baseline: false,
+        new: vec![],
+        resolved: 0,
+    });
+    report
+}
+
+snapshot_tests! {
+    human_watch_audited_snapshot => human.format_watch(fixture_watch_audited());
+    markdown_watch_audited_snapshot => markdown.format_watch(fixture_watch_audited());
 }
 
 fn fixture_dnssec() -> DnssecReport {

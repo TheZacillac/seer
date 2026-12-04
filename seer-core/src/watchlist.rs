@@ -2,11 +2,22 @@
 //!
 //! Loads a list of domains from `~/.seer/watchlist.toml` and checks their
 //! SSL certificates, domain expiration, and HTTP status.
+//!
+//! [`audit_watchlist`] adds the security audit to a report: each domain is
+//! audited and compared with the findings its last audited run recorded in
+//! `~/.seer/audit-baselines.json` ([`AuditBaselines`]). Only findings that
+//! are new since then become issues, so a watch reports a regression once,
+//! not a long-standing finding on every run. The first audited run of a
+//! domain records its findings and reports none.
+
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::audit::{AuditBaseline, AuditReport, Auditor, Severity};
 use crate::error::Result;
+use crate::grade::Letter;
 use crate::output::expiry_phrase;
 use crate::status::StatusClient;
 
@@ -26,7 +37,70 @@ pub struct WatchResult {
     pub registrar: Option<String>,
     pub http_status: Option<u16>,
     pub issues: Vec<String>,
+    /// The security audit, when the watch ran one ([`audit_watchlist`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<WatchAudit>,
 }
+
+/// One watched domain's audit, compared with its last audited run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchAudit {
+    /// Overall grade; `None` when nothing could be graded.
+    pub grade: Option<Letter>,
+    /// False when a check could not finish.
+    pub complete: bool,
+    /// False on the first audited run: its findings were recorded and none
+    /// is reported as new.
+    pub had_baseline: bool,
+    /// Findings above Info that the last audited run did not have.
+    pub new: Vec<WatchFinding>,
+    /// Findings the last audited run had and this one does not.
+    pub resolved: usize,
+}
+
+impl WatchAudit {
+    /// One line for reports: the grade and what changed since the last
+    /// audited run.
+    pub fn summary(&self) -> String {
+        let grade = self
+            .grade
+            .map_or_else(|| "not graded".to_string(), |g| format!("grade {g}"));
+        let partial = if self.complete { "" } else { ", incomplete" };
+        if !self.had_baseline {
+            return format!("{grade}{partial} — first audited run, findings recorded");
+        }
+        format!(
+            "{grade}{partial} — {} new, {} resolved",
+            self.new.len(),
+            self.resolved
+        )
+    }
+}
+
+/// A finding that is new since the last audited run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchFinding {
+    pub id: String,
+    pub severity: Severity,
+    pub host: String,
+    /// Seer's own wording.
+    pub title: String,
+}
+
+/// The findings each watched domain's last audited run had, keyed by the
+/// watchlist entry (`~/.seer/audit-baselines.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuditBaselines {
+    #[serde(default)]
+    pub domains: BTreeMap<String, AuditBaseline>,
+}
+
+crate::fsutil::persisted_store!(
+    AuditBaselines,
+    "audit-baselines.json",
+    json,
+    "audit baselines"
+);
 
 /// Aggregated report from checking all watched domains.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,7 +176,13 @@ fn result_is_critical(r: &WatchResult) -> bool {
         .issues
         .iter()
         .any(|i| i == SSL_INVALID_ISSUE || i.starts_with(CHECK_FAILED_PREFIX));
-    bad_ssl || bad_domain || bad_issue
+    // A new High or Critical audit finding is a regression worth paging on;
+    // lower ones are warnings.
+    let bad_audit = r
+        .audit
+        .as_ref()
+        .is_some_and(|a| a.new.iter().any(|f| f.severity >= Severity::High));
+    bad_ssl || bad_domain || bad_issue || bad_audit
 }
 
 /// Turns one domain's status check into a [`WatchResult`]. Pure, so every
@@ -120,6 +200,7 @@ fn assess(domain: String, outcome: Result<crate::status::StatusResponse>) -> Wat
         registrar: None,
         http_status: None,
         issues: vec![],
+        audit: None,
     };
 
     let status = match outcome {
@@ -258,6 +339,114 @@ pub async fn check_watchlist_with(
         warnings,
         critical,
     }
+}
+
+/// Audits every domain in `report`, at most `concurrency` at a time, and
+/// folds what is new since each domain's entry in `baselines` into its
+/// result (see [`WatchAudit`]); `baselines` is updated to this run and the
+/// report's tallies are re-counted. The caller loads and saves `baselines`.
+///
+/// A new finding above Info is an issue; a new High or Critical one makes
+/// the result critical. An audit that could not run is an issue too, never
+/// a silent pass.
+pub async fn audit_watchlist(
+    report: &mut WatchReport,
+    auditor: &Auditor,
+    baselines: &mut AuditBaselines,
+    concurrency: usize,
+) {
+    use futures::stream::{self, StreamExt};
+
+    let domains: Vec<String> = report.results.iter().map(|r| r.domain.clone()).collect();
+    let audits: Vec<(usize, Result<AuditReport>)> = stream::iter(domains.into_iter().enumerate())
+        .map(|(index, domain)| async move {
+            (
+                index,
+                auditor
+                    .audit(&domain, crate::audit::AuditOptions::default())
+                    .await,
+            )
+        })
+        .buffer_unordered(concurrency.max(1))
+        .collect()
+        .await;
+    for (index, outcome) in audits {
+        if let Some(result) = report.results.get_mut(index) {
+            apply_audit(result, outcome, baselines);
+        }
+    }
+    (report.warnings, report.critical) = tally(&report.results);
+}
+
+/// Folds one domain's audit into its watch result and updates its
+/// baseline. Pure apart from the clock in the recorded baseline.
+fn apply_audit(
+    result: &mut WatchResult,
+    outcome: Result<AuditReport>,
+    baselines: &mut AuditBaselines,
+) {
+    let report = match outcome {
+        Ok(report) => report,
+        Err(e) => {
+            result
+                .issues
+                .push(format!("Audit failed: {}", e.sanitized_message()));
+            return;
+        }
+    };
+    let mut fresh = AuditBaseline::of(&report);
+    // A baseline for another name (the entry was re-pointed) is not a
+    // baseline for this one: start again.
+    let previous = baselines
+        .domains
+        .get(&result.domain)
+        .filter(|b| b.domain == report.domain)
+        .cloned();
+    let grade = report.overall.as_ref().map(|o| o.letter);
+    let complete = report.complete;
+    let mut audit = WatchAudit {
+        grade,
+        complete,
+        had_baseline: previous.is_some(),
+        new: Vec::new(),
+        resolved: 0,
+    };
+    if let Some(previous) = previous {
+        // A check that did not finish cannot re-report its findings: keep
+        // the ones the baseline had, so they are not "new" again next run.
+        if !complete {
+            fresh.findings.extend(previous.findings.iter().cloned());
+        }
+        if let Ok(compared) = report.with_baseline(&previous) {
+            if let Some(diff) = &compared.baseline {
+                audit.resolved = if complete { diff.resolved.len() } else { 0 };
+                audit.new = compared
+                    .findings
+                    .iter()
+                    .filter(|f| {
+                        f.severity > Severity::Info
+                            && diff.new.iter().any(|k| k.id == f.id && k.host == f.host)
+                    })
+                    .map(|f| WatchFinding {
+                        id: f.id.to_string(),
+                        severity: f.severity,
+                        host: f.host.clone(),
+                        title: f.title.clone(),
+                    })
+                    .collect();
+            }
+        }
+    }
+    for f in &audit.new {
+        result.issues.push(format!(
+            "New audit finding ({}): {} [{}]",
+            f.severity.as_str(),
+            f.title,
+            f.id
+        ));
+    }
+    baselines.domains.insert(result.domain.clone(), fresh);
+    result.audit = Some(audit);
 }
 
 #[cfg(test)]
@@ -518,6 +707,167 @@ mod tests {
         }
     }
 
+    fn audit_report(findings: &[(&'static str, Severity)], complete: bool) -> AuditReport {
+        use crate::audit::checks::CheckOutput;
+        use crate::audit::{Category, Finding};
+        let mut output = CheckOutput::default();
+        output.ran(
+            "web.headers",
+            Category::Web,
+            findings
+                .iter()
+                .map(|(id, severity)| {
+                    Finding::new(id, Category::Web, *severity, "x.test", "A finding")
+                })
+                .collect(),
+        );
+        if !complete {
+            output.incomplete("tls.certificate", Category::Tls, "timed out");
+        }
+        AuditReport::assemble("x.test".into(), "x.test".into(), output, None)
+    }
+
+    fn audited(
+        findings: &[(&'static str, Severity)],
+        complete: bool,
+        baselines: &mut AuditBaselines,
+    ) -> WatchResult {
+        let mut result = result_with(None, None, &[]);
+        apply_audit(&mut result, Ok(audit_report(findings, complete)), baselines);
+        result
+    }
+
+    #[test]
+    fn the_first_audited_run_records_and_reports_nothing_new() {
+        let mut baselines = AuditBaselines::default();
+        let result = audited(
+            &[("web.hsts.missing", Severity::High)],
+            true,
+            &mut baselines,
+        );
+        let audit = result.audit.expect("audit recorded");
+        assert!(!audit.had_baseline);
+        assert!(audit.new.is_empty());
+        assert!(result.issues.is_empty());
+        assert_eq!(baselines.domains["x.test"].findings.len(), 1);
+    }
+
+    #[test]
+    fn only_findings_new_since_the_last_run_are_issues() {
+        let mut baselines = AuditBaselines::default();
+        audited(
+            &[("web.hsts.missing", Severity::Medium)],
+            true,
+            &mut baselines,
+        );
+        let result = audited(
+            &[
+                ("web.hsts.missing", Severity::Medium),
+                ("web.csp.missing", Severity::Medium),
+                ("web.https-record.missing", Severity::Info),
+            ],
+            true,
+            &mut baselines,
+        );
+        let audit = result.audit.clone().expect("audit recorded");
+        assert!(audit.had_baseline);
+        // The Info finding is new too, but never an issue.
+        let ids: Vec<&str> = audit.new.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["web.csp.missing"]);
+        assert_eq!(
+            result.issues,
+            ["New audit finding (medium): A finding [web.csp.missing]"]
+        );
+        // A Medium regression is a warning, not critical.
+        assert!(!result_is_critical(&result));
+        // Reported once: the next identical run has nothing new.
+        let again = audited(
+            &[
+                ("web.hsts.missing", Severity::Medium),
+                ("web.csp.missing", Severity::Medium),
+            ],
+            true,
+            &mut baselines,
+        );
+        assert!(again.issues.is_empty());
+    }
+
+    #[test]
+    fn a_new_high_finding_is_critical_and_a_fixed_one_is_counted() {
+        let mut baselines = AuditBaselines::default();
+        audited(
+            &[("web.hsts.missing", Severity::Medium)],
+            true,
+            &mut baselines,
+        );
+        let result = audited(
+            &[("web.https.unreachable", Severity::High)],
+            true,
+            &mut baselines,
+        );
+        assert!(result_is_critical(&result));
+        assert_eq!(result.audit.expect("audit recorded").resolved, 1);
+    }
+
+    #[test]
+    fn an_incomplete_audit_keeps_the_findings_it_could_not_recheck() {
+        let mut baselines = AuditBaselines::default();
+        audited(
+            &[("web.hsts.missing", Severity::Medium)],
+            true,
+            &mut baselines,
+        );
+        // The check that found it did not report it this time.
+        let partial = audited(&[], false, &mut baselines);
+        assert_eq!(partial.audit.expect("audit recorded").resolved, 0);
+        // So when it is seen again, it is not "new".
+        let back = audited(
+            &[("web.hsts.missing", Severity::Medium)],
+            true,
+            &mut baselines,
+        );
+        assert!(back.issues.is_empty(), "{:?}", back.issues);
+    }
+
+    #[test]
+    fn a_failed_audit_is_an_issue_and_leaves_the_baseline_alone() {
+        let mut baselines = AuditBaselines::default();
+        audited(
+            &[("web.hsts.missing", Severity::Medium)],
+            true,
+            &mut baselines,
+        );
+        let mut result = result_with(None, None, &[]);
+        apply_audit(
+            &mut result,
+            Err(crate::error::SeerError::InvalidDomain("bad".into())),
+            &mut baselines,
+        );
+        assert!(result.audit.is_none());
+        assert!(
+            result.issues[0].starts_with("Audit failed:"),
+            "{:?}",
+            result.issues
+        );
+        assert_eq!(baselines.domains["x.test"].findings.len(), 1);
+    }
+
+    #[test]
+    fn audit_baselines_round_trip_through_the_store_file() {
+        let dir = std::env::temp_dir().join(format!("seer-audit-baselines-{}", std::process::id()));
+        let path = dir.join("audit-baselines.json");
+        let mut baselines = AuditBaselines::default();
+        audited(
+            &[("web.hsts.missing", Severity::Medium)],
+            true,
+            &mut baselines,
+        );
+        baselines.save_to_path(&path).expect("saved");
+        let loaded = AuditBaselines::load_from_path(&path).expect("loaded");
+        assert_eq!(loaded.domains, baselines.domains);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn result_with(ssl: Option<i64>, domain: Option<i64>, issues: &[&str]) -> WatchResult {
         WatchResult {
             domain: "x.test".to_string(),
@@ -526,6 +876,7 @@ mod tests {
             registrar: None,
             http_status: Some(200),
             issues: issues.iter().map(|s| s.to_string()).collect(),
+            audit: None,
         }
     }
 
@@ -594,6 +945,7 @@ mod tests {
             registrar: Some("Test Registrar".to_string()),
             http_status: Some(200),
             issues: vec![],
+            audit: None,
         };
         let json = serde_json::to_string(&result).unwrap();
         assert!(json.contains("example.com"));

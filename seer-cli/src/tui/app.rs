@@ -2686,6 +2686,7 @@ mod tests {
                 registrar: None,
                 http_status: None,
                 issues: vec![],
+                audit: None,
             }],
             total: 1,
             warnings: 0,

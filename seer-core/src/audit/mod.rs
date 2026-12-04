@@ -88,7 +88,7 @@ impl AuditReport {
     }
 
     /// Sorts, grades and gates the raw check output.
-    fn assemble(
+    pub(crate) fn assemble(
         domain: String,
         host: String,
         mut output: checks::CheckOutput,

@@ -106,6 +106,21 @@ impl MarkdownFormatter {
             ));
         }
 
+        if report.results.iter().any(|r| r.audit.is_some()) {
+            output.push(String::new());
+            output.push("### Audit".to_string());
+            output.push(String::new());
+            for r in &report.results {
+                if let Some(audit) = &r.audit {
+                    output.push(format!(
+                        "- **{}**: {}",
+                        MdSafe(&r.domain),
+                        MdSafe(&audit.summary())
+                    ));
+                }
+            }
+        }
+
         output.join("\n")
     }
 

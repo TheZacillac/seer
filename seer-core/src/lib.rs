@@ -138,5 +138,6 @@ pub use takeover::{
 };
 #[cfg(feature = "cli")]
 pub use watchlist::{
-    check_watchlist_with, check_watchlist_with_config, WatchReport, WatchResult, Watchlist,
+    audit_watchlist, check_watchlist_with, check_watchlist_with_config, AuditBaselines, WatchAudit,
+    WatchFinding, WatchReport, WatchResult, Watchlist,
 };

@@ -377,6 +377,9 @@ impl Repl {
 
     async fn execute_watch(&mut self, args: &[&str]) -> CommandResult {
         let format = self.context.output_format;
+        // `watch --audit` is the check-all form with the audit on.
+        let audit = args == ["--audit"];
+        let args = if audit { &[][..] } else { args };
         if let Some((action, domains)) = args.split_first() {
             let domains: Vec<String> = domains.iter().map(|d| d.to_string()).collect();
             return match crate::manage::watch_edit(action, &domains, "watch").await {
@@ -387,7 +390,7 @@ impl Repl {
                 Err(e) => CommandResult::Error(e),
             };
         }
-        match crate::manage::watch_check(&self.context.config, "watch").await {
+        match crate::manage::watch_check(&self.context.config, "watch", audit).await {
             Ok(crate::manage::WatchCheck::Empty(listing)) => {
                 println!("{}", listing.render(format));
                 CommandResult::Continue

@@ -100,6 +100,14 @@ impl HumanFormatter {
                 self.value(&http)
             ));
 
+            if let Some(audit) = &r.audit {
+                rows.push(format!(
+                    "      {}: {}",
+                    self.label("Audit"),
+                    self.value(&audit.summary())
+                ));
+            }
+
             if !r.issues.is_empty() {
                 rows.push(format!("      {}:", self.label("Issues")));
                 for issue in &r.issues {

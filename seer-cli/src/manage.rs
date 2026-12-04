@@ -129,16 +129,46 @@ pub enum WatchCheck {
     Report(Box<seer_core::WatchReport>),
 }
 
+/// Audits run beside each other in a watch: each makes dozens of requests.
+const WATCH_AUDIT_CONCURRENCY: usize = 3;
+
 /// The check-all `watch`: every watched domain's expiry and health, with a
-/// spinner while it runs.
-pub async fn watch_check(config: &seer_core::SeerConfig, cmd: &str) -> Result<WatchCheck, String> {
+/// spinner while it runs. With `audit` (or `[watch] audit = true`), each
+/// domain is also audited against the findings its last audited run
+/// recorded in `~/.seer/audit-baselines.json`, which is then updated.
+pub async fn watch_check(
+    config: &seer_core::SeerConfig,
+    cmd: &str,
+    audit: bool,
+) -> Result<WatchCheck, String> {
     let watchlist = load_watchlist().await?;
     if watchlist.domains.is_empty() {
         return Ok(WatchCheck::Empty(watchlist_listing(&watchlist, cmd)));
     }
     let spinner =
         crate::display::Spinner::new(&format!("Checking {} domains", watchlist.domains.len()));
-    let report = seer_core::check_watchlist_with_config(&watchlist.domains, config).await;
+    let mut report = seer_core::check_watchlist_with_config(&watchlist.domains, config).await;
+    if audit || config.watch.audit {
+        spinner.set_message(&format!("Auditing {} domains", watchlist.domains.len()));
+        // Held across the audits: a second watch must not compare against
+        // the baselines this one is about to replace.
+        let store = STORE_LOCK.lock().await;
+        let mut baselines =
+            state_io("load audit baselines", seer_core::AuditBaselines::load).await?;
+        let auditor = seer_core::Auditor::from_config(config);
+        seer_core::audit_watchlist(
+            &mut report,
+            &auditor,
+            &mut baselines,
+            config.bulk.concurrency.min(WATCH_AUDIT_CONCURRENCY),
+        )
+        .await;
+        state_io("save audit baselines", move || {
+            let _store = store;
+            baselines.save()
+        })
+        .await?;
+    }
     spinner.finish();
     Ok(WatchCheck::Report(Box::new(report)))
 }

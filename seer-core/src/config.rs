@@ -76,6 +76,11 @@ pub struct WatchConfig {
     /// `None` (the default) disables delivery; the CLI `--webhook` flag
     /// overrides this value.
     pub webhook_url: Option<String>,
+    /// Also run the security audit on every watched domain and report the
+    /// findings that are new since its last audited run (`seer watch
+    /// --audit` turns it on for one run). Off by default: an audit makes
+    /// dozens of requests per domain.
+    pub audit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,6 +315,7 @@ impl SeerConfig {
             nameserver: Some(String::new()),
             watch: WatchConfig {
                 webhook_url: Some(String::new()),
+                ..WatchConfig::default()
             },
             ..Self::default()
         };
@@ -724,6 +730,10 @@ concurrency = 20
 
         let config = SeerConfig::default();
         assert_eq!(config.watch.webhook_url, None);
+        assert!(!config.watch.audit);
+        let config: SeerConfig = toml::from_str("[watch]\naudit = true\n").unwrap();
+        assert!(config.watch.audit);
+        assert!(SeerConfig::unknown_keys("[watch]\naudit = true\n").is_empty());
     }
 
     #[test]

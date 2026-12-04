@@ -347,6 +347,13 @@ enum Commands {
         /// check's exit code.
         #[arg(long, value_name = "URL")]
         webhook: Option<String>,
+        /// Also run the security audit on every watched domain and report
+        /// findings that are new since its last audited run (kept in
+        /// ~/.seer/audit-baselines.json). A new high or critical finding is
+        /// critical, a lower one a warning; the first run only records.
+        /// `audit = true` under `[watch]` in the config file does the same.
+        #[arg(long)]
+        audit: bool,
     },
     /// Show lookup history for a domain
     History {
@@ -854,7 +861,8 @@ async fn execute_command(
             domains,
             fail_on,
             webhook,
-        } => return watch_command(action, &domains, fail_on, webhook, output, config).await,
+            audit,
+        } => return watch_command(action, &domains, fail_on, webhook, audit, output, config).await,
         Commands::History { domain, clear } => {
             output.show_listing(&manage::history(domain.as_deref(), clear, "seer lookup").await?);
             return Ok(0);
@@ -922,14 +930,20 @@ async fn watch_command(
     domains: &[String],
     fail_on: FailOn,
     webhook: Option<String>,
+    audit: bool,
     output: &Output,
     config: &seer_core::SeerConfig,
 ) -> Result<i32, Failure> {
     if let Some(action) = action {
+        if audit {
+            return Err("--audit applies to the check-all form: seer watch --audit"
+                .to_string()
+                .into());
+        }
         output.show_listing(&manage::watch_edit(&action, domains, "seer watch").await?);
         return Ok(0);
     }
-    let report = match manage::watch_check(config, "seer watch").await? {
+    let report = match manage::watch_check(config, "seer watch", audit).await? {
         manage::WatchCheck::Empty(listing) => {
             output.show_listing(&listing);
             return Ok(0);
@@ -1443,6 +1457,21 @@ mod feature_suite_cli_tests {
         };
         assert_eq!(baseline, Some(std::path::PathBuf::from("audit.json")));
         assert!(record);
+    }
+
+    #[test]
+    fn watch_audit_flag_parses_and_defaults_to_off() {
+        let cli = Cli::try_parse_from(["seer", "watch", "--audit"]).unwrap();
+        let Some(Commands::Watch { audit, action, .. }) = cli.command else {
+            panic!("expected Watch command");
+        };
+        assert!(audit);
+        assert_eq!(action, None);
+        let cli = Cli::try_parse_from(["seer", "watch"]).unwrap();
+        let Some(Commands::Watch { audit, .. }) = cli.command else {
+            panic!("expected Watch command");
+        };
+        assert!(!audit);
     }
 
     #[test]
