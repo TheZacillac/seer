@@ -204,6 +204,7 @@ pub struct Auditor {
     pub(crate) dnssec: DnssecChecker,
     pub(crate) delegation: DelegationChecker,
     pub(crate) routing: RoutingChecker,
+    pub(crate) smtp: crate::smtp::SmtpProber,
     pub(crate) http_timeout: Duration,
     pub(crate) deadline: Duration,
     /// `[audit] skip` and `third_party` from the config file.
@@ -242,6 +243,7 @@ impl Auditor {
             dnssec: DnssecChecker::from_config(config),
             delegation: DelegationChecker::from_config(config),
             routing: RoutingChecker::from_config(config),
+            smtp: crate::smtp::SmtpProber::from_config(config),
             http_timeout: config.http_timeout(),
             deadline: config.audit_timeout(),
             skip: config.audit.skip.clone(),

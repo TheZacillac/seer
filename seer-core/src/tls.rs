@@ -80,18 +80,30 @@ pub(crate) async fn inspect(
     timeout: Duration,
     err: fn(String) -> SeerError,
 ) -> Result<PresentedChain> {
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| err(format!("invalid TLS server name '{host}': {e}")))?;
-    let stapled = Arc::new(AtomicBool::new(false));
-    let config =
-        inspect_config(stapled.clone()).map_err(|e| err(format!("TLS setup failed: {e}")))?;
-
     let tcp = connect_any(addrs, timeout, TcpStream::connect)
         .await
         .map_err(|e| match e {
             ConnectError::TimedOut => SeerError::Timeout(format!("connection to {host} timed out")),
             ConnectError::Io(e) => err(format!("failed to connect to {host}: {e}")),
         })?;
+    inspect_stream(host, tcp, timeout, err).await
+}
+
+/// The handshake half of [`inspect`], over a connection the caller already
+/// holds — one upgraded in-protocol (SMTP `STARTTLS`). `host` is the SNI
+/// name; the handshake is bounded by `timeout`.
+pub(crate) async fn inspect_stream(
+    host: &str,
+    tcp: TcpStream,
+    timeout: Duration,
+    err: fn(String) -> SeerError,
+) -> Result<PresentedChain> {
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|e| err(format!("invalid TLS server name '{host}': {e}")))?;
+    let stapled = Arc::new(AtomicBool::new(false));
+    let config =
+        inspect_config(stapled.clone()).map_err(|e| err(format!("TLS setup failed: {e}")))?;
+
     let tls = tokio::time::timeout(
         timeout,
         TlsConnector::from(Arc::new(config)).connect(server_name, tcp),
@@ -377,6 +389,26 @@ pub(crate) mod test_support {
         fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
             Some(self.0.clone())
         }
+    }
+
+    /// An acceptor presenting `chain` and signing with [`LEAF_KEY_DER`], for
+    /// a server that upgrades a connection itself (SMTP `STARTTLS`).
+    pub fn acceptor(chain: &[&str]) -> tokio_rustls::TlsAcceptor {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            STANDARD.decode(LEAF_KEY_DER).unwrap(),
+        ));
+        let key = aws_lc_rs::default_provider()
+            .key_provider
+            .load_private_key(key)
+            .unwrap();
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let chain = chain.iter().map(|c| cert(c)).collect();
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Presents(Arc::new(CertifiedKey::new(chain, key)))));
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
     }
 
     /// Serves one handshake presenting `chain`, limited to `versions`,

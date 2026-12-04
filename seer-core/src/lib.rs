@@ -57,6 +57,7 @@ pub mod rdap;
 pub mod retry;
 pub mod routing;
 pub mod security_txt;
+pub mod smtp;
 pub mod ssl;
 pub mod status;
 pub mod subdomains;
@@ -128,6 +129,7 @@ pub use posture::{
 pub use routing::{
     AddressRole, RouteOrigin, RoutedAddress, RoutingChecker, RoutingReport, RpkiStatus,
 };
+pub use smtp::{MtaStsFile, SmtpHost, SmtpProber, SmtpReport, SmtpState, SmtpTls};
 pub use ssl::{
     CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslChecker, SslReport,
 };

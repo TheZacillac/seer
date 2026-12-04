@@ -13,6 +13,7 @@ mod dns;
 mod email;
 mod registration;
 mod reputation;
+mod smtp;
 mod takeover;
 mod tls;
 mod web;
@@ -200,6 +201,7 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     dns::DNSSEC,
     dns::DELEGATION,
     dependencies::SPEC,
+    smtp::SPEC,
     reputation::BLOCKLIST,
     reputation::RPKI,
     takeover::SPEC,
@@ -211,6 +213,7 @@ pub(crate) fn all_ids() -> Vec<&'static str> {
     let lists: &[&[&str]] = &[
         registration::IDS,
         dependencies::IDS,
+        smtp::IDS,
         reputation::IDS,
         email::IDS,
         dkim::IDS,
