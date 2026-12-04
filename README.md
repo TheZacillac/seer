@@ -424,7 +424,9 @@ depends on and what its mail hosts answer:
   outbound port 25; the check is then incomplete, never clean.
 - **SPF lookup budget**: `seer posture` reports how many of SPF's ten DNS
   lookups the policy uses (`spf.dns_lookups`), and nine or more is
-  `email.spf.near-lookup-limit`.
+  `email.spf.near-lookup-limit`. It also lists each record the policy
+  includes or redirects to, with the record that named it and its own
+  lookup count (`spf.includes`), so the budget can be traced to a sender.
 - **OCSP stapling and HSTS preload**: `seer ssl` reports `ocsp_stapled`
   and warns when a must-staple certificate is served without a staple
   (`tls.cert.must-staple-unstapled`); `seer headers` reports whether the
