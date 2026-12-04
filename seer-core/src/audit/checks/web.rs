@@ -1,6 +1,9 @@
 //! What the origin serves over HTTP(S): security headers and cookies, the
 //! port-80 → HTTPS upgrade, and `security.txt`. Three independent fetches,
 //! so three specs (one slow origin cannot take the others' results with it).
+//! A fourth spec reads the host's HTTPS DNS record (RFC 9460), which lets a
+//! browser skip the plain-HTTP hop and learn of HTTP/3 and ECH before it
+//! connects; having none is Info.
 //!
 //! A failed HTTPS connection to the host itself (refused, remote
 //! unreachable, TLS handshake failure) is a finding — the site is not
@@ -12,6 +15,7 @@ use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
+use crate::dns::{DnsRecord, RecordData, RecordType};
 use crate::error::SeerError;
 use crate::headers::{audit_headers_with, HeaderReport, HeaderVerdict};
 use crate::http::SendError;
@@ -22,6 +26,7 @@ const W: Category = Category::Web;
 const HEADERS_CHECK: &str = "web.headers";
 const UPGRADE_CHECK: &str = "web.upgrade";
 const SECURITY_TXT_CHECK: &str = "web.security-txt";
+const HTTPS_RECORD_CHECK: &str = "web.https-record";
 
 pub(crate) const HEADERS: CheckSpec = CheckSpec {
     checks: &[(HEADERS_CHECK, W)],
@@ -36,8 +41,14 @@ pub(crate) const SECURITY_TXT: CheckSpec = CheckSpec {
     run: run_security_txt,
 };
 
+pub(crate) const HTTPS_RECORD: CheckSpec = CheckSpec {
+    checks: &[(HTTPS_RECORD_CHECK, W)],
+    run: run_https_record,
+};
+
 #[cfg(test)]
 pub(crate) const IDS: &[&str] = &[
+    "web.https-record.missing",
     "web.https.unreachable",
     "web.hsts.missing",
     "web.hsts.weak",
@@ -54,6 +65,44 @@ pub(crate) const IDS: &[&str] = &[
     "web.security-txt.missing",
     "web.security-txt.expired",
 ];
+
+fn run_https_record<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
+    Box::pin(async move {
+        let mut out = CheckOutput::default();
+        match ctx
+            .auditor
+            .dns
+            .resolve(ctx.host, RecordType::HTTPS, None)
+            .await
+        {
+            Ok(records) => out.ran(
+                HTTPS_RECORD_CHECK,
+                W,
+                assess_https_record(ctx.host, &records),
+            ),
+            Err(e) => out.failed(HTTPS_RECORD_CHECK, W, &e),
+        }
+        out
+    })
+}
+
+/// No HTTPS record at the host is an Info finding. Pure.
+pub(crate) fn assess_https_record(host: &str, records: &[DnsRecord]) -> Vec<Finding> {
+    if records
+        .iter()
+        .any(|r| matches!(r.data, RecordData::HTTPS { .. }))
+    {
+        return Vec::new();
+    }
+    vec![Finding::new(
+        "web.https-record.missing",
+        W,
+        Severity::Info,
+        host,
+        "No HTTPS DNS record",
+    )
+    .fix("Publish an HTTPS record (RFC 9460) so browsers connect over HTTPS at once and can learn of HTTP/3 and ECH from DNS.")]
+}
 
 fn run_headers<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
@@ -325,6 +374,27 @@ pub(crate) fn assess_security_txt(host: &str, r: &SecurityTxtReport) -> Vec<Find
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_https_record_is_info() {
+        let f = assess_https_record("www.example.com", &[]);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].id, "web.https-record.missing");
+        assert_eq!(f[0].severity, Severity::Info);
+        assert!(IDS.contains(&f[0].id));
+
+        let record = DnsRecord {
+            name: "www.example.com".into(),
+            record_type: RecordType::HTTPS,
+            ttl: 300,
+            data: RecordData::HTTPS {
+                priority: 1,
+                target: ".".into(),
+                params: vec![],
+            },
+        };
+        assert!(assess_https_record("www.example.com", &[record]).is_empty());
+    }
     use crate::headers::{CookieFinding, Disclosure, HeaderFinding};
 
     fn header(name: &str, verdict: HeaderVerdict) -> HeaderFinding {

@@ -108,6 +108,7 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     web::HEADERS,
     web::UPGRADE,
     web::SECURITY_TXT,
+    web::HTTPS_RECORD,
     tls::SPEC,
     dns::DNSSEC,
     dns::DELEGATION,
