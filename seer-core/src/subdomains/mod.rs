@@ -16,6 +16,7 @@
 mod baseline;
 mod classify;
 mod http;
+mod issuance;
 mod sources;
 
 use std::collections::BTreeSet;
@@ -30,6 +31,7 @@ pub use baseline::{SubdomainBaseline, SubdomainBaselineDiff, SubdomainBaselines}
 pub use classify::{
     classify_subdomains, ClassifiedSubdomain, SubdomainClassification, SubdomainStatus,
 };
+pub use issuance::{Issuance, IssuanceReport};
 
 use crate::error::{Result, SeerError};
 use sources::{PaginationSpec, Source};

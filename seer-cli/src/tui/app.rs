@@ -2690,6 +2690,7 @@ mod tests {
                 http_status: None,
                 issues: vec![],
                 audit: None,
+                certificates: None,
             }],
             total: 1,
             warnings: 0,

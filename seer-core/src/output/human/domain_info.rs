@@ -107,6 +107,13 @@ impl HumanFormatter {
                     self.value(&audit.summary())
                 ));
             }
+            if let Some(certs) = &r.certificates {
+                rows.push(format!(
+                    "      {}: {}",
+                    self.label("Certificates"),
+                    self.value(&certs.summary())
+                ));
+            }
 
             if !r.issues.is_empty() {
                 rows.push(format!("      {}:", self.label("Issues")));

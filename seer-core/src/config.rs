@@ -83,6 +83,11 @@ pub struct WatchConfig {
     /// --audit` turns it on for one run). Off by default: an audit makes
     /// dozens of requests per domain.
     pub audit: bool,
+    /// Also read the Certificate Transparency logs for every watched domain
+    /// and report certificates issued since the last run that looked
+    /// (`seer watch --certs` turns it on for one run). Off by default: it
+    /// sends each watched domain to crt.sh.
+    pub certs: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -765,6 +770,10 @@ concurrency = 20
         let config: SeerConfig = toml::from_str("[watch]\naudit = true\n").unwrap();
         assert!(config.watch.audit);
         assert!(SeerConfig::unknown_keys("[watch]\naudit = true\n").is_empty());
+        assert!(!SeerConfig::default().watch.certs);
+        let config: SeerConfig = toml::from_str("[watch]\ncerts = true\n").unwrap();
+        assert!(config.watch.certs);
+        assert!(SeerConfig::unknown_keys("[watch]\ncerts = true\n").is_empty());
     }
 
     #[test]

@@ -132,8 +132,8 @@ pub use ssl::{
     CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslChecker, SslReport,
 };
 pub use subdomains::{
-    classify_subdomains, ClassifiedSubdomain, SubdomainClassification, SubdomainEnumerator,
-    SubdomainResult, SubdomainStatus,
+    classify_subdomains, ClassifiedSubdomain, Issuance, IssuanceReport, SubdomainClassification,
+    SubdomainEnumerator, SubdomainResult, SubdomainStatus,
 };
 #[cfg(feature = "cli")]
 pub use subdomains::{SubdomainBaseline, SubdomainBaselineDiff, SubdomainBaselines};
@@ -142,6 +142,7 @@ pub use takeover::{
 };
 #[cfg(feature = "cli")]
 pub use watchlist::{
-    audit_watchlist, check_watchlist_with, check_watchlist_with_config, AuditBaselines, WatchAudit,
-    WatchFinding, WatchReport, WatchResult, Watchlist,
+    audit_watchlist, check_watchlist_with, check_watchlist_with_config, watch_certificates,
+    AuditBaselines, CertBaselines, GradePoint, WatchAudit, WatchCertificates, WatchFinding,
+    WatchReport, WatchResult, Watchlist,
 };

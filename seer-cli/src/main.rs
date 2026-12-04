@@ -354,6 +354,13 @@ enum Commands {
         /// `audit = true` under `[watch]` in the config file does the same.
         #[arg(long)]
         audit: bool,
+        /// Also read the Certificate Transparency logs for every watched
+        /// domain and report certificates issued since the last run that
+        /// looked (kept in ~/.seer/cert-baselines.json). A new certificate
+        /// is a warning; the first run only records. Sends each domain to
+        /// crt.sh. `certs = true` under `[watch]` does the same.
+        #[arg(long)]
+        certs: bool,
     },
     /// Show lookup history for a domain
     History {
@@ -883,7 +890,11 @@ async fn execute_command(
             fail_on,
             webhook,
             audit,
-        } => return watch_command(action, &domains, fail_on, webhook, audit, output, config).await,
+            certs,
+        } => {
+            let extras = manage::WatchExtras { audit, certs };
+            return watch_command(action, &domains, fail_on, webhook, extras, output, config).await;
+        }
         Commands::History { domain, clear } => {
             output.show_listing(&manage::history(domain.as_deref(), clear, "seer lookup").await?);
             return Ok(0);
@@ -951,20 +962,22 @@ async fn watch_command(
     domains: &[String],
     fail_on: FailOn,
     webhook: Option<String>,
-    audit: bool,
+    extras: manage::WatchExtras,
     output: &Output,
     config: &seer_core::SeerConfig,
 ) -> Result<i32, Failure> {
     if let Some(action) = action {
-        if audit {
-            return Err("--audit applies to the check-all form: seer watch --audit"
-                .to_string()
-                .into());
+        if extras.audit || extras.certs {
+            return Err(
+                "--audit and --certs apply to the check-all form: seer watch --audit --certs"
+                    .to_string()
+                    .into(),
+            );
         }
         output.show_listing(&manage::watch_edit(&action, domains, "seer watch").await?);
         return Ok(0);
     }
-    let report = match manage::watch_check(config, "seer watch", audit).await? {
+    let report = match manage::watch_check(config, "seer watch", extras).await? {
         manage::WatchCheck::Empty(listing) => {
             output.show_listing(&listing);
             return Ok(0);
@@ -1478,6 +1491,31 @@ mod feature_suite_cli_tests {
         };
         assert_eq!(baseline, Some(std::path::PathBuf::from("audit.json")));
         assert!(record);
+    }
+
+    #[test]
+    fn watch_certs_flag_parses_and_defaults_to_off() {
+        let cli = Cli::try_parse_from(["seer", "watch", "--certs", "--audit"]).unwrap();
+        let Some(Commands::Watch { audit, certs, .. }) = cli.command else {
+            panic!("expected Watch");
+        };
+        assert!(audit && certs);
+        let cli = Cli::try_parse_from(["seer", "watch"]).unwrap();
+        let Some(Commands::Watch { certs, .. }) = cli.command else {
+            panic!("expected Watch");
+        };
+        assert!(!certs);
+        // The REPL reads the same flags, in any order, and nothing else.
+        use crate::manage::WatchExtras;
+        assert_eq!(
+            WatchExtras::from_flags(&["--certs", "--audit"]),
+            Some(WatchExtras {
+                audit: true,
+                certs: true
+            })
+        );
+        assert_eq!(WatchExtras::from_flags(&[]), Some(WatchExtras::default()));
+        assert_eq!(WatchExtras::from_flags(&["add", "example.com"]), None);
     }
 
     #[test]

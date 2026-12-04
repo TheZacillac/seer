@@ -8,9 +8,16 @@
 //! `~/.seer/audit-baselines.json` ([`AuditBaselines`]). Only findings that
 //! are new since then become issues, so a watch reports a regression once,
 //! not a long-standing finding on every run. The first audited run of a
-//! domain records its findings and reports none.
+//! domain records its findings and reports none. The same store keeps each
+//! domain's graded runs ([`GradePoint`]), so a watch line shows the trend
+//! and a grade that fell is an issue.
+//!
+//! [`watch_certificates`] adds the Certificate Transparency check: the
+//! unexpired certificates the logs hold for each domain, compared with the
+//! ones the last run saw (`~/.seer/cert-baselines.json`,
+//! [`CertBaselines`]). A certificate that appeared since is an issue.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -20,6 +27,7 @@ use crate::error::Result;
 use crate::grade::Letter;
 use crate::output::expiry_phrase;
 use crate::status::StatusClient;
+use crate::subdomains::{Issuance, IssuanceReport};
 
 /// Persistent list of domains to monitor.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,7 +48,50 @@ pub struct WatchResult {
     /// The security audit, when the watch ran one ([`audit_watchlist`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit: Option<WatchAudit>,
+    /// The certificate-log check, when the watch ran one
+    /// ([`watch_certificates`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificates: Option<WatchCertificates>,
 }
+
+/// One watched domain's certificates in the CT logs, compared with the last
+/// run that looked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchCertificates {
+    /// Unexpired certificates the logs have for the domain.
+    pub total: usize,
+    /// False on the first run: the certificates were recorded and none is
+    /// reported as new.
+    pub had_baseline: bool,
+    /// Certificates the last run did not see, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<Issuance>,
+}
+
+impl WatchCertificates {
+    /// One line for reports.
+    pub fn summary(&self) -> String {
+        if !self.had_baseline {
+            return format!("{} unexpired — first run, recorded", self.total);
+        }
+        format!("{} unexpired — {} new", self.total, self.new.len())
+    }
+}
+
+/// The certificates each watched domain's last certificate-log run saw,
+/// by [`Issuance::key`] (`~/.seer/cert-baselines.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CertBaselines {
+    #[serde(default)]
+    pub domains: BTreeMap<String, BTreeSet<String>>,
+}
+
+crate::fsutil::persisted_store!(
+    CertBaselines,
+    "cert-baselines.json",
+    json,
+    "certificate baselines"
+);
 
 /// One watched domain's audit, compared with its last audited run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +107,31 @@ pub struct WatchAudit {
     pub new: Vec<WatchFinding>,
     /// Findings the last audited run had and this one does not.
     pub resolved: usize,
+    /// The grades of the most recent graded runs, oldest first, this one
+    /// last (at most [`TREND_SHOWN`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trend: Vec<Letter>,
 }
+
+/// One graded audit of a watched domain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GradePoint {
+    pub at: Timestamp,
+    pub grade: Letter,
+    pub score: u32,
+    /// False when a check could not finish: the grade may be flattering.
+    #[serde(default = "yes")]
+    pub complete: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Graded runs kept per domain in the baselines store.
+pub const GRADE_HISTORY_LIMIT: usize = 60;
+/// Grades shown in a watch line's trend.
+pub const TREND_SHOWN: usize = 5;
 
 impl WatchAudit {
     /// One line for reports: the grade and what changed since the last
@@ -69,8 +144,15 @@ impl WatchAudit {
         if !self.had_baseline {
             return format!("{grade}{partial} — first audited run, findings recorded");
         }
+        // A trend of one says nothing the grade does not.
+        let trend = if self.trend.len() > 1 {
+            let letters: Vec<String> = self.trend.iter().map(|l| l.to_string()).collect();
+            format!(" (trend {})", letters.join(" → "))
+        } else {
+            String::new()
+        };
         format!(
-            "{grade}{partial} — {} new, {} resolved",
+            "{grade}{partial} — {} new, {} resolved{trend}",
             self.new.len(),
             self.resolved
         )
@@ -93,6 +175,10 @@ pub struct WatchFinding {
 pub struct AuditBaselines {
     #[serde(default)]
     pub domains: BTreeMap<String, AuditBaseline>,
+    /// Each domain's graded runs, oldest first, at most
+    /// [`GRADE_HISTORY_LIMIT`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grades: BTreeMap<String, Vec<GradePoint>>,
 }
 
 crate::fsutil::persisted_store!(
@@ -201,6 +287,7 @@ fn assess(domain: String, outcome: Result<crate::status::StatusResponse>) -> Wat
         http_status: None,
         issues: vec![],
         audit: None,
+        certificates: None,
     };
 
     let status = match outcome {
@@ -410,7 +497,38 @@ fn apply_audit(
         had_baseline: previous.is_some(),
         new: Vec::new(),
         resolved: 0,
+        trend: Vec::new(),
     };
+    let mut fell: Option<(Letter, Letter)> = None;
+    // A re-pointed entry starts its history again, like its baseline.
+    if previous.is_none() {
+        baselines.grades.remove(&result.domain);
+    }
+    if let Some(overall) = &report.overall {
+        let history = baselines.grades.entry(result.domain.clone()).or_default();
+        // A partial run's grade leaves findings out, so a fall is measured
+        // from the last finished one.
+        let before = history.iter().rev().find(|p| p.complete).map(|p| p.grade);
+        history.push(GradePoint {
+            at: Timestamp::now(),
+            grade: overall.letter,
+            score: overall.score,
+            complete,
+        });
+        let excess = history.len().saturating_sub(GRADE_HISTORY_LIMIT);
+        history.drain(..excess);
+        audit.trend = history
+            .iter()
+            .rev()
+            .take(TREND_SHOWN)
+            .rev()
+            .map(|p| p.grade)
+            .collect();
+        // Only a finished audit can say the grade really fell.
+        fell = before
+            .filter(|b| complete && overall.letter < *b)
+            .map(|b| (b, overall.letter));
+    }
     if let Some(previous) = previous {
         // A check that did not finish cannot re-report its findings: keep
         // the ones the baseline had, so they are not "new" again next run.
@@ -437,6 +555,14 @@ fn apply_audit(
             }
         }
     }
+    // New findings already say why a grade fell; a fall with none (a
+    // finding that grew more severe, a category that stopped grading) would
+    // otherwise pass unremarked.
+    if let Some((before, now)) = fell.filter(|_| audit.new.is_empty()) {
+        result
+            .issues
+            .push(format!("Audit grade fell from {before} to {now}"));
+    }
     for f in &audit.new {
         result.issues.push(format!(
             "New audit finding ({}): {} [{}]",
@@ -447,6 +573,91 @@ fn apply_audit(
     }
     baselines.domains.insert(result.domain.clone(), fresh);
     result.audit = Some(audit);
+}
+
+/// Reads every watched domain's certificates from the CT logs, at most
+/// `concurrency` at a time, and folds the ones `baselines` has not seen
+/// into its result (see [`WatchCertificates`]); `baselines` is updated to
+/// this run and the report's tallies are re-counted. The caller loads and
+/// saves `baselines`.
+///
+/// A certificate that is new since the last run is an issue. So is a log
+/// that could not be read: the watch then knows nothing, which is not the
+/// same as nothing new.
+pub async fn watch_certificates(
+    report: &mut WatchReport,
+    enumerator: &crate::subdomains::SubdomainEnumerator,
+    baselines: &mut CertBaselines,
+    concurrency: usize,
+) {
+    use futures::stream::{self, StreamExt};
+
+    let domains: Vec<String> = report.results.iter().map(|r| r.domain.clone()).collect();
+    let fetched: Vec<(usize, Result<IssuanceReport>)> =
+        stream::iter(domains.into_iter().enumerate())
+            .map(|(index, domain)| async move { (index, enumerator.issuances(&domain).await) })
+            .buffer_unordered(concurrency.max(1))
+            .collect()
+            .await;
+    for (index, outcome) in fetched {
+        if let Some(result) = report.results.get_mut(index) {
+            apply_certificates(result, outcome, baselines);
+        }
+    }
+    (report.warnings, report.critical) = tally(&report.results);
+}
+
+/// Folds one domain's logged certificates into its watch result and
+/// updates its baseline. Pure.
+fn apply_certificates(
+    result: &mut WatchResult,
+    outcome: Result<IssuanceReport>,
+    baselines: &mut CertBaselines,
+) {
+    let report = match outcome {
+        Ok(report) => report,
+        Err(e) => {
+            // The baseline stays as it was, so nothing issued meanwhile is
+            // missed by the next run that can read the log.
+            result.issues.push(format!(
+                "Certificate log unavailable: {}",
+                e.sanitized_message()
+            ));
+            return;
+        }
+    };
+    let previous = baselines.domains.get(&result.domain);
+    let new: Vec<Issuance> = match previous {
+        Some(seen) => report
+            .certificates
+            .iter()
+            .filter(|c| !seen.contains(&c.key()))
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    for cert in &new {
+        let date = cert
+            .not_before
+            .map(|t| t.strftime("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "unknown date".to_string());
+        result.issues.push(format!(
+            "New certificate issued {date} by {} for {}",
+            cert.issuer,
+            cert.names.join(", ")
+        ));
+    }
+    let had_baseline = previous.is_some();
+    // Unexpired certificates only: the set cannot grow without bound.
+    baselines.domains.insert(
+        result.domain.clone(),
+        report.certificates.iter().map(Issuance::key).collect(),
+    );
+    result.certificates = Some(WatchCertificates {
+        total: report.certificates.len(),
+        had_baseline,
+        new,
+    });
 }
 
 #[cfg(test)]
@@ -830,6 +1041,111 @@ mod tests {
     }
 
     #[test]
+    fn graded_runs_are_kept_and_a_fallen_grade_is_an_issue() {
+        let low = [("web.hsts.missing", Severity::Low)];
+        let mut baselines = AuditBaselines::default();
+        let first = audited(&low, true, &mut baselines);
+        let top = first.audit.expect("audit").grade.expect("graded");
+        audited(&low, true, &mut baselines);
+        // The same finding, now critical: nothing is new, yet the grade
+        // falls. That must not pass unremarked.
+        let result = audited(
+            &[("web.hsts.missing", Severity::Critical)],
+            true,
+            &mut baselines,
+        );
+        let audit = result.audit.expect("audit");
+        let now = audit.grade.expect("graded");
+        assert!(now < top, "a critical finding lowers the grade");
+        assert!(audit.new.is_empty());
+        assert_eq!(audit.trend, vec![top, top, now]);
+        assert!(audit.summary().contains("(trend "), "{}", audit.summary());
+        assert_eq!(
+            result.issues,
+            [format!("Audit grade fell from {top} to {now}")]
+        );
+        assert_eq!(baselines.grades["x.test"].len(), 3);
+
+        // The history is capped, oldest dropped.
+        for _ in 0..GRADE_HISTORY_LIMIT + 5 {
+            audited(&[], true, &mut baselines);
+        }
+        assert_eq!(baselines.grades["x.test"].len(), GRADE_HISTORY_LIMIT);
+    }
+
+    fn issuance(serial: &str, name: &str) -> Issuance {
+        Issuance {
+            serial: serial.to_string(),
+            issuer: "C=US, O=Example CA".to_string(),
+            names: vec![name.to_string()],
+            not_before: Some("2026-12-01T00:00:00Z".parse().expect("timestamp")),
+            not_after: None,
+        }
+    }
+
+    fn logged(certificates: Vec<Issuance>, baselines: &mut CertBaselines) -> WatchResult {
+        let mut result = result_with(None, None, &[]);
+        let report = IssuanceReport {
+            domain: "x.test".to_string(),
+            source: "test".to_string(),
+            certificates,
+        };
+        apply_certificates(&mut result, Ok(report), baselines);
+        result
+    }
+
+    #[test]
+    fn a_certificate_issued_since_the_last_run_is_an_issue() {
+        let mut baselines = CertBaselines::default();
+        // First run: recorded, nothing reported.
+        let first = logged(vec![issuance("01", "x.test")], &mut baselines);
+        let certs = first.certificates.expect("checked");
+        assert!(!certs.had_baseline && certs.new.is_empty() && certs.total == 1);
+        assert!(first.issues.is_empty());
+
+        // Same certificate again: nothing new.
+        let same = logged(vec![issuance("01", "x.test")], &mut baselines);
+        assert!(same.issues.is_empty());
+        assert!(same.certificates.expect("checked").had_baseline);
+
+        // A second certificate appears.
+        let result = logged(
+            vec![issuance("02", "login.x.test"), issuance("01", "x.test")],
+            &mut baselines,
+        );
+        let certs = result.certificates.clone().expect("checked");
+        assert_eq!(certs.new.len(), 1);
+        assert_eq!(certs.summary(), "2 unexpired — 1 new");
+        assert_eq!(
+            result.issues,
+            ["New certificate issued 2026-12-01 by C=US, O=Example CA for login.x.test"]
+        );
+        // It is a warning, and reported once.
+        assert!(!result_is_critical(&result));
+        assert!(logged(
+            vec![issuance("02", "login.x.test"), issuance("01", "x.test")],
+            &mut baselines
+        )
+        .issues
+        .is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_log_is_an_issue_and_keeps_the_baseline() {
+        let mut baselines = CertBaselines::default();
+        logged(vec![issuance("01", "x.test")], &mut baselines);
+        let mut result = result_with(None, None, &[]);
+        apply_certificates(
+            &mut result,
+            Err(crate::error::SeerError::HttpError("crt.sh is down".into())),
+            &mut baselines,
+        );
+        assert!(result.certificates.is_none());
+        assert!(result.issues[0].starts_with("Certificate log unavailable"));
+        assert_eq!(baselines.domains["x.test"].len(), 1);
+    }
+
+    #[test]
     fn a_failed_audit_is_an_issue_and_leaves_the_baseline_alone() {
         let mut baselines = AuditBaselines::default();
         audited(
@@ -877,6 +1193,7 @@ mod tests {
             http_status: Some(200),
             issues: issues.iter().map(|s| s.to_string()).collect(),
             audit: None,
+            certificates: None,
         }
     }
 
@@ -946,6 +1263,7 @@ mod tests {
             http_status: Some(200),
             issues: vec![],
             audit: None,
+            certificates: None,
         };
         let json = serde_json::to_string(&result).unwrap();
         assert!(json.contains("example.com"));

@@ -1155,6 +1155,7 @@ fn fixture_watch() -> WatchReport {
                 http_status: Some(200),
                 issues: Vec::new(),
                 audit: None,
+                certificates: None,
             },
             WatchResult {
                 domain: "expiring.example".into(),
@@ -1164,6 +1165,7 @@ fn fixture_watch() -> WatchReport {
                 http_status: None,
                 issues: vec!["SSL certificate expires in 5 days".into()],
                 audit: None,
+                certificates: None,
             },
         ],
         total: 2,
@@ -1187,6 +1189,7 @@ fn fixture_watch_audited() -> WatchReport {
             title: "No HSTS header".into(),
         }],
         resolved: 2,
+        trend: Vec::new(),
     });
     report.results[0]
         .issues
@@ -1197,6 +1200,7 @@ fn fixture_watch_audited() -> WatchReport {
         had_baseline: false,
         new: vec![],
         resolved: 0,
+        trend: Vec::new(),
     });
     report
 }
