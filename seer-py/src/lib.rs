@@ -438,10 +438,6 @@ call_fn! {
     posture(domain: String) => seer_core::lookup_email_posture(&DNS_RESOLVER, &domain, None);
     headers(domain: String)
         => seer_core::audit_headers(&domain, seer_core::DEFAULT_HEADER_TIMEOUT);
-    /// Graded security audit across email, web, TLS, DNS, takeover and
-    /// registration. Returns the report as a dict; `passed` is the gate
-    /// (graded, no critical finding).
-    audit(domain: String) => AUDITOR.audit(&domain, seer_core::AuditOptions::default());
     /// Check a domain, its web addresses and its mail hosts against DNS
     /// blocklists. Returns the report as a dict; `listed` is true when any
     /// list answered with a listing, and lists that refused the query are
@@ -450,6 +446,45 @@ call_fn! {
     /// Origin AS, announced prefix and RPKI validity for a domain's web,
     /// mail and nameserver addresses. Returns the report as a dict.
     routing(domain: String) => ROUTING_CHECKER.check(&domain);
+}
+
+/// Graded security audit across email, web, TLS, DNS, takeover and
+/// registration. Returns the report as a dict; `passed` is the gate
+/// (graded, no critical finding).
+///
+/// `only` and `skip` are lists of check names as the report's `runs` list
+/// them ("tls.cipher") or category names ("email"); an unknown name raises
+/// ValueError. `third_party=False` leaves out the checks that ask outside
+/// reputation and routing services about the domain's addresses (DNS
+/// blocklists, RPKI). `format="sarif"` returns the report as a SARIF 2.1.0
+/// dict and `format="junit"` as a JUnit XML string.
+#[pyfunction]
+#[pyo3(signature = (domain, only = None, skip = None, third_party = true, format = None))]
+fn audit<'py>(
+    py: Python<'py>,
+    domain: String,
+    only: Option<Vec<String>>,
+    skip: Option<Vec<String>>,
+    third_party: bool,
+    format: Option<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if !matches!(format.as_deref(), None | Some("sarif" | "junit")) {
+        return Err(PyValueError::new_err(
+            "format must be \"sarif\", \"junit\" or None",
+        ));
+    }
+    let options = seer_core::AuditOptions {
+        fail_under: None,
+        only: only.unwrap_or_default(),
+        skip: skip.unwrap_or_default(),
+        no_third_party: !third_party,
+    };
+    let report = run_async(py, async move { AUDITOR.audit(&domain, options).await })?;
+    match format.as_deref() {
+        Some("sarif") => json_to_python(py, &report.to_sarif()),
+        Some("junit") => Ok(report.to_junit().into_pyobject(py)?.into_any()),
+        _ => to_py(py, &report),
+    }
 }
 
 /// Look up RDAP data for an Autonomous System Number (0 to 4294967295).

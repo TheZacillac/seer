@@ -252,6 +252,39 @@ def _single(
     return run
 
 
+def _check_list(arguments: dict[str, Any], key: str) -> list[str]:
+    """An optional list of audit check names (validated by seer-core)."""
+    value = arguments.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"'{key}' must be a list of strings")
+    if len(value) > _MAX_AUDIT_CHECKS or any(len(v) > 64 for v in value):
+        raise ValueError(f"'{key}' is too long")
+    return value
+
+
+async def _audit(arguments: dict[str, Any]) -> Any:
+    """``seer.audit`` with its optional check selection and export format."""
+    domain = _require_str(arguments, "domain")
+    third_party = arguments.get("third_party", True)
+    if not isinstance(third_party, bool):
+        raise ValueError("'third_party' must be a boolean")
+    fmt = arguments.get("format", "json")
+    if fmt not in ("json", "sarif", "junit"):
+        raise ValueError("'format' must be json, sarif or junit")
+    return await run_seer(
+        seer.audit,
+        domain,
+        _check_list(arguments, "only"),
+        _check_list(arguments, "skip"),
+        third_party,
+        None if fmt == "json" else fmt,
+    )
+
+
+# More names than the audit has checks and categories together.
+_MAX_AUDIT_CHECKS = 64
+
+
 def _typed(binding: str) -> Handler:
     """``seer.<binding>(domain, record_type)``: one name, one record type."""
 
@@ -389,6 +422,15 @@ def _concurrency(what: str = "Number of concurrent requests", default: int = 10)
         "default": default,
         "minimum": 1,
         "maximum": MAX_CONCURRENCY,
+    }
+
+
+def _check_names(description: str) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {"type": "string", "maxLength": 64},
+        "description": f"{description}: check names from the report's `runs` or categories",
+        "maxItems": _MAX_AUDIT_CHECKS,
     }
 
 
@@ -689,9 +731,30 @@ _TOOLS: dict[str, _Tool] = {
         "www) and registration (expiry, registrar locks) checks, and returns findings with "
         "severity, evidence and remediation plus an A+ to F grade per category and overall. "
         "A critical finding caps the overall grade at F, a high one at C. Checks that could "
-        "not run are listed as incomplete, never counted as failures.",
-        _DOMAIN_SCHEMA,
-        _single("audit"),
+        "not run are listed as incomplete, never counted as failures. `only` and `skip` "
+        "choose checks by the names in the report's `runs` (tls.cipher) or by category "
+        "(email); third_party=false leaves out the checks that ask outside services "
+        "(DNS blocklists, RPKI) about the domain's addresses; format=sarif or junit "
+        "returns the report in that format.",
+        _object(
+            "domain",
+            domain=_string("Domain name (e.g., 'example.com')"),
+            only=_check_names("Run only these checks"),
+            skip=_check_names("Leave these checks out"),
+            third_party={
+                "type": "boolean",
+                "description": "Allow checks that query outside reputation and routing "
+                "services (default: true)",
+                "default": True,
+            },
+            format={
+                "type": "string",
+                "enum": ["json", "sarif", "junit"],
+                "description": "Report format (default: json)",
+                "default": "json",
+            },
+        ),
+        _audit,
         HEAVY_LIMIT,
     ),
     "seer_takeover": _Tool(

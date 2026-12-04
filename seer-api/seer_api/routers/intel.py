@@ -15,7 +15,9 @@ second check here would add nothing but its own TOCTOU window. (``ssl`` and
 targets.)
 """
 
-from fastapi import APIRouter, Query, Request
+from typing import Literal
+
+from fastapi import APIRouter, Query, Request, Response
 
 import seer
 from seer_api._contract import (
@@ -222,20 +224,56 @@ async def headers(request: Request, domain: Domain):
 
 # --- audit ---------------------------------------------------------------
 
+# Room for every check name several times over; the names themselves are
+# validated by seer-core.
+AUDIT_CHECKS_MAX_LENGTH = 1024
+
+
+def _check_names(value: str | None) -> list[str]:
+    """A comma-separated ``only``/``skip`` parameter as a list of names."""
+    return [name.strip() for name in (value or "").split(",") if name.strip()]
+
+
 audit_router = APIRouter()
 
 
 @audit_router.get("/{domain}")
 @limiter.limit(HEAVY_LIMIT)
-async def audit(request: Request, domain: Domain):
+async def audit(
+    request: Request,
+    domain: Domain,
+    only: str | None = Query(None, max_length=AUDIT_CHECKS_MAX_LENGTH),
+    skip: str | None = Query(None, max_length=AUDIT_CHECKS_MAX_LENGTH),
+    third_party: bool = Query(True),
+    format: Literal["json", "sarif", "junit"] = Query("json"),
+):
     """Graded security audit across email, web, TLS, DNS, takeover, registration.
+
+    ``only`` and ``skip`` are comma-separated check names as the report's
+    ``runs`` list them (``tls.cipher``) or category names (``email``);
+    ``third_party=false`` leaves out the checks that ask outside reputation
+    and routing services about the domain's addresses. ``format=sarif``
+    returns SARIF 2.1.0 and ``format=junit`` JUnit XML.
 
     Roughly forty outbound requests per call (DNS, one HTTPS origin, the
     registry), hence the heavy rate limit. Like ``headers`` it connects to the
     queried host; seer-core resolves, vets and pins every target itself, so no
     API-layer SSRF guard is added (it would only open a second TOCTOU window).
     """
-    return await as_http(run_seer(seer.audit, domain), "Security audit failed")
+    result = await as_http(
+        run_seer(
+            seer.audit,
+            domain,
+            _check_names(only),
+            _check_names(skip),
+            third_party,
+            None if format == "json" else format,
+        ),
+        "Security audit failed",
+    )
+    if format == "junit":
+        return Response(content=result, media_type="application/xml")
+    return result
 
 
 # --- takeover ------------------------------------------------------------
