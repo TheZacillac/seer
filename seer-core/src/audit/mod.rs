@@ -37,6 +37,7 @@ use crate::error::Result;
 use crate::grade::Letter;
 use crate::http::GuardedFetcher;
 use crate::lookup::SmartLookup;
+use crate::routing::RoutingChecker;
 use crate::ssl::SslChecker;
 use crate::validation::{normalize_domain, normalize_host};
 
@@ -128,6 +129,7 @@ pub struct Auditor {
     pub(crate) ssl: SslChecker,
     pub(crate) dnssec: DnssecChecker,
     pub(crate) delegation: DelegationChecker,
+    pub(crate) routing: RoutingChecker,
     pub(crate) http_timeout: Duration,
     pub(crate) deadline: Duration,
 }
@@ -152,6 +154,7 @@ impl Auditor {
             ssl: SslChecker::from_config(config),
             dnssec: DnssecChecker::from_config(config),
             delegation: DelegationChecker::from_config(config),
+            routing: RoutingChecker::from_config(config),
             http_timeout: config.http_timeout(),
             deadline: config.audit_timeout(),
         }

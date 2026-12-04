@@ -1,0 +1,18 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_blocklists (& fixture_blocklists())
+---
+
+[1;95mBlocklists: example.com[0m
+[37m───────────────────────[0m
+  [1;96mStatus[0m: [1;91m1 listing(s)[0m
+  [1;96mChecked[0m: [97m2 address(es) and the domain, on 9 list(s)[0m
+
+  [1;96mListings[0m:
+    [1;91m93.184.216.50[0m[90m (mx mail.example.com)[0m  [97mSpamCop[0m  [90m127.0.0.2[0m
+
+  [1;96mNot answered[0m:
+    [1;93mURIBL[0m  [90mquery refused (public resolver or rate limit)[0m
+
+  [1;96mNotes[0m:
+    [90m2 more addresses were not checked[0m

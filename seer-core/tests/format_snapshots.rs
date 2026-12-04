@@ -30,6 +30,9 @@ use seer_core::dns::{
     DnsTrace, DnssecReport, FollowIteration, FollowResult, LameKind, LameNs, PropagationResult,
     RecordData, RecordType, ServerResult, SvcParam, TraceHop, WildcardProbe,
 };
+use seer_core::dnsbl::{
+    BlocklistListing, BlocklistReport, BlocklistTarget, TargetRole, UnavailableBlocklist,
+};
 use seer_core::domain_info::DomainInfo;
 use seer_core::drift::{DriftReport, FieldChange};
 use seer_core::grade::Letter;
@@ -41,6 +44,7 @@ use seer_core::posture::{
     PostureVerdict, SpfPolicy, TlsRptPolicy, TlsaRecord,
 };
 use seer_core::rdap::RdapResponse;
+use seer_core::routing::{AddressRole, RouteOrigin, RoutedAddress, RoutingReport, RpkiStatus};
 use seer_core::ssl::{CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslReport};
 use seer_core::status::{
     CertificateInfo, DnsResolution, DomainExpiration, StatusError, StatusResponse,
@@ -2064,4 +2068,97 @@ snapshot_tests! {
     markdown_domain_diff_snapshot => markdown.format_diff(fixture_domain_diff());
     human_audit_snapshot => human.format_audit(fixture_audit());
     markdown_audit_snapshot => markdown.format_audit(fixture_audit());
+}
+
+/// One listed mail address, one clean web address, the domain itself, a
+/// blocklist that refused the query, and a note.
+fn fixture_blocklists() -> BlocklistReport {
+    BlocklistReport {
+        domain: "example.com".into(),
+        targets: vec![
+            BlocklistTarget {
+                value: "93.184.216.34".into(),
+                role: TargetRole::Web,
+                host: None,
+            },
+            BlocklistTarget {
+                value: "93.184.216.50".into(),
+                role: TargetRole::Mx,
+                host: Some("mail.example.com".into()),
+            },
+            BlocklistTarget {
+                value: "example.com".into(),
+                role: TargetRole::Domain,
+                host: None,
+            },
+        ],
+        listings: vec![BlocklistListing {
+            target: "93.184.216.50".into(),
+            list: "SpamCop".into(),
+            zone: "bl.spamcop.net".into(),
+            codes: vec!["127.0.0.2".into()],
+        }],
+        lists_checked: 9,
+        unavailable: vec![UnavailableBlocklist {
+            list: "URIBL".into(),
+            zone: "multi.uribl.com".into(),
+            reason: "query refused (public resolver or rate limit)".into(),
+        }],
+        listed: true,
+        notes: vec!["2 more addresses were not checked".into()],
+    }
+}
+
+/// Web, mail and nameserver addresses across the RPKI states, one of them
+/// with no origin found.
+fn fixture_routing() -> RoutingReport {
+    let origin = |asn, prefix: &str, name: &str| {
+        Some(RouteOrigin {
+            asn,
+            prefix: prefix.into(),
+            name: Some(name.into()),
+            country: Some("US".into()),
+        })
+    };
+    RoutingReport {
+        domain: "example.com".into(),
+        addresses: vec![
+            RoutedAddress {
+                address: "93.184.216.34".parse().unwrap(),
+                roles: vec![AddressRole::Web],
+                hosts: vec!["example.com".into()],
+                origin: origin(15133, "93.184.216.0/24", "EDGECAST, US"),
+                rpki: RpkiStatus::Valid,
+            },
+            RoutedAddress {
+                address: "93.184.220.9".parse().unwrap(),
+                roles: vec![AddressRole::Mx, AddressRole::Ns],
+                hosts: vec!["mail.example.com".into(), "ns1.example.com".into()],
+                origin: origin(64500, "93.184.220.0/22", "EXAMPLE-NET"),
+                rpki: RpkiStatus::Invalid,
+            },
+            RoutedAddress {
+                address: "2606:2800:220:1::1".parse().unwrap(),
+                roles: vec![AddressRole::Ns],
+                hosts: vec!["ns2.example.com".into()],
+                origin: origin(15133, "2606:2800:220::/48", "EDGECAST, US"),
+                rpki: RpkiStatus::NotFound,
+            },
+            RoutedAddress {
+                address: "9.9.9.9".parse().unwrap(),
+                roles: vec![AddressRole::Ns],
+                hosts: vec!["ns3.example.com".into()],
+                origin: None,
+                rpki: RpkiStatus::Unknown,
+            },
+        ],
+        notes: vec!["RPKI validity could not be checked for 1 address".into()],
+    }
+}
+
+snapshot_tests! {
+    human_blocklists_snapshot => human.format_blocklists(fixture_blocklists());
+    markdown_blocklists_snapshot => markdown.format_blocklists(fixture_blocklists());
+    human_routing_snapshot => human.format_routing(fixture_routing());
+    markdown_routing_snapshot => markdown.format_routing(fixture_routing());
 }

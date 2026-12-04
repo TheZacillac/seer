@@ -1,0 +1,17 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_routing (& fixture_routing())
+---
+
+[1;95mRouting: example.com[0m
+[37m────────────────────[0m
+  [97m93.184.216.34[0m  [[90mweb[0m]  [97m93.184.216.0/24[0m  [97mAS15133[0m[90m EDGECAST, US[0m  [1;92mRPKI valid[0m
+      [90mexample.com[0m
+  [97m93.184.220.9[0m  [[90mmx, ns[0m]  [97m93.184.220.0/22[0m  [97mAS64500[0m[90m EXAMPLE-NET[0m  [1;91mRPKI invalid[0m
+      [90mmail.example.com, ns1.example.com[0m
+  [97m2606:2800:220:1::1[0m  [[90mns[0m]  [97m2606:2800:220::/48[0m  [97mAS15133[0m[90m EDGECAST, US[0m  [1;93mno ROA[0m
+      [90mns2.example.com[0m
+  [97m9.9.9.9[0m  [[90mns[0m]  [90mno announcement found[0m  [90mRPKI unknown[0m
+      [90mns3.example.com[0m
+
+  [90mRPKI validity could not be checked for 1 address[0m

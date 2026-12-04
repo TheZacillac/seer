@@ -5,10 +5,12 @@
 use super::{caa_body, heading, table_header, Bullets, MarkdownFormatter, MdCode, MdSafe};
 use crate::caa::CaaPolicy;
 use crate::confusables::ConfusableReport;
+use crate::dnsbl::BlocklistReport;
 use crate::drift::DriftReport;
 use crate::headers::HeaderReport;
 use crate::output::{subdomain_status_label, takeover_label};
 use crate::posture::{EmailPosture, PostureVerdict};
+use crate::routing::RoutingReport;
 use crate::subdomains::{SubdomainBaselineDiff, SubdomainClassification, SubdomainStatus};
 use crate::takeover::{TakeoverReport, TakeoverVerdict};
 
@@ -263,6 +265,84 @@ impl MarkdownFormatter {
             b.opt("Wildcard", &policy.wildcard_note);
         }
         out.extend([String::new(), format!("> **Note:** {}", policy.note)]);
+        out.join("\n")
+    }
+
+    pub(super) fn format_blocklists(&self, report: &BlocklistReport) -> String {
+        let mut out = heading(format!("## Blocklists: {}", MdSafe(&report.domain)));
+        let verdict = if report.listed {
+            format!("**{} listing(s)**", report.listings.len())
+        } else if report.lists_checked == 0 {
+            "unknown — no list could be asked".to_string()
+        } else {
+            "not listed".to_string()
+        };
+        let mut b = Bullets(&mut out);
+        b.raw("Status", verdict);
+        b.raw(
+            "Checked",
+            format!(
+                "{} address(es) and the domain, on {} list(s)",
+                report.targets.len().saturating_sub(1),
+                report.lists_checked
+            ),
+        );
+        if !report.listings.is_empty() {
+            out.extend([String::new(), "### Listings".to_string(), String::new()]);
+            table_header(&mut out, &["Target", "List", "Codes"]);
+            for l in &report.listings {
+                out.push(format!(
+                    "| `{}` | {} | {} |",
+                    MdCode(&l.target),
+                    MdSafe(&l.list),
+                    MdSafe(&l.codes.join(", ")),
+                ));
+            }
+        }
+        if !report.unavailable.is_empty() {
+            out.extend([String::new(), "### Not answered".to_string(), String::new()]);
+            out.extend(
+                report
+                    .unavailable
+                    .iter()
+                    .map(|u| format!("- **{}**: {}", MdSafe(&u.list), MdSafe(&u.reason))),
+            );
+        }
+        bullet_section(&mut out, "Notes", &report.notes);
+        out.join("\n")
+    }
+
+    pub(super) fn format_routing(&self, report: &RoutingReport) -> String {
+        let mut out = heading(format!("## Routing: {}", MdSafe(&report.domain)));
+        if report.addresses.is_empty() {
+            out.push("_No public addresses found._".to_string());
+        } else {
+            table_header(
+                &mut out,
+                &["Address", "Role", "Prefix", "Origin", "RPKI", "Hosts"],
+            );
+            for a in &report.addresses {
+                let roles: Vec<&str> = a.roles.iter().map(|r| r.as_str()).collect();
+                let (prefix, origin) = match &a.origin {
+                    Some(o) => (
+                        format!("`{}`", MdCode(&o.prefix)),
+                        match &o.name {
+                            Some(name) => format!("AS{} {}", o.asn, MdSafe(name)),
+                            None => format!("AS{}", o.asn),
+                        },
+                    ),
+                    None => ("—".to_string(), "—".to_string()),
+                };
+                out.push(format!(
+                    "| `{}` | {} | {prefix} | {origin} | {} | {} |",
+                    a.address,
+                    roles.join(", "),
+                    a.rpki.as_str(),
+                    MdSafe(&a.hosts.join(", ")),
+                ));
+            }
+        }
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 

@@ -60,6 +60,8 @@ macro_rules! with_report_methods {
             format_audit(report: crate::audit::AuditReport);
             format_takeover(report: crate::takeover::TakeoverReport);
             format_caa(policy: crate::caa::CaaPolicy);
+            format_blocklists(report: crate::dnsbl::BlocklistReport);
+            format_routing(report: crate::routing::RoutingReport);
             format_confusables(report: crate::confusables::ConfusableReport);
             format_subdomain_classification(result: crate::subdomains::SubdomainClassification);
             format_subdomain_baseline_diff(report: crate::subdomains::SubdomainBaselineDiff);

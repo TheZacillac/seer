@@ -1,6 +1,5 @@
 ---
 source: seer-core/tests/format_snapshots.rs
-assertion_line: 548
 expression: human ().format_ssl (& fixture_ssl_report_with_warnings())
 ---
 
@@ -16,6 +15,7 @@ expression: human ().format_ssl (& fixture_ssl_report_with_warnings())
     [1;91m⚠[0m [1;91mCertificate does not match the requested hostname[0m
   [1;96mProtocol[0m: [97mTLSv1.3[0m
   [1;96mLegacy TLS[0m: [1;91maccepts TLSv1.0, TLSv1.1 (deprecated)[0m
+  [1;96mWeak ciphers[0m: [1;91maccepts TLS_RSA_WITH_3DES_EDE_CBC_SHA[0m
   [1;96mSANs[0m: [97mexample.com, www.example.com[0m
 
   [1;96mCertificate Chain[0m:

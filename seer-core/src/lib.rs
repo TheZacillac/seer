@@ -28,6 +28,7 @@ mod dates;
 pub mod diff;
 pub mod dkim;
 pub mod dns;
+pub mod dnsbl;
 #[cfg(feature = "cli")]
 pub mod doctor;
 pub mod domain_info;
@@ -53,6 +54,7 @@ pub mod posture;
 mod psl;
 pub mod rdap;
 pub mod retry;
+pub mod routing;
 pub mod security_txt;
 pub mod ssl;
 pub mod status;
@@ -82,6 +84,10 @@ pub use dns::{
     DnssecWeakness, FailedType, FollowConfig, FollowIteration, FollowResult, Nsec3Params,
     PropagationResult, RecordType, SignatureValidity, TraceHop, WildcardProbe,
     MAX_FOLLOW_INTERVAL_SECS, MAX_FOLLOW_ITERATIONS,
+};
+pub use dnsbl::{
+    check_blocklists, Blocklist, BlocklistKind, BlocklistListing, BlocklistReport, BlocklistTarget,
+    TargetRole, UnavailableBlocklist, BLOCKLISTS,
 };
 pub use lookup::{LookupProgressCallback, LookupResult, SmartLookup};
 pub use rdap::{RdapClient, RdapResponse};
@@ -114,6 +120,9 @@ pub use posture::{
     lookup_email_posture, BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture,
     ExternalReportDestination, MailExchangers, MtaStsPolicy, MxIssue, MxIssueKind, PostureVerdict,
     SpfPermerror, SpfPolicy, TlsRptPolicy,
+};
+pub use routing::{
+    AddressRole, RouteOrigin, RoutedAddress, RoutingChecker, RoutingReport, RpkiStatus,
 };
 pub use ssl::{
     CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslChecker, SslReport,

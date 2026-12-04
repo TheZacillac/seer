@@ -1,0 +1,16 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_routing (& fixture_routing())
+---
+## Routing: example.com
+
+| Address | Role | Prefix | Origin | RPKI | Hosts |
+| --- | --- | --- | --- | --- | --- |
+| `93.184.216.34` | web | `93.184.216.0/24` | AS15133 EDGECAST, US | valid | example.com |
+| `93.184.220.9` | mx, ns | `93.184.220.0/22` | AS64500 EXAMPLE-NET | invalid | mail.example.com, ns1.example.com |
+| `2606:2800:220:1::1` | ns | `2606:2800:220::/48` | AS15133 EDGECAST, US | not-found | ns2.example.com |
+| `9.9.9.9` | ns | — | — | unknown | ns3.example.com |
+
+### Notes
+
+- RPKI validity could not be checked for 1 address
