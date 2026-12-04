@@ -1,0 +1,116 @@
+name: Seer domain audit
+description: >
+  Run `seer audit` on a domain, upload the findings to GitHub code scanning
+  as SARIF, and fail the job when the audit's gate fails.
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  domain:
+    description: Domain to audit (e.g. example.com).
+    required: true
+  fail-under:
+    description: Fail when the overall grade is below this (A+, A, B, C, D, E, F). Empty for the default gate (no critical finding).
+    required: false
+    default: ""
+  skip:
+    description: Checks or categories to leave out, comma-separated (e.g. takeover,email.blocklist).
+    required: false
+    default: ""
+  no-third-party:
+    description: Set to "true" to leave out the checks that ask outside reputation and routing services.
+    required: false
+    default: "false"
+  baseline:
+    description: Path to an audit baseline file in the repository; only findings it does not accept fail the job.
+    required: false
+    default: ""
+  sarif-file:
+    description: Where to write the SARIF report.
+    required: false
+    default: seer-audit.sarif
+  upload-sarif:
+    description: Set to "false" to skip the upload to code scanning (the file is still written).
+    required: false
+    default: "true"
+  version:
+    description: Seer release to install, as a tag (v0.35.0) or "latest". Needs a release with `seer audit --sarif`.
+    required: false
+    default: latest
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ steps.audit.outputs.sarif-file }}
+  passed:
+    description: '"true" when the audit passed its gate.'
+    value: ${{ steps.audit.outputs.passed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install seer
+      shell: bash
+      env:
+        SEER_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ "$SEER_VERSION" = "latest" ]; then
+          url="https://github.com/TheZacillac/seer/releases/latest/download/seer-cli-installer.sh"
+        else
+          case "$SEER_VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::version must be a tag like v1.2.3 or 'latest'"; exit 1 ;;
+          esac
+          url="https://github.com/TheZacillac/seer/releases/download/${SEER_VERSION}/seer-cli-installer.sh"
+        fi
+        curl --proto '=https' --tlsv1.2 -LsSf "$url" | sh
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - name: Audit
+      id: audit
+      shell: bash
+      # Inputs reach the script as environment variables, never as text
+      # pasted into it.
+      env:
+        SEER_DOMAIN: ${{ inputs.domain }}
+        SEER_FAIL_UNDER: ${{ inputs.fail-under }}
+        SEER_SKIP: ${{ inputs.skip }}
+        SEER_NO_THIRD_PARTY: ${{ inputs.no-third-party }}
+        SEER_BASELINE: ${{ inputs.baseline }}
+        SEER_SARIF: ${{ inputs.sarif-file }}
+      run: |
+        set -uo pipefail
+        args=(audit "$SEER_DOMAIN" --sarif "$SEER_SARIF")
+        [ -n "$SEER_FAIL_UNDER" ] && args+=(--fail-under "$SEER_FAIL_UNDER")
+        [ -n "$SEER_SKIP" ] && args+=(--skip "$SEER_SKIP")
+        [ "$SEER_NO_THIRD_PARTY" = "true" ] && args+=(--no-third-party)
+        [ -n "$SEER_BASELINE" ] && args+=(--baseline "$SEER_BASELINE")
+        seer --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        code=${PIPESTATUS[0]}
+        echo "sarif-file=$SEER_SARIF" >> "$GITHUB_OUTPUT"
+        if [ "$code" -eq 0 ]; then
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "passed=false" >> "$GITHUB_OUTPUT"
+        fi
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+
+    # Before the gate, so a failing audit still shows up in code scanning.
+    - name: Upload SARIF
+      if: ${{ inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: seer-audit
+
+    - name: Gate
+      shell: bash
+      env:
+        SEER_EXIT: ${{ steps.audit.outputs.exit-code }}
+      run: |
+        if [ "${SEER_EXIT:-1}" -ne 0 ]; then
+          echo "::error::seer audit failed its gate (exit ${SEER_EXIT:-1})"
+          exit 1
+        fi

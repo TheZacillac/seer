@@ -160,6 +160,10 @@ pub struct ServerConfig {
     /// Connections open at once. Past it, new ones wait in the listen
     /// queue until one closes.
     pub max_connections: usize,
+    /// Serve request counters at `/metrics` in the Prometheus text format,
+    /// to callers with the API key only. Off by default; needs
+    /// `SEER_API_KEY`.
+    pub metrics: bool,
 }
 
 impl Default for ServerConfig {
@@ -176,6 +180,7 @@ impl Default for ServerConfig {
             cache_ttl_secs: 60,
             header_timeout_secs: 10,
             max_connections: 1024,
+            metrics: false,
         }
     }
 }

@@ -273,6 +273,8 @@ pub struct AppState {
     pub(crate) permits: Arc<Permits>,
     /// Each anonymous client's lookups in flight.
     pub(crate) per_client: Arc<PerClient>,
+    /// Request counters, served at `/metrics` when that is on.
+    pub(crate) metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl AppState {
@@ -301,6 +303,7 @@ impl AppState {
             cache: Arc::new(ResponseCache::new(settings.cache_ttl)),
             permits: Arc::new(Permits::new(settings.max_in_flight)),
             per_client: Arc::new(PerClient::new(settings.max_in_flight_per_client)),
+            metrics: Arc::default(),
             settings: Arc::new(settings),
             core,
         }
