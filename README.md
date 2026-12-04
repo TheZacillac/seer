@@ -276,6 +276,7 @@ seer watch                        # Check all watched domains
 seer watch --fail-on warning      # Exit non-zero at warning severity (default: critical)
 seer watch --webhook https://hooks.example.com/seer   # Also POST the report as JSON
 seer watch --audit                # Also audit each domain; report findings new since last time
+seer watch --certs                # Also report certificates issued since the last run (CT logs)
 seer watch remove example.com
 
 # Lookup history
@@ -283,12 +284,14 @@ seer history example.com
 seer history --clear
 
 # Bulk operations (with CSV export) — ops: lookup, whois, rdap, dig, prop,
-# status, avail, info, ssl, caa, posture, confusables
+# status, avail, info, ssl, caa, posture, confusables, blocklist, routing, audit
 seer bulk lookup domains.txt
 seer bulk status domains.txt -o results.csv
 seer bulk dig domains.txt MX
 seer bulk ssl domains.txt
 seer bulk posture domains.txt
+seer bulk blocklist domains.txt          # also: routing
+seer bulk audit domains.txt              # grade, gate, counts and finding ids per domain
 cat domains.txt | seer bulk avail -      # Read the list from stdin
 
 # Environment diagnosis (config, DNS, WHOIS port 43, RDAP bootstrap HTTPS)
@@ -307,7 +310,9 @@ seer mangen ./man                 # Write seer.1 + one page per subcommand
 
 `seer watch --webhook` (or `webhook_url` under `[watch]` in `~/.seer/config.toml` — the flag wins) POSTs the check-all report as JSON. Delivery is best-effort: a failed POST prints a stderr warning and never changes the exit code, and the URL passes the same SSRF guard as every other outbound request.
 
-`seer watch --audit` (or `audit = true` under `[watch]`) also runs the [security audit](#security-audit) on every watched domain and compares it with the findings that domain's last audited run recorded in `~/.seer/audit-baselines.json`. Only findings that are new since then are reported, so a regression shows up once: a new High or Critical finding makes the domain critical, a new Medium or Low one a warning, and both reach the webhook in the report (`audit` on each result: `grade`, `complete`, `had_baseline`, `new`, `resolved`). The first audited run of a domain only records. An audit makes dozens of requests per domain, so at most three run at once.
+`seer watch --audit` (or `audit = true` under `[watch]`) also runs the [security audit](#security-audit) on every watched domain and compares it with the findings that domain's last audited run recorded in `~/.seer/audit-baselines.json`. Only findings that are new since then are reported, so a regression shows up once: a new High or Critical finding makes the domain critical, a new Medium or Low one a warning, and both reach the webhook in the report (`audit` on each result: `grade`, `complete`, `had_baseline`, `new`, `resolved`). The first audited run of a domain only records. An audit makes dozens of requests per domain, so at most three run at once. The same file keeps each domain's graded runs (the last 60), so the watch line shows the trend (`grade B — 0 new, 0 resolved (trend A → A → B)`, also `audit.trend` in JSON), and a grade that fell with no new finding to explain it is reported as an issue.
+
+`seer watch --certs` (or `certs = true` under `[watch]`) reads the Certificate Transparency logs (crt.sh) for every watched domain and compares the unexpired certificates with the ones the last run saw, kept in `~/.seer/cert-baselines.json`. A certificate that appeared since is a warning naming its issuer, date and names (`certificates` on each result: `total`, `had_baseline`, `new`); the first run only records. A log that cannot be read is reported as an issue, and the baseline is kept so nothing issued meanwhile is missed.
 
 `seer blocklist` asks ten DNS blocklists (Spamhaus SBL/XBL and DBL, SpamCop, Barracuda, PSBL, Mailspike, UCEPROTECT level 1, DroneBL, SURBL, URIBL) about the domain, its web addresses and the addresses of its first mail hosts. Several lists refuse queries that arrive through a large public resolver; a list that refused or failed is reported under `unavailable` and never counted as clean. `seer routing` shows the origin AS and announced prefix of each web, mail and nameserver address (from Team Cymru's DNS service) and whether RPKI finds that route `valid`, `invalid`, `not-found` (no ROA) or `unknown` (from RIPEstat).
 
@@ -348,6 +353,9 @@ seer audit example.com --baseline audit.json --record   # Accept today's finding
 seer audit example.com --baseline audit.json            # CI gate: exit 1 on a new one
 seer audit example.com --sarif audit.sarif              # Also write SARIF 2.1.0 (code scanning)
 seer audit example.com --junit audit.xml                # Also write JUnit XML (CI test reports)
+seer audit example.com --only email,tls                 # Run only these categories or checks
+seer audit example.com --skip takeover --no-third-party # Leave checks out
+seer audit example.com --estate                         # The domain and every live subdomain
 seer --format json audit example.com      # Machine-readable report
 ```
 
@@ -366,6 +374,51 @@ ids (`<category>.<check>.<condition>`) are stable, so they are safe to match
 on in scripts. The overall deadline is `timeouts.audit_secs` (see
 [Timeouts](#timeouts)).
 
+`--only` and `--skip` choose checks by the name the report's `runs` list
+gives them (`tls.cipher`, `email.blocklist`) or by category (`email`,
+`web`, `tls`, `dns`, `takeover`, `registration`); `--skip` wins, and a name
+that matches nothing is an error that lists the known ones. A check left
+out is reported as not applicable (`skipped`) and does not count against
+the grade. `--no-third-party` leaves out the checks that ask outside
+services about the domain's addresses (DNS blocklists, Team Cymru,
+RIPEstat). Both can be made permanent:
+
+```toml
+[audit]
+skip = ["takeover"]      # checks or categories every audit leaves out
+third_party = false      # never ask reputation or routing services
+```
+
+Beyond the per-category checks, the audit also looks at what the domain
+depends on and what its mail hosts answer:
+
+- **Dangling dependencies** (`dns.ns-domains`, `email.mx-domains`): a
+  nameserver or mail host under a domain that anyone can register is a
+  Critical (`dns.ns.dangling-domain`) or High (`email.mx.dangling-domain`)
+  finding.
+- **SMTP transport** (`email.smtp-tls`): each MX host is asked for
+  `STARTTLS` on port 25 and its certificate is held against the domain's
+  MTA-STS policy file and the host's TLSA records
+  (`email.smtp.no-starttls`, `.cert-invalid`, `.mta-sts-mx-mismatch`,
+  `.dane-mismatch`). No message is ever offered. Many networks block
+  outbound port 25; the check is then incomplete, never clean.
+- **SPF lookup budget**: `seer posture` reports how many of SPF's ten DNS
+  lookups the policy uses (`spf.dns_lookups`), and nine or more is
+  `email.spf.near-lookup-limit`.
+- **OCSP stapling and HSTS preload**: `seer ssl` reports `ocsp_stapled`
+  and warns when a must-staple certificate is served without a staple
+  (`tls.cert.must-staple-unstapled`); `seer headers` reports whether the
+  HSTS header meets the browser preload list's requirements
+  (`hsts_preload`: `requested`, `eligible`, `missing`).
+
+`--estate` audits the whole estate: the domain in full, plus the `web`,
+`tls` and `takeover` checks on every live subdomain the Certificate
+Transparency logs name (at most `--estate-limit`, default 25, up to 200).
+The report gives the worst grade, each host's grade and counts, and every
+finding above Info with the hosts that have it; the exit code is one gate
+over all of them. It cannot be combined with `--baseline`, `--sarif` or
+`--junit`.
+
 `--sarif FILE` and `--junit FILE` write the same report for CI systems, in
 addition to the normal output. SARIF has one rule per finding id and one
 result per finding (Critical and High are `error`, Medium `warning`, Low
@@ -374,6 +427,30 @@ category: each check is a test (skipped when it was incomplete or did not
 apply) and each finding is a test that fails when it is above Info. With
 `--baseline`, accepted findings are `unchanged` in SARIF and pass in JUnit,
 so both files agree with the exit code.
+
+#### GitHub Action
+
+The repository is also a composite action: it installs a release, runs the
+audit, writes the Markdown report to the job summary, uploads the SARIF to
+code scanning and fails the job when the gate fails.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write          # for the SARIF upload
+steps:
+  - uses: actions/checkout@v7     # only needed for `baseline`
+  - uses: TheZacillac/seer@vX.Y.Z # a release tag
+    with:
+      domain: example.com
+      fail-under: B               # optional; default gate is "no critical finding"
+      baseline: .seer/audit.json  # optional; only new findings fail
+      skip: takeover              # optional
+```
+
+Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
+(the Seer release to install: a tag, or `latest`). Outputs: `sarif-file`, `passed`.
+It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
 
@@ -802,6 +879,20 @@ max_in_flight_per_client = 4             # ... per anonymous client (1-64)
 cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0-3600)
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
 max_connections = 1024                   # connections open at once (16-65536)
+metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
+```
+
+With `metrics = true` (which needs `SEER_API_KEY`), `GET /metrics` returns
+`seer_requests_total{route,status}` and
+`seer_request_duration_seconds_sum`/`_count{route}` in the Prometheus text
+format. The route label is the route pattern, never the requested path. It
+is served to the API key only, whatever `public` says:
+
+```yaml
+scrape_configs:
+  - job_name: seer
+    authorization: { credentials_file: /etc/prometheus/seer.key }
+    static_configs: [{ targets: ["127.0.0.1:8001"] }]
 ```
 
 ---
@@ -920,7 +1011,8 @@ seer config --init
 Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
-delivery, `audit = true` to audit every watched domain) and a `[tui]` table (`theme = "frappe"` or `"latte"`). Applies to
+delivery, `audit = true` to audit every watched domain, `certs = true` to
+watch certificate issuance), an `[audit]` table (`skip`, `third_party`) and a `[tui]` table (`theme = "frappe"` or `"latte"`). Applies to
 the CLI and REPL; the TUI reads the output format and theme.
 
 ### Timeouts

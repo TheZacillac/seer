@@ -12,6 +12,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`seer audit --only`, `--skip` and `--no-third-party`** choose which
+  checks run, by check name (`tls.cipher`) or category (`email`). A check
+  left out is reported as not applicable (`skipped`). `[audit] skip` and
+  `third_party` in the config file make the choice permanent. The same
+  selection, and the SARIF and JUnit exports, are available outside the
+  CLI: `seer.audit(domain, only=, skip=, third_party=, format=)`,
+  `GET /audit/{domain}?only=&skip=&third_party=&format=` in seer-api and
+  the `seer_audit` MCP tool's new arguments.
+- **`seer audit --estate`** audits the domain in full and the `web`, `tls`
+  and `takeover` checks on every live subdomain the Certificate
+  Transparency logs name (`--estate-limit`, default 25), and rolls them
+  into one report: the worst grade, every host's grade and counts, each
+  finding with the hosts that have it, and one gate for the exit code.
+  `Auditor::audit_estate` in seer-core.
+- **The audit flags dependencies anyone can register.** New checks
+  `dns.ns-domains` and `email.mx-domains`: a nameserver under an
+  unregistered domain is `dns.ns.dangling-domain` (Critical), a mail host
+  under one `email.mx.dangling-domain` (High).
+- **The audit probes mail hosts over SMTP.** New check `email.smtp-tls`
+  connects to each MX host on port 25, asks for `STARTTLS` and holds the
+  certificate against the MTA-STS policy file and the host's TLSA records:
+  `email.smtp.no-starttls`, `email.smtp.cert-invalid`,
+  `email.smtp.mta-sts-mx-mismatch` and `email.smtp.dane-mismatch`. Faults
+  weigh more under an enforced MTA-STS policy. No message is offered. A
+  network that blocks port 25 leaves the check incomplete.
+  `SmtpProber` in seer-core.
+- **`seer posture` counts SPF's DNS lookups.** `spf.dns_lookups` is how
+  many of the ten the policy uses; nine or more adds a note and the audit
+  finding `email.spf.near-lookup-limit` (Low).
+- **`seer ssl` reports OCSP stapling.** `ocsp_stapled` says whether the
+  server stapled a response; a must-staple certificate served without one
+  is the new `must-staple-unstapled` warning and the audit finding
+  `tls.cert.must-staple-unstapled` (High).
+- **`seer headers` reports HSTS preload readiness.** `hsts_preload`
+  (`requested`, `eligible`, `missing`) measures the header against the
+  browser preload list's header requirements; asking for `preload` with a
+  header the list would refuse adds a note. Whether the domain is on the
+  list is not checked.
+- **`seer bulk blocklist`, `routing` and `audit`.** The audit row is the
+  report's summary: grade, score, gate, completeness, counts by severity
+  and the finding ids.
+- **TUI: Blocklists and Routing lenses.** Both ask third parties, so they
+  wait for Enter like Subdomains, Audit and Takeover.
+- **`seer watch --audit` shows the grade trend.** Each domain's graded
+  runs are kept beside its baseline (the last 60); the watch line and
+  `audit.trend` show the most recent five, and a grade that fell with no
+  new finding to explain it is an issue.
+- **`seer watch --certs`** (or `certs = true` under `[watch]`) reads the
+  Certificate Transparency logs for every watched domain and reports the
+  certificates issued since the last run, kept in
+  `~/.seer/cert-baselines.json`. `SubdomainEnumerator::issuances` in
+  seer-core.
+- **seer-server `/metrics`.** With `[server] metrics = true`, request
+  counts by route pattern and status and time spent per route, in the
+  Prometheus text format, for the API key only.
+- **A GitHub Action** (`action.yml`): runs `seer audit`, uploads SARIF to
+  code scanning and fails on the gate.
 - **`seer blocklist <domain>`** (alias `dnsbl`) checks the domain, its web
   addresses and the addresses of its first mail hosts against ten DNS
   blocklists (Spamhaus SBL/XBL and DBL, SpamCop, Barracuda, PSBL, Mailspike,

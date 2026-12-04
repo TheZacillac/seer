@@ -39,11 +39,11 @@ in `seer-core`. The other four parse input, call core and present results.
 |------|-------|
 | Registration | `lookup.rs` (RDAP-first, WHOIS fallback), `block.rs` (BSA GlobalBlock notices in WHOIS and RDAP 404s), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
 | DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
-| Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat) |
-| Assessment | `audit/` (finding model, scorer, `CHECKS` adapters, `export.rs` for SARIF and JUnit), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
+| Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat), `smtp.rs` (STARTTLS probe of the MX hosts, MTA-STS policy file, TLSA match), `dependencies.rs` (registrable nameserver and mail-host domains), `subdomains/issuance.rs` (certificates in the CT logs) |
+| Assessment | `audit/` (finding model, scorer, `CHECKS` adapters and their `Selection`, `export.rs` for SARIF and JUnit, `estate.rs` for the domain-plus-subdomains roll-up), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
 | Infra | `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging.rs`, `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
-| CLI-only | `output/` (formatters), `colors.rs`, `history.rs`, `watchlist.rs` (also the watch audit and its `~/.seer/audit-baselines.json` store), `drift.rs`, `diff.rs` |
+| CLI-only | `output/` (formatters), `colors.rs`, `history.rs`, `watchlist.rs` (also the watch audit with its grade history in `~/.seer/audit-baselines.json`, and the certificate watch in `~/.seer/cert-baselines.json`), `drift.rs`, `diff.rs` |
 
 ### seer-cli/src
 
@@ -96,6 +96,8 @@ in `seer-core`. The other four parse input, call core and present results.
   trusted-proxy rule), `cache.rs` (response bodies in a `TtlCache`, capped per body),
   `state.rs` (the shared core clients, `Permits` — total, anonymous half,
   heavy pool of 8 — `PerClient`, `AppState::new`).
+- `metrics.rs` — request counters by route pattern and status, rendered
+  as Prometheus text for `/metrics` (`[server] metrics`, API key only).
 - `tier.rs` (anonymous vs keyed), `edge.rs` (edge checks, JSON-rejecting
   extractors), `error.rs` (`ApiError`: status from
   `ErrorCategory::http_status()`, `Retry-After` on 429/503).
@@ -323,7 +325,7 @@ step). The tables:
   probes its health (`follow`, `doctor`, propagation's per-vantage
   nameserver lookups) calls `resolve_uncached`.
 - **Exit codes are a contract.** Check-style commands (status, avail,
-  dnssec, compare, drift, takeover, blocklist, audit, `subdomains --diff`, doctor, delegation)
+  dnssec, compare, drift, takeover, blocklist, audit (and `audit --estate`), `subdomains --diff`, doctor, delegation)
   exit 1 on failure; dig, headers and posture don't. All of it lives in
   `exit_code` + its table test.
 - **`--format` goes before the subcommand**; `--fields` implies `-q`;
@@ -380,6 +382,15 @@ step). The tables:
   validation failures are 400 (FastAPI: 422), and there is no server-side
   Origin/Host refusal — the tier gate and CORS are the controls. A wrong
   key is 401 and never falls back to anonymous.
+- **The SMTP probe never sends mail and never reports a blocked port as a
+  verdict.** `smtp.rs` stops after `STARTTLS`; a host it could not reach is
+  `unreachable`, and the audit check is then incomplete. Keep both.
+- **`/metrics` sits outside the route table**, like `/health`: it makes no
+  core call. It is key-only whatever `public` says, and its route label is
+  the matched pattern, never the raw path.
+- **`action.yml` is the GitHub Action** (repo root, composite). Inputs
+  reach its scripts as environment variables only — never interpolate
+  `${{ inputs.* }}` into a `run:` block.
 - Env vars are documented in one place: README → Configuration →
   Environment Variables. Add new ones there.
 
