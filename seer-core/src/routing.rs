@@ -456,7 +456,7 @@ struct Found {
 
 /// The MX or NS target hosts of `records`: lowercase, no trailing dot, MX
 /// in preference order. A null MX (`.`) names no host.
-fn role_hosts(records: &[DnsRecord]) -> Vec<String> {
+pub(crate) fn role_hosts(records: &[DnsRecord]) -> Vec<String> {
     let mut hosts: Vec<(u16, String)> = records
         .iter()
         .filter_map(|record| match &record.data {

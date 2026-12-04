@@ -25,6 +25,7 @@ pub mod config;
 pub mod confusables;
 pub mod contract;
 mod dates;
+pub mod dependencies;
 pub mod diff;
 pub mod dkim;
 pub mod dns;
@@ -78,6 +79,9 @@ pub use error::{ErrorCategory, Result, SeerError};
 pub use retry::{is_retryable, RetryExecutor, RetryPolicy};
 pub use validation::normalize_domain;
 
+pub use dependencies::{
+    check_dependencies, Dependency, DependencyReport, DependencyRole, DependencyState,
+};
 pub use dns::{
     AuthenticationTier, DnsComparator, DnsComparison, DnsFollower, DnsNameservers, DnsQueryResult,
     DnsRecord, DnsResolver, DnsStatus, DnsTrace, DnsTracer, DnssecChecker, DnssecReport,

@@ -7,6 +7,7 @@
 //! spec concurrently under one deadline; a spec still running at the
 //! deadline has each of its checks recorded as incomplete.
 
+mod dependencies;
 mod dkim;
 mod dns;
 mod email;
@@ -198,6 +199,7 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     tls::SPEC,
     dns::DNSSEC,
     dns::DELEGATION,
+    dependencies::SPEC,
     reputation::BLOCKLIST,
     reputation::RPKI,
     takeover::SPEC,
@@ -208,6 +210,7 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
 pub(crate) fn all_ids() -> Vec<&'static str> {
     let lists: &[&[&str]] = &[
         registration::IDS,
+        dependencies::IDS,
         reputation::IDS,
         email::IDS,
         dkim::IDS,
