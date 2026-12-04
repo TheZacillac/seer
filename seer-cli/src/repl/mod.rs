@@ -653,6 +653,8 @@ mod copy_tests {
                 lame: vec![],
                 warnings: vec![],
                 nameserver_addresses: vec![],
+                open_zone_transfer: vec![],
+                open_recursion: vec![],
             },
         )));
         let (text, msg) = repl.render_copy(&["json"]).expect("copyable");

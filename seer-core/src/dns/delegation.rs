@@ -23,6 +23,15 @@
 //! [`DelegationReport::shared_network`] can say when every nameserver sits
 //! in one routed network (RFC 2182 §3.1 asks for separate ones).
 //!
+//! Each server that answered is then asked two questions it should refuse
+//! ([`DelegationChecker::check`], step 5): a zone transfer (AXFR, over TCP)
+//! and a recursive query for a name it does not serve. One that hands
+//! over the zone is listed in [`DelegationReport::open_zone_transfer`]; one
+//! that resolves for strangers in [`DelegationReport::open_recursion`].
+//! Only the first message of a transfer is read, to see whether it began —
+//! the zone's contents are never kept. A probe with no usable answer says
+//! nothing either way.
+//!
 //! [`DelegationChecker::delegated_ns`] runs steps 1–2 only, on a shorter
 //! deadline: [`crate::SmartLookup`] uses it to cross-check a WHOIS-only
 //! result's nameservers ([`DnsNameservers`]), since some registries' WHOIS
@@ -66,11 +75,13 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use hickory_resolver::config::ResolverOpts;
+use hickory_resolver::config::{ConnectionConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError};
 use hickory_resolver::proto::op::ResponseCode;
-use hickory_resolver::proto::rr::{RData as HickoryRData, Record, RecordType as HickoryRecordType};
+use hickory_resolver::proto::rr::{
+    Name, RData as HickoryRData, Record, RecordType as HickoryRecordType,
+};
 use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
@@ -78,6 +89,7 @@ use tracing::{debug, instrument};
 use super::resolver::{
     apply_standard_opts, build_plain_resolver, fqdn, google_or_pinned, single_server_config,
 };
+use super::transport::Transport;
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
 use crate::validation::normalize_domain;
@@ -87,11 +99,12 @@ use crate::validation::normalize_domain;
 /// (`resolver::RESOLVER_SENDS`: once, and once more when that send times
 /// out, each under a full timeout) may take two: the parent NS lookup (2),
 /// then [`PARENT_SERVERS_WANTED`] parent servers that each answer only on
-/// the second send (3 each: lookup + query), then the concurrent probes (3).
+/// the second send (3 each: lookup + query), then the concurrent probes (3)
+/// and one more for the exposure probes that follow them (1).
 /// Without the bound, silent servers held the caller for up to 17 timeouts
 /// (85s at the default 5s): the parent phase is sequential over
 /// [`MAX_PARENT_SERVERS_TRIED`] servers.
-const CHECK_BUDGET_TIMEOUTS: u32 = 2 + 3 * PARENT_SERVERS_WANTED as u32 + 3;
+const CHECK_BUDGET_TIMEOUTS: u32 = 2 + 3 * PARENT_SERVERS_WANTED as u32 + 3 + 1;
 
 /// Overall deadline of [`DelegationChecker::delegated_ns`], in per-query
 /// timeouts. It is supplementary detail on a lookup, so it gets far less
@@ -180,6 +193,17 @@ pub struct DelegationReport {
     /// was not probed, has no entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nameserver_addresses: Vec<NsAddresses>,
+    /// Delegated servers that began a zone transfer (AXFR) for a stranger,
+    /// handing out every name in the zone. A server not listed refused, or
+    /// could not be asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_zone_transfer: Vec<String>,
+    /// Delegated servers that resolved a name outside their zones for a
+    /// stranger (an open resolver: usable for amplification attacks, and
+    /// its cache is exposed to poisoning). A server not listed refused, or
+    /// could not be asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_recursion: Vec<String>,
 }
 
 /// One delegated nameserver and the addresses it resolved to.
@@ -208,6 +232,28 @@ fn routed_prefix(ip: IpAddr) -> String {
 }
 
 impl DelegationReport {
+    /// Whether any delegated nameserver has an IPv6 address: `Some(false)`
+    /// when every one resolved and none has, so an IPv6-only resolver
+    /// cannot reach the zone at all. `None` when a server's addresses are
+    /// not known.
+    pub fn ipv6_reachable(&self) -> Option<bool> {
+        let any_v6 = self
+            .nameserver_addresses
+            .iter()
+            .any(|a| a.addresses.iter().any(IpAddr::is_ipv6));
+        let all_known = !self.delegated_ns.is_empty()
+            && self.delegated_ns.iter().all(|ns| {
+                self.nameserver_addresses
+                    .iter()
+                    .any(|a| &a.host == ns && !a.addresses.is_empty())
+            });
+        match (any_v6, all_known) {
+            (true, _) => Some(true),
+            (false, true) => Some(false),
+            (false, false) => None,
+        }
+    }
+
     /// The one routed network that holds every delegated nameserver — an
     /// IPv4 /24, an IPv6 /48, or one of each when every server has an
     /// address in both — or `None` when they are spread over more than one.
@@ -367,6 +413,25 @@ enum ProbeOutcome {
     Skipped(String),
 }
 
+impl ProbeOutcome {
+    /// True when the server sent a response of any kind, so it is there to
+    /// be asked more.
+    fn answered(&self) -> bool {
+        match self {
+            ProbeOutcome::Healthy(_) => true,
+            ProbeOutcome::Lame(kind, _) => *kind != LameKind::Unresponsive,
+            ProbeOutcome::Skipped(_) => false,
+        }
+    }
+}
+
+/// What one nameserver gave a stranger that it should have refused.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Exposure {
+    zone_transfer: bool,
+    recursion: bool,
+}
+
 /// Checks NS delegation health for a domain.
 ///
 /// Construct with [`DelegationChecker::new`] (defaults) or
@@ -380,6 +445,9 @@ pub struct DelegationChecker {
     /// resolve nameserver host addresses ("glue", loosely — resolution goes
     /// through recursion rather than the parent's additional section).
     recursive: TokioResolver,
+    /// Sends the exposure probes (AXFR, a recursive query) and returns each
+    /// server's response as sent.
+    transport: Transport,
     /// Test-only: pin the recursive resolver to a loopback mock.
     #[cfg(test)]
     recursive_upstream: Option<(IpAddr, u16)>,
@@ -421,6 +489,7 @@ impl DelegationChecker {
         Self {
             timeout: DEFAULT_DNS_TIMEOUT,
             recursive: build_recursive_resolver(DEFAULT_DNS_TIMEOUT, None),
+            transport: Transport::new(DEFAULT_DNS_TIMEOUT),
             #[cfg(test)]
             recursive_upstream: None,
             #[cfg(test)]
@@ -448,6 +517,7 @@ impl DelegationChecker {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.recursive = build_recursive_resolver(timeout, self.recursive_upstream());
+        self.transport = Transport::new(timeout);
         self
     }
 
@@ -712,6 +782,40 @@ impl DelegationChecker {
         }))
         .await;
 
+        // 5. Ask each server that answered for what it should refuse. Each
+        //    probe under the deadline: one cut off says nothing.
+        let exposures = futures::future::join_all(probe_hosts.iter().zip(&outcomes).map(
+            |(host, (addresses, outcome))| async {
+                if !outcome.answered() {
+                    return Exposure::default();
+                }
+                tokio::time::timeout_at(deadline, self.probe_exposure(host, addresses, &domain))
+                    .await
+                    .unwrap_or_default()
+            },
+        ))
+        .await;
+        let exposed = |pick: fn(&Exposure) -> bool| -> Vec<String> {
+            probe_hosts
+                .iter()
+                .zip(&exposures)
+                .filter(|(_, exposure)| pick(exposure))
+                .map(|(host, _)| host.clone())
+                .collect()
+        };
+        let open_zone_transfer = exposed(|e| e.zone_transfer);
+        let open_recursion = exposed(|e| e.recursion);
+        for host in &open_zone_transfer {
+            warnings.push(format!(
+                "{host} allows zone transfers (AXFR) to anyone — the whole zone can be listed"
+            ));
+        }
+        for host in &open_recursion {
+            warnings.push(format!(
+                "{host} answers recursive queries from anyone (an open resolver)"
+            ));
+        }
+
         let mut zone_ns: BTreeSet<String> = BTreeSet::new();
         let mut lame = Vec::new();
         let mut nameserver_addresses = Vec::new();
@@ -774,7 +878,62 @@ impl DelegationChecker {
             lame,
             warnings,
             nameserver_addresses,
+            open_zone_transfer,
+            open_recursion,
         })
+    }
+
+    /// Asks the server at `host` for a zone transfer and for a recursive
+    /// lookup, on the first of `ips` this host has a route to. Each is one
+    /// query; no answer, or an error, counts as "not open".
+    async fn probe_exposure(&self, host: &str, ips: &[IpAddr], domain: &str) -> Exposure {
+        let Ok(zone) = Name::from_ascii(fqdn(domain)) else {
+            return Exposure::default();
+        };
+        let port = self.direct_port(host);
+        let mut tcp = ConnectionConfig::tcp();
+        tcp.port = port;
+        let mut udp = ConnectionConfig::udp();
+        udp.port = port;
+        // AXFR has no meaning with RD; the recursion probe needs it set.
+        let transfer = self.transport.request(zone, HickoryRecordType::AXFR, false);
+        let recursive = self
+            .transport
+            .request(Name::root(), HickoryRecordType::NS, true);
+        for &ip in ips {
+            if self.simulated_no_route(ip) {
+                continue;
+            }
+            debug!(server = %host, %ip, "exposure probes");
+            let (transfer, recursive) = tokio::join!(
+                self.transport.exchange(ip, &tcp, &transfer),
+                self.transport.exchange(ip, &udp, &recursive),
+            );
+            let no_route = |r: &std::result::Result<_, NetError>| matches!(r, Err(NetError::Io(io)) if is_local_no_route(io));
+            if no_route(&transfer) && no_route(&recursive) {
+                continue;
+            }
+            return Exposure {
+                // A transfer starts with the zone's SOA (RFC 5936 §2.2).
+                zone_transfer: transfer.is_ok_and(|m| {
+                    m.metadata.response_code == ResponseCode::NoError
+                        && m.answers
+                            .first()
+                            .is_some_and(|r| r.record_type() == HickoryRecordType::SOA)
+                }),
+                // The root's NS set, relayed: recursion on offer (RA), an
+                // answer, and not from the server's own authority.
+                recursion: recursive.is_ok_and(|m| {
+                    m.metadata.recursion_available
+                        && !m.metadata.authoritative
+                        && m.metadata.response_code == ResponseCode::NoError
+                        && m.answers
+                            .iter()
+                            .any(|r| r.record_type() == HickoryRecordType::NS)
+                }),
+            };
+        }
+        Exposure::default()
     }
 
     /// Resolves a zone's NS set through the recursive resolver, returning
@@ -1545,6 +1704,74 @@ mod tests {
         assert_eq!(report.shared_network().as_deref(), Some("127.0.0.0/24"));
     }
 
+    /// A server that starts an AXFR for a stranger, or resolves the root's
+    /// NS set for one, is named; the one beside it that refuses is not.
+    #[tokio::test]
+    async fn open_zone_transfer_and_recursion_are_reported() {
+        use crate::dns::test_support::{soa_rdata, spawn_mock_dns_split};
+        let recursive = spawn_recursive_mock(&["ns1.seer.test", "ns2.seer.test"]).await;
+        let parent = spawn_parent_server(&["ns1.seer.test.", "ns2.seer.test."]).await;
+        let zone_ns = || {
+            MockReply::AuthoritativeAnswer(vec![
+                ns_rdata("ns1.seer.test."),
+                ns_rdata("ns2.seer.test."),
+            ])
+        };
+        // ns1: transfers over TCP, and relays the root NS set (RA, no AA).
+        let ns1 = spawn_mock_dns_split(
+            move |qname, qtype| match (qname, qtype) {
+                ("seer.test", HickoryRecordType::NS) => zone_ns(),
+                ("", HickoryRecordType::NS) => {
+                    MockReply::Answer(vec![ns_rdata("a.root-servers.net.")])
+                }
+                _ => MockReply::Rcode(ResponseCode::Refused),
+            },
+            |qname, qtype| match (qname, qtype) {
+                ("seer.test", HickoryRecordType::AXFR) => {
+                    MockReply::AuthoritativeAnswer(vec![soa_rdata("seer.test")])
+                }
+                _ => MockReply::Rcode(ResponseCode::Refused),
+            },
+        )
+        .await;
+        // ns2: refuses both.
+        let ns2 = spawn_mock_dns_split(
+            move |qname, qtype| match (qname, qtype) {
+                ("seer.test", HickoryRecordType::NS) => zone_ns(),
+                _ => MockReply::Rcode(ResponseCode::Refused),
+            },
+            |_, _| MockReply::Rcode(ResponseCode::Refused),
+        )
+        .await;
+
+        let report = checker(
+            recursive,
+            HashMap::from([
+                ("a.parent.test".to_string(), parent),
+                ("ns1.seer.test".to_string(), ns1),
+                ("ns2.seer.test".to_string(), ns2),
+            ]),
+        )
+        .check("seer.test")
+        .await
+        .unwrap();
+        assert!(report.in_sync, "{report:?}");
+        assert_eq!(report.open_zone_transfer, vec!["ns1.seer.test"]);
+        assert_eq!(report.open_recursion, vec!["ns1.seer.test"]);
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .filter(|w| w.contains("ns1.seer.test"))
+                .count(),
+            2,
+            "{:?}",
+            report.warnings
+        );
+        // Both resolved, to IPv4 only.
+        assert_eq!(report.ipv6_reachable(), Some(false));
+    }
+
     #[test]
     fn shared_network_needs_every_nameserver_in_one_routed_prefix() {
         let report = |servers: &[(&str, &[&str])]| DelegationReport {
@@ -1566,6 +1793,8 @@ mod tests {
                     addresses: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
                 })
                 .collect(),
+            open_zone_transfer: vec![],
+            open_recursion: vec![],
         };
         let shared = |servers: &[(&str, &[&str])]| report(servers).shared_network();
 
@@ -1891,7 +2120,7 @@ mod tests {
     /// kept.
     #[tokio::test]
     async fn the_check_is_held_to_one_deadline() {
-        assert_eq!(CHECK_BUDGET_TIMEOUTS, 11);
+        assert_eq!(CHECK_BUDGET_TIMEOUTS, 12);
         let recursive = spawn_recursive_mock(&["ns1.seer.test", "ns2.seer.test"]).await;
         let parent = spawn_parent_server(&["ns1.seer.test.", "ns2.seer.test."]).await;
         let ns1 = spawn_zone_server(&["ns1.seer.test.", "ns2.seer.test."]).await;

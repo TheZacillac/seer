@@ -11,6 +11,10 @@
 //! that gave no usable response may be dead or may be a lost probe, so it is
 //! Medium and never caps the grade.
 //!
+//! A nameserver that hands a stranger the zone (AXFR) or resolves for one
+//! (open recursion) is Medium; a zone no IPv6-only resolver can reach is
+//! Info, as most of the Internet still resolves over IPv4.
+//!
 //! Two or more nameservers inside one routed network
 //! (`DelegationReport::shared_network`) are one point of failure with
 //! extra names: Low, since the zone still resolves today.
@@ -49,6 +53,9 @@ pub(crate) const IDS: &[&str] = &[
     "dns.delegation.out-of-sync",
     "dns.ns.single",
     "dns.ns.same-network",
+    "dns.ns.open-transfer",
+    "dns.ns.open-recursion",
+    "dns.ns.no-ipv6",
 ];
 
 fn run_dnssec<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
@@ -226,6 +233,38 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
             .fix("Host at least one nameserver in a separate network (RFC 2182 §3.1), so one routing or provider failure cannot take the zone offline."),
         );
     }
+    if !r.open_zone_transfer.is_empty() {
+        out.push(
+            new(
+                "dns.ns.open-transfer",
+                Severity::Medium,
+                "Nameserver allows zone transfers to anyone",
+            )
+            .evidence(r.open_zone_transfer.join(", "))
+            .fix("Restrict AXFR to your secondary nameservers (by address or TSIG key): an open transfer lists every host in the zone."),
+        );
+    }
+    if !r.open_recursion.is_empty() {
+        out.push(
+            new(
+                "dns.ns.open-recursion",
+                Severity::Medium,
+                "Authoritative nameserver is an open resolver",
+            )
+            .evidence(r.open_recursion.join(", "))
+            .fix("Turn recursion off on the authoritative servers, or limit it to your own networks: open resolvers are used for amplification attacks."),
+        );
+    }
+    if r.ipv6_reachable() == Some(false) {
+        out.push(
+            new(
+                "dns.ns.no-ipv6",
+                Severity::Info,
+                "No nameserver has an IPv6 address",
+            )
+            .fix("Give at least one nameserver an AAAA record, so IPv6-only resolvers can reach the zone (RFC 3901)."),
+        );
+    }
     out
 }
 
@@ -265,8 +304,16 @@ mod tests {
             warnings: vec![],
             nameserver_addresses: vec![
                 ns_at("ns1.example.com", "192.0.2.53"),
-                ns_at("ns2.example.com", "198.51.100.53"),
+                NsAddresses {
+                    host: "ns2.example.com".into(),
+                    addresses: vec![
+                        "198.51.100.53".parse().unwrap(),
+                        "2001:db8::53".parse().unwrap(),
+                    ],
+                },
             ],
+            open_zone_transfer: vec![],
+            open_recursion: vec![],
         }
     }
     fn ns_at(host: &str, ip: &str) -> NsAddresses {
@@ -281,7 +328,8 @@ mod tests {
         let mut d = delegation();
         d.nameserver_addresses[1] = ns_at("ns2.example.com", "192.0.2.54");
         let f = assess_delegation("example.com", &d);
-        assert_eq!(ids(&f), vec!["dns.ns.same-network"]);
+        // Both are IPv4-only now, which is its own (Info) finding.
+        assert_eq!(ids(&f), vec!["dns.ns.same-network", "dns.ns.no-ipv6"]);
         assert_eq!(f[0].severity, Severity::Low);
         assert_eq!(f[0].evidence.as_deref(), Some("192.0.2.0/24"));
         assert!(IDS.contains(&f[0].id));
@@ -347,6 +395,30 @@ mod tests {
             Some("expires 2020-09-13T12:26:40Z")
         );
         assert!(f.iter().all(|f| IDS.contains(&f.id)));
+    }
+
+    #[test]
+    fn exposed_and_v4_only_nameservers() {
+        let mut d = delegation();
+        d.open_zone_transfer = vec!["ns1.example.com".into()];
+        d.open_recursion = vec!["ns2.example.com".into()];
+        let f = assess_delegation("example.com", &d);
+        assert_eq!(
+            ids(&f),
+            vec!["dns.ns.open-transfer", "dns.ns.open-recursion"]
+        );
+        assert_eq!(f[0].severity, Severity::Medium);
+        assert_eq!(f[1].evidence.as_deref(), Some("ns2.example.com"));
+
+        // Every nameserver known and IPv4-only: Info. One unknown: no claim.
+        let mut d = delegation();
+        d.nameserver_addresses[1] = ns_at("ns2.example.com", "198.51.100.53");
+        let f = assess_delegation("example.com", &d);
+        assert_eq!(ids(&f), vec!["dns.ns.no-ipv6"]);
+        assert_eq!(f[0].severity, Severity::Info);
+        assert!(IDS.contains(&f[0].id));
+        d.nameserver_addresses.truncate(1);
+        assert!(assess_delegation("example.com", &d).is_empty());
     }
 
     #[test]

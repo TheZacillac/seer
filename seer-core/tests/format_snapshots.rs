@@ -683,6 +683,8 @@ fn fixture_delegation_healthy() -> DelegationReport {
         lame: Vec::new(),
         warnings: Vec::new(),
         nameserver_addresses: Vec::new(),
+        open_zone_transfer: vec![],
+        open_recursion: vec![],
     }
 }
 
@@ -705,6 +707,8 @@ fn fixture_delegation_broken() -> DelegationReport {
         }],
         warnings: vec!["skipped parent server b.gtld-servers.net: could not resolve".into()],
         nameserver_addresses: Vec::new(),
+        open_zone_transfer: vec![],
+        open_recursion: vec![],
     }
 }
 

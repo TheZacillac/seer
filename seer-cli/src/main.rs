@@ -1807,6 +1807,8 @@ mod exit_code_tests {
                 lame,
                 warnings: vec![],
                 nameserver_addresses: vec![],
+                open_zone_transfer: vec![],
+                open_recursion: vec![],
             }))
         };
         let lame = || {
