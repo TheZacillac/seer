@@ -1277,11 +1277,11 @@ mod _seer {
     #[pymodule_export]
     use super::{
         _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, all_tlds, audit,
-        availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup, bulk_propagation,
-        bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message, confusables,
-        contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
+        availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup,
+        bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message,
+        confusables, contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
         error_status_table, headers, info, lookup, nameserver_target, normalize_host, posture,
-        propagation, rdap_asn, routing, rdap_auto, rdap_domain, rdap_ip, record_types, ssl, status,
+        propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip, record_types, routing, ssl, status,
         subdomains, subdomains_classify, takeover, tld_info, validate_public_host, whois,
     };
 

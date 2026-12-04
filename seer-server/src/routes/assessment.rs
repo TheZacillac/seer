@@ -69,6 +69,30 @@ pub async fn caa(call: Call, PathParams(domain): PathParams<String>) -> Result<R
     call.respond(&[&host], call.state.core.caa(&domain)).await
 }
 
+/// `GET /blocklist/{domain}`: the domain, its web addresses and its mail
+/// hosts against the DNS blocklists.
+pub async fn blocklist(
+    call: Call,
+    PathParams(domain): PathParams<String>,
+) -> Result<Response, ApiError> {
+    edge::domain(&domain)?;
+    let name = normalize_domain(&domain)?;
+    call.respond(&[&name], call.state.core.blocklist(&domain))
+        .await
+}
+
+/// `GET /routing/{domain}`: origin AS, announced prefix and RPKI validity
+/// of the domain's web, mail and nameserver addresses.
+pub async fn routing(
+    call: Call,
+    PathParams(domain): PathParams<String>,
+) -> Result<Response, ApiError> {
+    edge::domain(&domain)?;
+    let name = normalize_domain(&domain)?;
+    call.respond(&[&name], call.state.core.routing(&domain))
+        .await
+}
+
 /// `GET /posture/{domain}`: SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE.
 pub async fn posture(
     call: Call,
