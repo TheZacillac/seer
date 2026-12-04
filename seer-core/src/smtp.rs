@@ -1,0 +1,711 @@
+//! SMTP transport security of a domain's mail hosts, as a sender sees it.
+//!
+//! [`SmtpProber::probe`] connects to each MX host on port 25, reads the
+//! banner, sends `EHLO` and — when the host offers it — `STARTTLS`, then
+//! inspects the certificate the host presents. It never sends `MAIL FROM`:
+//! no message is offered and none can be delivered.
+//!
+//! What the host presents is then held against what the domain publishes:
+//!
+//! * the MTA-STS policy file (RFC 8461), fetched from
+//!   `https://mta-sts.<domain>/.well-known/mta-sts.txt` when the domain has
+//!   an `_mta-sts` record — is each MX host one the policy names?
+//! * the host's `_25._tcp` TLSA records (RFC 7672) — does one match the
+//!   certificate?
+//!
+//! Many networks block outbound port 25. A host that could not be reached
+//! is [`SmtpState::Unreachable`], which says nothing about the host; it is
+//! never reported as "no STARTTLS".
+//!
+//! Like the other probes, nothing here retries: each host is connected to
+//! once (across its addresses, IPv4 first), under one deadline.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use futures::future::join_all;
+use hickory_resolver::proto::dnssec::crypto::Digest;
+use hickory_resolver::proto::dnssec::DigestType;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use x509_parser::prelude::{FromDer, X509Certificate};
+
+use crate::config::SeerConfig;
+use crate::dns::DnsResolver;
+use crate::error::{Result, SeerError};
+use crate::http::GuardedFetcher;
+use crate::net::{connect_any, resolve_public_host, ConnectError};
+use crate::posture::{lookup_email_posture, MailExchangers, PostureVerdict, TlsaRecord};
+use crate::tls::PresentedChain;
+use crate::validation::normalize_domain;
+
+/// The SMTP port mail is relayed on.
+const SMTP_PORT: u16 = 25;
+/// Mail hosts probed per domain, in preference order.
+const MAX_HOSTS: usize = 5;
+/// Longest reply line read (RFC 5321 allows 512 octets).
+const MAX_LINE: usize = 1024;
+/// Most lines read of one reply.
+const MAX_REPLY_LINES: usize = 64;
+/// The name given in `EHLO`. `.invalid` can never be a real host.
+const EHLO_NAME: &str = "probe.seer.invalid";
+/// Largest MTA-STS policy read (RFC 8461 §3.2 suggests 64 kB).
+const MAX_POLICY_BYTES: usize = 64 * 1024;
+
+/// What happened when a mail host was asked for `STARTTLS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SmtpState {
+    /// The host upgraded the connection; `tls` describes the certificate.
+    Starttls,
+    /// The host answered and does not offer `STARTTLS`.
+    NoStarttls,
+    /// The host could not be reached on port 25 from here. Not a verdict.
+    Unreachable,
+    /// The host answered, but not in a way the probe could follow.
+    Failed,
+}
+
+impl SmtpState {
+    /// The serde name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SmtpState::Starttls => "starttls",
+            SmtpState::NoStarttls => "no-starttls",
+            SmtpState::Unreachable => "unreachable",
+            SmtpState::Failed => "failed",
+        }
+    }
+}
+
+/// The certificate a mail host presented after `STARTTLS`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmtpTls {
+    /// Negotiated protocol version, e.g. `TLSv1.3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// Untrusted text.
+    pub subject: String,
+    /// Untrusted text.
+    pub issuer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_until_expiry: Option<i64>,
+    /// Now is inside the certificate's validity window.
+    pub date_valid: bool,
+    /// The certificate names the MX host (RFC 6125). Chain trust is not
+    /// verified, as in `seer ssl`.
+    pub hostname_match: bool,
+    /// Whether one of the host's `_25._tcp` TLSA records matches what was
+    /// presented. `None` when the host has none, or only trust-anchor
+    /// records whose anchor was not in the presented chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dane_match: Option<bool>,
+}
+
+/// One mail host's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmtpHost {
+    pub host: String,
+    pub state: SmtpState,
+    /// Why, for `unreachable` and `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The greeting line (untrusted text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<SmtpTls>,
+    /// Whether the MTA-STS policy names this host. `None` without a policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mta_sts_match: Option<bool>,
+}
+
+/// A domain's MTA-STS policy file (RFC 8461 §3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MtaStsFile {
+    /// `enforce`, `testing` or `none`.
+    pub mode: String,
+    /// The `mx:` patterns, lowercase.
+    pub mx: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u64>,
+}
+
+impl MtaStsFile {
+    /// Parses a policy body. `None` unless it is `version: STSv1` with a
+    /// mode. Pure.
+    pub fn parse(body: &str) -> Option<Self> {
+        let mut version = false;
+        let mut mode = None;
+        let mut mx = Vec::new();
+        let mut max_age = None;
+        for line in body.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim().to_ascii_lowercase().as_str() {
+                "version" => version = value == "STSv1",
+                "mode" => mode = Some(value.to_ascii_lowercase()),
+                "mx" => mx.push(value.trim_end_matches('.').to_ascii_lowercase()),
+                "max_age" => max_age = value.parse().ok(),
+                _ => {}
+            }
+        }
+        let mode = mode.filter(|m| matches!(m.as_str(), "enforce" | "testing" | "none"))?;
+        version.then_some(Self { mode, mx, max_age })
+    }
+
+    /// Whether the policy names `host`: an exact name, or `*.example.com`
+    /// for exactly one label in front (RFC 8461 §4.1).
+    pub fn names(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.mx
+            .iter()
+            .any(|pattern| match pattern.strip_prefix("*.") {
+                Some(suffix) => host
+                    .split_once('.')
+                    .is_some_and(|(label, rest)| !label.is_empty() && rest == suffix),
+                None => *pattern == host,
+            })
+    }
+
+    /// The mode is `enforce`: senders refuse a host that fails the policy.
+    pub fn enforced(&self) -> bool {
+        self.mode == "enforce"
+    }
+}
+
+/// The SMTP view of one domain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmtpReport {
+    /// The checked domain (normalized).
+    pub domain: String,
+    /// The mail hosts probed, in MX preference order. Empty when the domain
+    /// takes no mail or its MX set could not be read (see `notes`).
+    pub hosts: Vec<SmtpHost>,
+    /// The MTA-STS policy file, when the domain publishes a usable one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mta_sts: Option<MtaStsFile>,
+    /// True when no host could be reached on port 25: the network this ran
+    /// from most likely blocks it, and the report says nothing.
+    pub blocked: bool,
+    /// Advisory notes (hosts left out, lookups that failed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Probes mail hosts over SMTP. Build once and reuse.
+#[derive(Debug, Clone)]
+pub struct SmtpProber {
+    dns: DnsResolver,
+    timeout: Duration,
+}
+
+impl Default for SmtpProber {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SmtpProber {
+    /// A prober with default settings.
+    pub fn new() -> Self {
+        Self::from_config(&SeerConfig::default())
+    }
+
+    /// A prober using the configured resolver and the HTTP/TLS timeout
+    /// (`timeouts.http_secs`), which bounds the connect, each reply and the
+    /// handshake.
+    pub fn from_config(config: &SeerConfig) -> Self {
+        Self {
+            dns: DnsResolver::from_config(config),
+            timeout: config.http_timeout(),
+        }
+    }
+
+    /// Probes every mail host of `domain` (at most five).
+    ///
+    /// # Errors
+    /// Only for a domain that fails normalization. A host that cannot be
+    /// reached, or a lookup that fails, is reported inside the
+    /// [`SmtpReport`].
+    pub async fn probe(&self, domain: &str) -> Result<SmtpReport> {
+        let domain = normalize_domain(domain)?;
+        let posture = lookup_email_posture(&self.dns, &domain, None).await?;
+        let mut notes = Vec::new();
+        let mut hosts: Vec<String> = match &posture.mx {
+            MailExchangers::Hosts(hosts) => hosts.clone(),
+            MailExchangers::Null => {
+                notes.push("Null MX: the domain accepts no mail.".to_string());
+                Vec::new()
+            }
+            MailExchangers::Absent => {
+                notes.push("No MX records.".to_string());
+                Vec::new()
+            }
+            MailExchangers::Unknown => {
+                notes.push("The MX lookup failed.".to_string());
+                Vec::new()
+            }
+        };
+        if hosts.len() > MAX_HOSTS {
+            notes.push(format!(
+                "{} mail hosts; the first {MAX_HOSTS} were probed.",
+                hosts.len()
+            ));
+            hosts.truncate(MAX_HOSTS);
+        }
+
+        let mta_sts = if posture.mta_sts.verdict == PostureVerdict::Present {
+            match self.fetch_policy(&domain).await {
+                Ok(policy) => policy,
+                Err(e) => {
+                    notes.push(format!(
+                        "The MTA-STS policy file could not be read: {}",
+                        e.sanitized_message()
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let probes = hosts.iter().map(|host| async {
+            let addrs = match resolve_public_host(host, SMTP_PORT).await {
+                Ok(addrs) => addrs,
+                Err(e) => {
+                    return unanswered(host, SmtpState::Failed, e.sanitized_message());
+                }
+            };
+            converse(host, &addrs, self.timeout, &posture.dane.records).await
+        });
+        let mut hosts = join_all(probes).await;
+        if let Some(policy) = &mta_sts {
+            for host in &mut hosts {
+                host.mta_sts_match = Some(policy.names(&host.host));
+            }
+        }
+        let blocked = !hosts.is_empty() && hosts.iter().all(|h| h.state == SmtpState::Unreachable);
+        if blocked {
+            notes.push(
+                "No mail host could be reached on port 25. Many networks block it; this says \
+                 nothing about the hosts."
+                    .to_string(),
+            );
+        }
+        Ok(SmtpReport {
+            domain,
+            hosts,
+            mta_sts,
+            blocked,
+            notes,
+        })
+    }
+
+    /// Fetches and parses the MTA-STS policy. `Ok(None)` when the host
+    /// answers with something that is not a policy.
+    async fn fetch_policy(&self, domain: &str) -> Result<Option<MtaStsFile>> {
+        let url = format!("https://mta-sts.{domain}/.well-known/mta-sts.txt");
+        let response = GuardedFetcher::new()
+            .with_timeout(self.timeout)
+            .with_max_body(MAX_POLICY_BYTES)
+            .get(&url)
+            .await?;
+        if response.head.status != 200 {
+            return Err(SeerError::HttpError(format!(
+                "HTTP {} for the MTA-STS policy",
+                response.head.status
+            )));
+        }
+        Ok(MtaStsFile::parse(&response.body))
+    }
+}
+
+fn unanswered(host: &str, state: SmtpState, detail: String) -> SmtpHost {
+    SmtpHost {
+        host: host.to_string(),
+        state,
+        detail: Some(detail),
+        banner: None,
+        tls: None,
+        mta_sts_match: None,
+    }
+}
+
+/// One SMTP reply: the code and the text of each line.
+struct Reply {
+    code: u16,
+    lines: Vec<String>,
+}
+
+/// Reads one (possibly multi-line) reply, each line bounded in length and
+/// in time.
+async fn read_reply(
+    reader: &mut BufReader<TcpStream>,
+    timeout: Duration,
+) -> std::result::Result<Reply, String> {
+    let mut lines = Vec::new();
+    loop {
+        if lines.len() >= MAX_REPLY_LINES {
+            return Err("reply too long".to_string());
+        }
+        let mut raw = Vec::new();
+        let read = tokio::time::timeout(timeout, async {
+            let mut limited = tokio::io::AsyncReadExt::take(&mut *reader, MAX_LINE as u64);
+            limited.read_until(b'\n', &mut raw).await
+        })
+        .await
+        .map_err(|_| "timed out waiting for a reply".to_string())?
+        .map_err(|e| format!("read failed: {e}"))?;
+        if read == 0 {
+            return Err("connection closed".to_string());
+        }
+        if !raw.ends_with(b"\n") {
+            return Err("reply line too long".to_string());
+        }
+        let line = String::from_utf8_lossy(&raw);
+        let line = line.trim_end_matches(['\r', '\n']);
+        let (Some(code), Some(text)) = (line.get(..3), line.get(3..)) else {
+            return Err("malformed reply".to_string());
+        };
+        let code: u16 = code.parse().map_err(|_| "malformed reply".to_string())?;
+        let last = !text.starts_with('-');
+        lines.push(text.get(1..).unwrap_or("").to_string());
+        if last {
+            return Ok(Reply { code, lines });
+        }
+    }
+}
+
+async fn send(
+    reader: &mut BufReader<TcpStream>,
+    command: &str,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    // One write: a command split across segments trips strict servers.
+    let line = format!("{command}\r\n");
+    tokio::time::timeout(timeout, reader.get_mut().write_all(line.as_bytes()))
+        .await
+        .map_err(|_| "timed out sending a command".to_string())?
+        .map_err(|e| format!("write failed: {e}"))
+}
+
+/// The conversation with one host over its vetted `addrs`.
+async fn converse(
+    host: &str,
+    addrs: &[SocketAddr],
+    timeout: Duration,
+    tlsa: &[TlsaRecord],
+) -> SmtpHost {
+    let tcp = match connect_any(addrs, timeout, TcpStream::connect).await {
+        Ok(tcp) => tcp,
+        Err(ConnectError::TimedOut) => {
+            return unanswered(host, SmtpState::Unreachable, "connection timed out".into());
+        }
+        Err(ConnectError::Io(e)) => {
+            return unanswered(
+                host,
+                SmtpState::Unreachable,
+                format!("connection failed: {e}"),
+            );
+        }
+    };
+    let mut reader = BufReader::new(tcp);
+    let mut answer = unanswered(host, SmtpState::Failed, String::new());
+    let outcome: std::result::Result<Option<PresentedChain>, String> = async {
+        let greeting = read_reply(&mut reader, timeout).await?;
+        answer.banner = greeting.lines.first().cloned();
+        if greeting.code != 220 {
+            return Err(format!("greeting was {}", greeting.code));
+        }
+        send(&mut reader, &format!("EHLO {EHLO_NAME}"), timeout).await?;
+        let hello = read_reply(&mut reader, timeout).await?;
+        if hello.code != 250 {
+            return Err(format!("EHLO answered {}", hello.code));
+        }
+        let offered = hello
+            .lines
+            .iter()
+            .any(|l| l.trim().eq_ignore_ascii_case("STARTTLS"));
+        if !offered {
+            // Best effort: the host has its answer either way.
+            let _ = send(&mut reader, "QUIT", timeout).await;
+            return Ok(None);
+        }
+        send(&mut reader, "STARTTLS", timeout).await?;
+        let go = read_reply(&mut reader, timeout).await?;
+        if go.code != 220 {
+            return Err(format!("STARTTLS answered {}", go.code));
+        }
+        // The host now waits for the ClientHello: nothing is buffered.
+        let tcp = reader.into_inner();
+        crate::tls::inspect_stream(host, tcp, timeout, SeerError::SslError)
+            .await
+            .map(Some)
+            .map_err(|e| e.sanitized_message())
+    }
+    .await;
+    match outcome {
+        Ok(None) => {
+            answer.state = SmtpState::NoStarttls;
+            answer.detail = None;
+        }
+        Ok(Some(presented)) => match describe(host, &presented, tlsa) {
+            Ok(tls) => {
+                answer.state = SmtpState::Starttls;
+                answer.detail = None;
+                answer.tls = Some(tls);
+            }
+            Err(e) => answer.detail = Some(e),
+        },
+        Err(e) => answer.detail = Some(e),
+    }
+    answer
+}
+
+/// Projects the presented chain into the report. Pure.
+fn describe(
+    host: &str,
+    presented: &PresentedChain,
+    tlsa: &[TlsaRecord],
+) -> std::result::Result<SmtpTls, String> {
+    let (_, leaf) = X509Certificate::from_der(&presented.leaf)
+        .map_err(|e| format!("unreadable certificate: {e}"))?;
+    let now = Timestamp::now();
+    let window = crate::tls::validity_window(&leaf);
+    Ok(SmtpTls {
+        protocol: presented.protocol.clone(),
+        subject: leaf.subject().to_string(),
+        issuer: leaf.issuer().to_string(),
+        valid_until: window.map(|(_, until)| until),
+        days_until_expiry: window.map(|(_, until)| crate::dates::days_until(until, now)),
+        date_valid: window.is_some_and(|(from, until)| now >= from && now <= until),
+        hostname_match: crate::tls::cert_matches_host(&leaf, host),
+        dane_match: dane_match(host, presented, tlsa),
+    })
+}
+
+/// Whether a TLSA record of `host`'s SMTP scope matches the presented
+/// chain (RFC 6698 §2.1). End-entity records (usage 1, 3) are held against
+/// the leaf, trust-anchor records (0, 2) against the rest of the chain.
+/// Exact and SHA-256 records are compared; SHA-512 ones are left out. Pure.
+fn dane_match(host: &str, presented: &PresentedChain, tlsa: &[TlsaRecord]) -> Option<bool> {
+    let scope = format!("_25._tcp.{host}");
+    let records: Vec<&TlsaRecord> = tlsa
+        .iter()
+        .filter(|r| r.scope.trim_end_matches('.').eq_ignore_ascii_case(&scope))
+        .collect();
+    if records.is_empty() {
+        return None;
+    }
+    let matches = |record: &TlsaRecord, der: &[u8]| -> bool {
+        let Ok((_, cert)) = X509Certificate::from_der(der) else {
+            return false;
+        };
+        let selected: &[u8] = match record.selector {
+            0 => der,
+            1 => cert.public_key().raw,
+            _ => return false,
+        };
+        let digest = match record.matching {
+            0 => selected.to_vec(),
+            1 => match Digest::new(selected, DigestType::SHA256) {
+                Ok(d) => d.as_ref().to_vec(),
+                Err(_) => return false,
+            },
+            _ => return false,
+        };
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let published: String = record
+            .cert_data
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        hex.eq_ignore_ascii_case(&published)
+    };
+    let mut end_entity = false;
+    // Matching type 2 (SHA-512) cannot be computed with the hashes in the
+    // tree, so such a record is neither a match nor a mismatch.
+    for record in records.iter().filter(|r| r.matching < 2) {
+        let hit = match record.cert_usage {
+            1 | 3 => {
+                end_entity = true;
+                matches(record, &presented.leaf)
+            }
+            0 | 2 => presented.intermediates.iter().any(|c| matches(record, c)),
+            _ => false,
+        };
+        if hit {
+            return Some(true);
+        }
+    }
+    // A trust anchor is often left out of the chain: no match is not a
+    // mismatch unless an end-entity record was there to compare.
+    end_entity.then_some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tls::test_support::{acceptor, cert, LEAF_DER};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// A one-connection SMTP server: greets, answers `EHLO` with
+    /// `capabilities`, and upgrades on `STARTTLS` when `starttls`.
+    async fn smtp_server(capabilities: &'static [&'static str], starttls: bool) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            tcp.write_all(b"220 mx.chain.test ESMTP ready\r\n")
+                .await
+                .unwrap();
+            let mut buf = [0u8; 512];
+            let n = tcp.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"EHLO probe.seer.invalid\r\n"));
+            let mut reply = String::from("250-mx.chain.test\r\n");
+            for (i, cap) in capabilities.iter().enumerate() {
+                let sep = if i + 1 == capabilities.len() {
+                    ' '
+                } else {
+                    '-'
+                };
+                reply.push_str(&format!("250{sep}{cap}\r\n"));
+            }
+            tcp.write_all(reply.as_bytes()).await.unwrap();
+            let n = tcp.read(&mut buf).await.unwrap();
+            if !starttls {
+                assert!(buf[..n].starts_with(b"QUIT"));
+                return;
+            }
+            assert!(buf[..n].starts_with(b"STARTTLS\r\n"));
+            tcp.write_all(b"220 go ahead\r\n").await.unwrap();
+            let _ = acceptor(&[LEAF_DER]).accept(tcp).await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_host_offering_starttls_is_upgraded_and_its_certificate_read() {
+        let addr = smtp_server(&["PIPELINING", "starttls", "8BITMIME"], true).await;
+        let host = converse("chain.test", &[addr], TIMEOUT, &[]).await;
+        assert_eq!(host.state, SmtpState::Starttls, "{host:?}");
+        assert_eq!(host.banner.as_deref(), Some("mx.chain.test ESMTP ready"));
+        let tls = host.tls.expect("certificate");
+        assert!(tls.hostname_match && tls.date_valid);
+        assert!(tls.subject.contains("chain.test"));
+        assert_eq!(tls.dane_match, None);
+    }
+
+    #[tokio::test]
+    async fn a_host_without_starttls_is_reported_as_such() {
+        let addr = smtp_server(&["PIPELINING", "8BITMIME"], false).await;
+        let host = converse("chain.test", &[addr], TIMEOUT, &[]).await;
+        assert_eq!(host.state, SmtpState::NoStarttls);
+        assert!(host.tls.is_none() && host.detail.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_unreachable_not_a_verdict() {
+        // Bind, note the port, and drop the listener: nothing answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let host = converse("chain.test", &[addr], TIMEOUT, &[]).await;
+        assert_eq!(host.state, SmtpState::Unreachable);
+        assert!(host.detail.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_host_that_does_not_speak_smtp_fails_without_hanging() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let _ = tcp.write_all(b"554 go away\r\n").await;
+        });
+        let host = converse("chain.test", &[addr], TIMEOUT, &[]).await;
+        assert_eq!(host.state, SmtpState::Failed);
+        assert_eq!(host.detail.as_deref(), Some("greeting was 554"));
+    }
+
+    fn tlsa(usage: u8, selector: u8, matching: u8, data: &str) -> TlsaRecord {
+        TlsaRecord {
+            scope: "_25._tcp.chain.test".to_string(),
+            cert_usage: usage,
+            selector,
+            matching,
+            cert_data: data.to_string(),
+        }
+    }
+
+    #[test]
+    fn tlsa_records_are_held_against_the_presented_certificate() {
+        let leaf = cert(LEAF_DER);
+        let presented = PresentedChain {
+            leaf: leaf.clone(),
+            intermediates: vec![],
+            protocol: None,
+            ocsp_stapled: false,
+        };
+        let sha256 = |bytes: &[u8]| -> String {
+            Digest::new(bytes, DigestType::SHA256)
+                .unwrap()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let (_, parsed) = X509Certificate::from_der(&leaf).unwrap();
+        let spki = sha256(parsed.public_key().raw);
+        let full = sha256(&leaf);
+
+        // DANE-EE over the key (3 1 1), the common form; case-insensitive.
+        let good = [tlsa(3, 1, 1, &spki.to_uppercase())];
+        assert_eq!(dane_match("chain.test", &presented, &good), Some(true));
+        // Over the whole certificate (3 0 1).
+        let whole = [tlsa(3, 0, 1, &full)];
+        assert_eq!(dane_match("chain.test", &presented, &whole), Some(true));
+        // A record for another key: a mismatch senders act on.
+        let stale = [tlsa(3, 1, 1, &"00".repeat(32))];
+        assert_eq!(dane_match("chain.test", &presented, &stale), Some(false));
+        // One good record among stale ones is enough (key rollover).
+        let rollover = [tlsa(3, 1, 1, &"00".repeat(32)), tlsa(3, 1, 1, &spki)];
+        assert_eq!(dane_match("chain.test", &presented, &rollover), Some(true));
+        // Only a trust-anchor record, anchor not presented: not known.
+        let anchor = [tlsa(2, 1, 1, &"00".repeat(32))];
+        assert_eq!(dane_match("chain.test", &presented, &anchor), None);
+        // Records of another host do not apply.
+        assert_eq!(dane_match("other.test", &presented, &good), None);
+    }
+
+    #[test]
+    fn the_policy_file_is_parsed_and_matched_by_label() {
+        let policy = MtaStsFile::parse(
+            "version: STSv1\r\nmode: Enforce\r\nmx: mail.example.com\r\nmx: *.mx.example.net.\r\nmax_age: 604800\r\n",
+        )
+        .expect("policy");
+        assert!(policy.enforced());
+        assert_eq!(policy.max_age, Some(604_800));
+        assert!(policy.names("mail.example.com"));
+        assert!(policy.names("A.mx.example.net."));
+        // A wildcard stands for one label, not two and not none.
+        assert!(!policy.names("a.b.mx.example.net"));
+        assert!(!policy.names("mx.example.net"));
+        assert!(!policy.names("evil.example.com"));
+
+        // Not a policy: no version, or a mode nobody defined.
+        assert_eq!(MtaStsFile::parse("mode: enforce\nmx: a.example\n"), None);
+        assert_eq!(MtaStsFile::parse("version: STSv1\nmode: strict\n"), None);
+        assert_eq!(MtaStsFile::parse("<html>not found</html>"), None);
+    }
+}

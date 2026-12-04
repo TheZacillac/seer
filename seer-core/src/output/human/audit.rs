@@ -1,7 +1,9 @@
 //! Human (colored) renderer for the security audit.
 
 use super::{sanitize_line, HumanFormatter};
-use crate::audit::{AuditReport, Category, CategoryState, CheckStatus, Severity};
+use crate::audit::{
+    AuditReport, AuditSummary, Category, CategoryState, CheckStatus, EstateReport, Severity,
+};
 use crate::grade::Letter;
 use crate::output::audit_gate;
 
@@ -22,6 +24,95 @@ impl HumanFormatter {
             Severity::Medium => self.warning(&label),
             Severity::Low | Severity::Info => self.dim(&label),
         }
+    }
+
+    /// `B (84/100)  1 high, 2 medium`, or why there is no grade.
+    fn summary_line(&self, s: &AuditSummary) -> String {
+        let grade = match (s.grade, s.score) {
+            (Some(letter), Some(score)) => format!("{} ({score}/100)", self.letter(letter)),
+            _ => self.dim("not graded"),
+        };
+        let counts: Vec<String> = [
+            (s.critical, "critical"),
+            (s.high, "high"),
+            (s.medium, "medium"),
+            (s.low, "low"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, label)| format!("{n} {label}"))
+        .collect();
+        let counts = if counts.is_empty() {
+            self.dim("no findings above info")
+        } else {
+            counts.join(", ")
+        };
+        let partial = if s.complete { "" } else { "  (incomplete)" };
+        format!("{grade}  {counts}{partial}")
+    }
+
+    pub(super) fn format_estate(&self, report: &EstateReport) -> String {
+        let mut out =
+            vec![self.header(&format!("Estate audit: {}", sanitize_line(&report.domain)))];
+        let worst = report
+            .worst
+            .map_or_else(|| self.dim("not graded"), |l| self.letter(l));
+        let verdict = if report.passed {
+            self.success("passed")
+        } else {
+            self.error("failed")
+        };
+        let mut rows = self.rows(&mut out, "");
+        rows.kv("Worst grade", worst);
+        rows.kv("Gate", verdict);
+        rows.kv(
+            "Hosts",
+            format!(
+                "{} audited beside the domain ({} live of {} in the certificate logs)",
+                report.hosts.len(),
+                report.hosts_live,
+                report.hosts_found
+            ),
+        );
+        if !report.complete {
+            rows.kv(
+                "Completeness",
+                self.warning("incomplete — some checks or hosts did not finish"),
+            );
+        }
+        if report.truncated {
+            rows.kv("Coverage", self.warning("partial — see notes"));
+        }
+
+        out.push(String::new());
+        out.push(self.label("Hosts"));
+        let mut rows = self.rows(&mut out, "  ");
+        rows.kv(&report.apex.domain, self.summary_line(&report.apex));
+        for host in &report.hosts {
+            rows.kv(&host.domain, self.summary_line(host));
+        }
+
+        if !report.findings.is_empty() {
+            out.push(String::new());
+            out.push(self.label("Findings"));
+            for f in &report.findings {
+                out.push(format!(
+                    "  {} {} {}",
+                    self.severity(f.severity),
+                    sanitize_line(&f.title),
+                    self.dim(&format!("[{}]", f.id))
+                ));
+                let hosts: Vec<String> = f.hosts.iter().map(|h| sanitize_line(h)).collect();
+                out.push(format!("      {}", self.dim(&hosts.join(", "))));
+            }
+        }
+        if !report.notes.is_empty() {
+            out.push(String::new());
+            for note in &report.notes {
+                out.push(format!("  {}", self.dim(&sanitize_line(note))));
+            }
+        }
+        out.join("\n")
     }
 
     pub(super) fn format_audit(&self, report: &AuditReport) -> String {

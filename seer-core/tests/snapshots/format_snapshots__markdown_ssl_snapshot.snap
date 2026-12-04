@@ -1,6 +1,5 @@
 ---
 source: seer-core/tests/format_snapshots.rs
-assertion_line: 548
 expression: markdown ().format_ssl (& fixture_ssl_report_with_warnings())
 ---
 ## SSL Report: example.com
@@ -10,6 +9,8 @@ expression: markdown ().format_ssl (& fixture_ssl_report_with_warnings())
 - **Days Until Expiry**: expires in [N] days
 - **Protocol**: TLSv1.3
 - **Legacy TLS**: accepts TLSv1.0, TLSv1.1 (deprecated)
+- **Weak ciphers**: accepts TLS_RSA_WITH_3DES_EDE_CBC_SHA
+- **OCSP stapling**: no
 - **SANs**: `example.com`, `www.example.com`
 
 ### Warnings

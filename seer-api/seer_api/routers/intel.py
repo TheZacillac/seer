@@ -15,7 +15,9 @@ second check here would add nothing but its own TOCTOU window. (``ssl`` and
 targets.)
 """
 
-from fastapi import APIRouter, Query, Request
+from typing import Literal
+
+from fastapi import APIRouter, Query, Request, Response
 
 import seer
 from seer_api._contract import (
@@ -163,6 +165,72 @@ async def caa(request: Request, domain: Domain):
     return await as_http(run_seer(seer.caa, domain), "CAA lookup failed")
 
 
+# --- blocklist -----------------------------------------------------------
+
+blocklist_router = APIRouter()
+
+
+@blocklist_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def blocklist(request: Request, domain: Domain):
+    """DNS blocklist check for the domain, its web addresses and its mail
+    hosts. A list that refused the query is reported as unavailable."""
+    return await as_http(run_seer(seer.blocklist, domain), "Blocklist check failed")
+
+
+# --- routing -------------------------------------------------------------
+
+routing_router = APIRouter()
+
+
+@routing_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def routing(request: Request, domain: Domain):
+    """Origin AS, announced prefix and RPKI validity for the domain's web,
+    mail and nameserver addresses."""
+    return await as_http(run_seer(seer.routing, domain), "Routing lookup failed")
+
+
+# --- abuse, parked, stack, svcb -------------------------------------------
+
+abuse_router = APIRouter()
+parked_router = APIRouter()
+stack_router = APIRouter()
+svcb_router = APIRouter()
+
+
+@abuse_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def abuse(request: Request, domain: Domain):
+    """Who to report a domain to: the registrar's abuse contact and the
+    networks behind its web address, first nameserver and first mail host."""
+    return await as_http(run_seer(seer.abuse, domain), "Abuse contact lookup failed")
+
+
+@parked_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def parked(request: Request, domain: Domain):
+    """Classify a domain as for sale, parked, redirecting or live, with the
+    evidence behind the verdict."""
+    return await as_http(run_seer(seer.parked, domain), "Parking check failed")
+
+
+@stack_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def stack(request: Request, domain: Domain):
+    """The providers behind a domain's DNS, mail and web, from its host
+    names and the networks announcing its addresses."""
+    return await as_http(run_seer(seer.stack, domain), "Provider lookup failed")
+
+
+@svcb_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def svcb(request: Request, domain: Domain):
+    """A host's HTTPS (SVCB) records and Alt-Svc header, and whether HTTP/3
+    and ECH are advertised."""
+    return await as_http(run_seer(seer.https_service, domain), "HTTPS record lookup failed")
+
+
 # --- posture -------------------------------------------------------------
 
 posture_router = APIRouter()
@@ -196,20 +264,56 @@ async def headers(request: Request, domain: Domain):
 
 # --- audit ---------------------------------------------------------------
 
+# Room for every check name several times over; the names themselves are
+# validated by seer-core.
+AUDIT_CHECKS_MAX_LENGTH = 1024
+
+
+def _check_names(value: str | None) -> list[str]:
+    """A comma-separated ``only``/``skip`` parameter as a list of names."""
+    return [name.strip() for name in (value or "").split(",") if name.strip()]
+
+
 audit_router = APIRouter()
 
 
 @audit_router.get("/{domain}")
 @limiter.limit(HEAVY_LIMIT)
-async def audit(request: Request, domain: Domain):
+async def audit(
+    request: Request,
+    domain: Domain,
+    only: str | None = Query(None, max_length=AUDIT_CHECKS_MAX_LENGTH),
+    skip: str | None = Query(None, max_length=AUDIT_CHECKS_MAX_LENGTH),
+    third_party: bool = Query(True),
+    format: Literal["json", "sarif", "junit"] = Query("json"),
+):
     """Graded security audit across email, web, TLS, DNS, takeover, registration.
+
+    ``only`` and ``skip`` are comma-separated check names as the report's
+    ``runs`` list them (``tls.cipher``) or category names (``email``);
+    ``third_party=false`` leaves out the checks that ask outside reputation
+    and routing services about the domain's addresses. ``format=sarif``
+    returns SARIF 2.1.0 and ``format=junit`` JUnit XML.
 
     Roughly forty outbound requests per call (DNS, one HTTPS origin, the
     registry), hence the heavy rate limit. Like ``headers`` it connects to the
     queried host; seer-core resolves, vets and pins every target itself, so no
     API-layer SSRF guard is added (it would only open a second TOCTOU window).
     """
-    return await as_http(run_seer(seer.audit, domain), "Security audit failed")
+    result = await as_http(
+        run_seer(
+            seer.audit,
+            domain,
+            _check_names(only),
+            _check_names(skip),
+            third_party,
+            None if format == "json" else format,
+        ),
+        "Security audit failed",
+    )
+    if format == "junit":
+        return Response(content=result, media_type="application/xml")
+    return result
 
 
 # --- takeover ------------------------------------------------------------

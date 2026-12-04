@@ -5,7 +5,7 @@
 //! contract (`<category>.<check>.<condition>`): drift and suppression key on
 //! it, so renaming one is a breaking change.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The layer a finding belongs to. Declaration order is display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -66,7 +66,7 @@ impl Category {
 
 /// How bad a finding is. Declared least to most severe, so `Ord` ranks
 /// `Critical` highest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,

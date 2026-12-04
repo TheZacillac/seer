@@ -47,6 +47,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{GeneralName, X509Certificate};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::error::{Result, SeerError};
 use crate::net::{connect_any, ConnectError};
 
@@ -59,6 +61,9 @@ pub(crate) struct PresentedChain {
     pub intermediates: Vec<CertificateDer<'static>>,
     /// Negotiated protocol version, e.g. `"TLSv1.3"`.
     pub protocol: Option<String>,
+    /// Whether the server stapled an OCSP response to its certificate
+    /// (rustls always asks for one).
+    pub ocsp_stapled: bool,
 }
 
 /// Handshakes with `host` (the SNI name) and returns what it presented.
@@ -75,16 +80,30 @@ pub(crate) async fn inspect(
     timeout: Duration,
     err: fn(String) -> SeerError,
 ) -> Result<PresentedChain> {
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|e| err(format!("invalid TLS server name '{host}': {e}")))?;
-    let config = inspect_config().map_err(|e| err(format!("TLS setup failed: {e}")))?;
-
     let tcp = connect_any(addrs, timeout, TcpStream::connect)
         .await
         .map_err(|e| match e {
             ConnectError::TimedOut => SeerError::Timeout(format!("connection to {host} timed out")),
             ConnectError::Io(e) => err(format!("failed to connect to {host}: {e}")),
         })?;
+    inspect_stream(host, tcp, timeout, err).await
+}
+
+/// The handshake half of [`inspect`], over a connection the caller already
+/// holds — one upgraded in-protocol (SMTP `STARTTLS`). `host` is the SNI
+/// name; the handshake is bounded by `timeout`.
+pub(crate) async fn inspect_stream(
+    host: &str,
+    tcp: TcpStream,
+    timeout: Duration,
+    err: fn(String) -> SeerError,
+) -> Result<PresentedChain> {
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|e| err(format!("invalid TLS server name '{host}': {e}")))?;
+    let stapled = Arc::new(AtomicBool::new(false));
+    let config =
+        inspect_config(stapled.clone()).map_err(|e| err(format!("TLS setup failed: {e}")))?;
+
     let tls = tokio::time::timeout(
         timeout,
         TlsConnector::from(Arc::new(config)).connect(server_name, tcp),
@@ -107,6 +126,7 @@ pub(crate) async fn inspect(
         leaf,
         intermediates: certs.collect(),
         protocol: conn.protocol_version().map(protocol_name),
+        ocsp_stapled: stapled.load(Ordering::Relaxed),
     })
 }
 
@@ -120,12 +140,14 @@ fn protocol_name(version: ProtocolVersion) -> String {
 
 /// A fresh config per probe, so there is no session resumption and every
 /// inspection sees the chain the server presents now.
-fn inspect_config() -> std::result::Result<ClientConfig, rustls::Error> {
+///
+/// `stapled` is set when the server staples an OCSP response.
+fn inspect_config(stapled: Arc<AtomicBool>) -> std::result::Result<ClientConfig, rustls::Error> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     Ok(ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(InspectOnly(provider)))
+        .with_custom_certificate_verifier(Arc::new(InspectOnly(provider, stapled)))
         .with_no_client_auth())
 }
 
@@ -143,7 +165,7 @@ const EXTRA_SCHEMES: [SignatureScheme; 3] = [
 /// not prove it holds the leaf's key, because nothing seer reports depends
 /// on that proof (see the module docs).
 #[derive(Debug)]
-struct InspectOnly(Arc<CryptoProvider>);
+struct InspectOnly(Arc<CryptoProvider>, Arc<AtomicBool>);
 
 impl ServerCertVerifier for InspectOnly {
     fn verify_server_cert(
@@ -151,9 +173,13 @@ impl ServerCertVerifier for InspectOnly {
         _end_entity: &CertificateDer<'_>,
         _intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
+        ocsp_response: &[u8],
         _now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        // The one thing read here: whether a response was stapled at all.
+        if !ocsp_response.is_empty() {
+            self.1.store(true, Ordering::Relaxed);
+        }
         Ok(ServerCertVerified::assertion())
     }
 
@@ -363,6 +389,26 @@ pub(crate) mod test_support {
         fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
             Some(self.0.clone())
         }
+    }
+
+    /// An acceptor presenting `chain` and signing with [`LEAF_KEY_DER`], for
+    /// a server that upgrades a connection itself (SMTP `STARTTLS`).
+    pub fn acceptor(chain: &[&str]) -> tokio_rustls::TlsAcceptor {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            STANDARD.decode(LEAF_KEY_DER).unwrap(),
+        ));
+        let key = aws_lc_rs::default_provider()
+            .key_provider
+            .load_private_key(key)
+            .unwrap();
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let chain = chain.iter().map(|c| cert(c)).collect();
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Presents(Arc::new(CertifiedKey::new(chain, key)))));
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
     }
 
     /// Serves one handshake presenting `chain`, limited to `versions`,

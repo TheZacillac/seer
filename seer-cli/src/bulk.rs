@@ -394,6 +394,19 @@ const SAMPLE_OUTPUT: &[(&str, &[&str])] = &[
         &["example.com,true,true,example.com,letsencrypt.org;digicert.com,,\
            mailto:security@example.com,,133,"],
     ),
+    (
+        "blocklist",
+        &["example.com,true,true,3,5,0,192.0.2.25@zen.spamhaus.org,1204,"],
+    ),
+    (
+        "routing",
+        &["example.com,true,4,AS64496;AS64500,3,0,1,0,,1873,"],
+    ),
+    (
+        "audit",
+        &["example.com,true,B,84,true,true,0,1,2,3,1,\
+           email.dmarc.none;tls.cert.no-sct,18422,"],
+    ),
 ];
 
 #[cfg(test)]

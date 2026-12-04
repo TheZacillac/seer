@@ -1,0 +1,16 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_stack (& fixture_stack())
+---
+
+[1;95mProviders: example.com[0m
+[37m──────────────────────[0m
+  [1;96mdns [0m  [97mCloudflare, NS1[0m
+        [90mada.ns.cloudflare.com, dns1.p01.nsone.net[0m
+        [90mAS13335 CLOUDFLARENET, US[0m
+  [1;96mmail[0m  [97mGoogle Workspace[0m
+        [90maspmx.l.google.com[0m
+        [90mAS15169 GOOGLE, US[0m
+  [1;96mweb [0m  [90mnot recognized[0m
+        [90mexample.com[0m
+        [90mAS64500 EXAMPLE-NET[0m

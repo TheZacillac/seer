@@ -39,3 +39,25 @@ def test_audit_live_report_shape():
     for finding in report["findings"]:
         assert finding["severity"] in {"critical", "high", "medium", "low", "info"}
         assert finding["id"].count(".") == 2
+
+
+def test_audit_unknown_format_raises_before_any_io():
+    with pytest.raises(ValueError, match="format"):
+        seer.audit("example.com", format="html")
+
+
+def test_audit_unknown_check_name_raises_before_any_io():
+    # Selector validation runs before the first probe.
+    with pytest.raises(ValueError, match="unknown audit check"):
+        seer.audit("example.com", skip=["tls.cypher"])
+
+
+@pytest.mark.live
+def test_audit_live_selection_and_exports():
+    report = seer.audit("example.com", only=["tls"], third_party=False)
+    ran = {r["check"] for r in report["runs"] if r["status"] == "ran"}
+    assert ran and all(check.startswith("tls.") for check in ran)
+    sarif = seer.audit("example.com", only=["tls"], format="sarif")
+    assert sarif["version"] == "2.1.0"
+    junit = seer.audit("example.com", only=["tls"], format="junit")
+    assert junit.startswith("<?xml")

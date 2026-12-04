@@ -51,6 +51,8 @@ pub struct Settings {
     pub header_timeout: Duration,
     /// Connections open at once.
     pub max_connections: usize,
+    /// Whether `/metrics` is served (to the API key only).
+    pub metrics: bool,
 }
 
 /// Shortest API key the server starts with. The key is the only thing
@@ -79,6 +81,8 @@ pub enum StartupError {
     KeyTooShort,
     /// `public = false` and no API key: nobody could call anything.
     KeyRequired,
+    /// `metrics = true` and no API key: nothing would guard `/metrics`.
+    MetricsNeedKey,
 }
 
 impl fmt::Display for StartupError {
@@ -114,6 +118,11 @@ impl fmt::Display for StartupError {
                 "refusing to start: [server] public is false and SEER_API_KEY is not set. \
                  Set SEER_API_KEY, or set public = true to serve the public routes without a key"
             ),
+            StartupError::MetricsNeedKey => write!(
+                f,
+                "refusing to start: [server] metrics is true and SEER_API_KEY is not set. \
+                 /metrics is served to the API key only"
+            ),
         }
     }
 }
@@ -140,6 +149,9 @@ impl Settings {
         {
             return Err(StartupError::KeyTooShort);
         }
+        if server.metrics && api_key.is_none() {
+            return Err(StartupError::MetricsNeedKey);
+        }
         Ok(Self {
             bind,
             public: server.public,
@@ -153,6 +165,7 @@ impl Settings {
             cache_ttl: Duration::from_secs(server.cache_ttl_secs),
             header_timeout: Duration::from_secs(server.header_timeout_secs),
             max_connections: server.max_connections,
+            metrics: server.metrics,
         })
     }
 
@@ -273,6 +286,31 @@ mod tests {
         let error = Settings::new(&ServerConfig::default(), None).unwrap_err();
         assert_eq!(error, StartupError::KeyRequired);
         assert!(error.to_string().contains("SEER_API_KEY"));
+    }
+
+    #[test]
+    fn metrics_without_a_key_refuse_to_start() {
+        let server = ServerConfig {
+            public: true,
+            metrics: true,
+            ..ServerConfig::default()
+        };
+        let error = Settings::new(&server, None).unwrap_err();
+        assert_eq!(error, StartupError::MetricsNeedKey);
+        assert!(error.to_string().contains("/metrics"));
+        let settings = Settings::new(&server, Some("s3cret-s3cret-s3cret".into())).unwrap();
+        assert!(settings.metrics);
+        assert!(
+            !Settings::new(
+                &ServerConfig {
+                    public: true,
+                    ..ServerConfig::default()
+                },
+                None
+            )
+            .unwrap()
+            .metrics
+        );
     }
 
     #[test]

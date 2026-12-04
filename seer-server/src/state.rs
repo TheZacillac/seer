@@ -55,6 +55,7 @@ pub struct Clients {
     pub differ: DomainDiffer,
     /// The graded security audit.
     pub auditor: Auditor,
+    pub routing: seer_core::RoutingChecker,
     /// One query fanned out to public resolvers.
     pub propagation: PropagationChecker,
     /// The walk from the root servers down.
@@ -84,6 +85,7 @@ impl Clients {
             delegation: DelegationChecker::from_config(config),
             differ: DomainDiffer::from_config(config),
             auditor: Auditor::from_config(config),
+            routing: seer_core::RoutingChecker::from_config(config),
             propagation: PropagationChecker::from_config(config),
             tracer: DnsTracer::from_config(config),
             comparator: DnsComparator::from_config(config),
@@ -271,6 +273,8 @@ pub struct AppState {
     pub(crate) permits: Arc<Permits>,
     /// Each anonymous client's lookups in flight.
     pub(crate) per_client: Arc<PerClient>,
+    /// Request counters, served at `/metrics` when that is on.
+    pub(crate) metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl AppState {
@@ -299,6 +303,7 @@ impl AppState {
             cache: Arc::new(ResponseCache::new(settings.cache_ttl)),
             permits: Arc::new(Permits::new(settings.max_in_flight)),
             per_client: Arc::new(PerClient::new(settings.max_in_flight_per_client)),
+            metrics: Arc::default(),
             settings: Arc::new(settings),
             core,
         }
@@ -472,6 +477,11 @@ mod tests {
                 "posture",
                 size_of_val(&seer_core::lookup_email_posture(&c.dns, d, None)),
             ),
+            (
+                "blocklist",
+                size_of_val(&seer_core::check_blocklists(&c.dns, d, None)),
+            ),
+            ("routing", size_of_val(&c.routing.check(d))),
             ("headers", size_of_val(&seer_core::audit_headers(d, soon))),
             (
                 "audit",

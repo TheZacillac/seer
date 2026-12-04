@@ -317,6 +317,15 @@ static DNS_COMPARATOR: LazyLock<DnsComparator> = LazyLock::new(DnsComparator::ne
 static DNS_FOLLOWER: LazyLock<DnsFollower> = LazyLock::new(DnsFollower::new);
 static DOMAIN_DIFFER: LazyLock<DomainDiffer> = LazyLock::new(DomainDiffer::new);
 static AUDITOR: LazyLock<Auditor> = LazyLock::new(Auditor::new);
+static ROUTING_CHECKER: LazyLock<seer_core::RoutingChecker> =
+    LazyLock::new(seer_core::RoutingChecker::new);
+static ABUSE_LOOKUP: LazyLock<seer_core::AbuseLookup> = LazyLock::new(seer_core::AbuseLookup::new);
+static PARKING_CHECKER: LazyLock<seer_core::ParkingChecker> =
+    LazyLock::new(seer_core::ParkingChecker::new);
+static STACK_CHECKER: LazyLock<seer_core::StackChecker> =
+    LazyLock::new(seer_core::StackChecker::new);
+static SERVICE_CHECKER: LazyLock<seer_core::ServiceChecker> =
+    LazyLock::new(seer_core::ServiceChecker::new);
 
 /// Validate that a host is safe to connect to (not a reserved/loopback/private IP).
 ///
@@ -436,10 +445,71 @@ call_fn! {
     posture(domain: String) => seer_core::lookup_email_posture(&DNS_RESOLVER, &domain, None);
     headers(domain: String)
         => seer_core::audit_headers(&domain, seer_core::DEFAULT_HEADER_TIMEOUT);
-    /// Graded security audit across email, web, TLS, DNS, takeover and
-    /// registration. Returns the report as a dict; `passed` is the gate
-    /// (graded, no critical finding).
-    audit(domain: String) => AUDITOR.audit(&domain, seer_core::AuditOptions::default());
+    /// Check a domain, its web addresses and its mail hosts against DNS
+    /// blocklists. Returns the report as a dict; `listed` is true when any
+    /// list answered with a listing, and lists that refused the query are
+    /// in `unavailable`.
+    blocklist(domain: String) => seer_core::check_blocklists(&DNS_RESOLVER, &domain, None);
+    /// Origin AS, announced prefix and RPKI validity for a domain's web,
+    /// mail and nameserver addresses. Returns the report as a dict.
+    routing(domain: String) => ROUTING_CHECKER.check(&domain);
+    /// Find who to report a domain to. `target` is a domain, a host or a
+    /// URL. Returns a dict whose `contacts` list holds the registrar's abuse
+    /// contact and the networks behind the web address, the first
+    /// nameserver and the first mail host, each with `roles`, `name`,
+    /// `email` and `phone` where the registry publishes them.
+    abuse(target: String) => ABUSE_LOOKUP.lookup(&target);
+    /// Classify what a domain is used for. Returns a dict whose `use` is
+    /// one of `for-sale`, `parked`, `redirect`, `live`, `error` or
+    /// `no-web`, with the `evidence` behind it.
+    parked(domain: String) => PARKING_CHECKER.check(&domain);
+    /// Name the providers behind a domain's DNS, mail and web. Returns a
+    /// dict whose `layers` each carry `providers`, the `hosts` read and
+    /// the announcing `network`.
+    stack(domain: String) => STACK_CHECKER.check(&domain);
+    /// Read a host's HTTPS (SVCB) records and `Alt-Svc` header. Returns a
+    /// dict with the `bindings` and whether HTTP/3 (`http3_in_dns`,
+    /// `http3_in_alt_svc`) and ECH (`ech`) are advertised.
+    https_service(domain: String) => SERVICE_CHECKER.check(&domain);
+}
+
+/// Graded security audit across email, web, TLS, DNS, takeover and
+/// registration. Returns the report as a dict; `passed` is the gate
+/// (graded, no critical finding).
+///
+/// `only` and `skip` are lists of check names as the report's `runs` list
+/// them ("tls.cipher") or category names ("email"); an unknown name raises
+/// ValueError. `third_party=False` leaves out the checks that ask outside
+/// reputation and routing services about the domain's addresses (DNS
+/// blocklists, RPKI). `format="sarif"` returns the report as a SARIF 2.1.0
+/// dict and `format="junit"` as a JUnit XML string.
+#[pyfunction]
+#[pyo3(signature = (domain, only = None, skip = None, third_party = true, format = None))]
+fn audit<'py>(
+    py: Python<'py>,
+    domain: String,
+    only: Option<Vec<String>>,
+    skip: Option<Vec<String>>,
+    third_party: bool,
+    format: Option<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if !matches!(format.as_deref(), None | Some("sarif" | "junit")) {
+        return Err(PyValueError::new_err(
+            "format must be \"sarif\", \"junit\" or None",
+        ));
+    }
+    let options = seer_core::AuditOptions {
+        fail_under: None,
+        only: only.unwrap_or_default(),
+        skip: skip.unwrap_or_default(),
+        no_third_party: !third_party,
+    };
+    let report = run_async(py, async move { AUDITOR.audit(&domain, options).await })?;
+    match format.as_deref() {
+        Some("sarif") => json_to_python(py, &report.to_sarif()),
+        Some("junit") => Ok(report.to_junit().into_pyobject(py)?.into_any()),
+        _ => to_py(py, &report),
+    }
 }
 
 /// Look up RDAP data for an Autonomous System Number (0 to 4294967295).
@@ -1266,13 +1336,14 @@ fn _raise_retry_exhausted_for_test(kind: &str) -> PyResult<()> {
 mod _seer {
     #[pymodule_export]
     use super::{
-        _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, all_tlds, audit,
-        availability, bulk_availability, bulk_dig, bulk_info, bulk_lookup, bulk_propagation,
-        bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message, confusables,
-        contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
-        error_status_table, headers, info, lookup, nameserver_target, normalize_host, posture,
-        propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip, record_types, ssl, status,
-        subdomains, subdomains_classify, takeover, tld_info, validate_public_host, whois,
+        _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, abuse, all_tlds, audit,
+        availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup,
+        bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message,
+        confusables, contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
+        error_status_table, headers, https_service, info, lookup, nameserver_target,
+        normalize_host, parked, posture, propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip,
+        record_types, routing, ssl, stack, status, subdomains, subdomains_classify, takeover,
+        tld_info, validate_public_host, whois,
     };
 
     /// Forwards Rust `log` records into Python's `logging` — and `tracing`

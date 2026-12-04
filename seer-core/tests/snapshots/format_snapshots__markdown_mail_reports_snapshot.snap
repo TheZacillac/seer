@@ -1,0 +1,29 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_mail_reports (& fixture_mail_reports())
+---
+## Mail reports: 3 files
+
+- **DMARC**: 57 messages in 1 report, 17 failing
+- **TLS**: 105 sessions in 1 report, 5 failed
+
+### Sources failing DMARC
+
+| Source | Messages | From | Seen by |
+| --- | --- | --- | --- |
+| `198.51.100.3` | 12 | example.com | google.com |
+| `203.0.113.7` | 5 | example.com | google.com |
+
+### TLS failures
+
+| Result type | Sessions |
+| --- | --- |
+| certificate-expired | 5 |
+
+### Files
+
+| File | Kind | Reporter | Result |
+| --- | --- | --- | --- |
+| `google.com!example.com!1700000000!1700086399.xml.gz` | DMARC | google.com | 57 messages, 17 failing |
+| `tls.json` | TLS | Example Mail | 105 sessions, 5 failed |
+| `notes.txt` | — | — | not a DMARC aggregate report (XML) or an SMTP TLS report (JSON) |

@@ -60,10 +60,12 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 - **SSL Chain Inspection** — full chain, SANs, key details, validity, legacy TLS 1.0/1.1 support
 - **CAA Policy** — who may issue certs, vs. actual issuer
 - **Email Posture** — SPF, DMARC, MTA-STS, TLS-RPT, BIMI, and DANE checks
+- **Blocklists** — the domain, its web addresses and its mail hosts against DNS blocklists
+- **Routing** — origin AS, announced prefix and RPKI validity of web, mail and nameserver addresses
 - **Security Audit** — one graded A+–F assessment across email, web, TLS, DNS, takeover and registration, with a CI gate
 - **Look-alike Detection** — confusable/homoglyph domains
 - **Registration Drift** — diff live registration vs. a baseline
-- **Domain Watchlist** — monitor expiring certs and registrations, with optional webhook alerts
+- **Domain Watchlist** — monitor expiring certs and registrations, and new audit findings, with optional webhook alerts
 - **SSRF Protection** — blocks requests to private/reserved IPs
 
 </td>
@@ -242,12 +244,31 @@ seer posture example.com          # SPF / DMARC / MTA-STS email posture
 seer headers example.com          # HTTP security headers + cookie flags, graded A+-F
 seer audit example.com            # Graded security assessment across every category
 seer audit example.com --fail-under B   # Exit 1 below a B (CI gate)
+seer audit example.com --sarif audit.sarif --junit audit.xml   # Reports for CI
+seer blocklist example.com        # DNS blocklists: domain, web and mail addresses (exit 1 when listed)
+seer routing example.com          # Origin AS + RPKI validity of web, mail and NS addresses
 
 # Security intel
 seer confusables example.com      # Look-alike / homoglyph domains
 seer drift example.com --record   # Diff registration vs. baseline, then update it
 seer takeover example.com         # Subdomain takeover scan (exit 1 on findings)
 seer takeover example.com --host app.example.com   # Check known hosts, skip CT lookup
+
+# Abuse handling and portfolio
+seer abuse https://shop.example.com/login   # Who to report it to: registrar, hosting, DNS, mail
+seer parked example.com           # for sale / parked / redirect / live, with the evidence
+seer stack example.com            # Providers behind DNS, mail and web
+seer sweep example                # The label across 40 TLDs: registered, by whom, or free
+seer sweep example --tlds com,net,de,fr
+seer portfolio                    # Roll up the watchlist (exit 1 when one expires within 30 days)
+seer portfolio domains.txt        # ...or a file, one domain per line
+seer evidence example.com -o evidence.json   # Hashed capture: registration, DNS, cert, HTTP
+seer evidence evidence.json --verify         # Exit 1 when the file was changed since
+
+# DNS operations and mail reports
+seer zone db.example.com --ns ns1.new-provider.net   # Zone file vs live answers (exit 1 on a difference)
+seer report *.xml.gz tls-report.json   # Summarize DMARC aggregate and SMTP TLS reports
+seer svcb example.com             # HTTPS record: ALPN, HTTP/3 and ECH advertisement
 
 # Reverse DNS
 seer reverse 8.8.8.8
@@ -270,6 +291,8 @@ seer --format json watch list
 seer watch                        # Check all watched domains
 seer watch --fail-on warning      # Exit non-zero at warning severity (default: critical)
 seer watch --webhook https://hooks.example.com/seer   # Also POST the report as JSON
+seer watch --audit                # Also audit each domain; report findings new since last time
+seer watch --certs                # Also report certificates issued since the last run (CT logs)
 seer watch remove example.com
 
 # Lookup history
@@ -277,12 +300,14 @@ seer history example.com
 seer history --clear
 
 # Bulk operations (with CSV export) — ops: lookup, whois, rdap, dig, prop,
-# status, avail, info, ssl, caa, posture, confusables
+# status, avail, info, ssl, caa, posture, confusables, blocklist, routing, audit
 seer bulk lookup domains.txt
 seer bulk status domains.txt -o results.csv
 seer bulk dig domains.txt MX
 seer bulk ssl domains.txt
 seer bulk posture domains.txt
+seer bulk blocklist domains.txt          # also: routing
+seer bulk audit domains.txt              # grade, gate, counts and finding ids per domain
 cat domains.txt | seer bulk avail -      # Read the list from stdin
 
 # Environment diagnosis (config, DNS, WHOIS port 43, RDAP bootstrap HTTPS)
@@ -301,18 +326,36 @@ seer mangen ./man                 # Write seer.1 + one page per subcommand
 
 `seer watch --webhook` (or `webhook_url` under `[watch]` in `~/.seer/config.toml` — the flag wins) POSTs the check-all report as JSON. Delivery is best-effort: a failed POST prints a stderr warning and never changes the exit code, and the URL passes the same SSRF guard as every other outbound request.
 
+`seer watch --audit` (or `audit = true` under `[watch]`) also runs the [security audit](#security-audit) on every watched domain and compares it with the findings that domain's last audited run recorded in `~/.seer/audit-baselines.json`. Only findings that are new since then are reported, so a regression shows up once: a new High or Critical finding makes the domain critical, a new Medium or Low one a warning, and both reach the webhook in the report (`audit` on each result: `grade`, `complete`, `had_baseline`, `new`, `resolved`). The first audited run of a domain only records. An audit makes dozens of requests per domain, so at most three run at once. The same file keeps each domain's graded runs (the last 60), so the watch line shows the trend (`grade B — 0 new, 0 resolved (trend A → A → B)`, also `audit.trend` in JSON), and a grade that fell with no new finding to explain it is reported as an issue.
+
+`seer watch --certs` (or `certs = true` under `[watch]`) reads the Certificate Transparency logs (crt.sh) for every watched domain and compares the unexpired certificates with the ones the last run saw, kept in `~/.seer/cert-baselines.json`. A certificate that appeared since is a warning naming its issuer, date and names (`certificates` on each result: `total`, `had_baseline`, `new`); the first run only records. A log that cannot be read is reported as an issue, and the baseline is kept so nothing issued meanwhile is missed.
+
+`seer blocklist` asks ten DNS blocklists (Spamhaus SBL/XBL and DBL, SpamCop, Barracuda, PSBL, Mailspike, UCEPROTECT level 1, DroneBL, SURBL, URIBL) about the domain, its web addresses and the addresses of its first mail hosts. Several lists refuse queries that arrive through a large public resolver; a list that refused or failed is reported under `unavailable` and never counted as clean. `seer routing` shows the origin AS and announced prefix of each web, mail and nameserver address (from Team Cymru's DNS service) and whether RPKI finds that route `valid`, `invalid`, `not-found` (no ROA) or `unknown` (from RIPEstat).
+
+`seer abuse` joins the registrar's abuse contact (RDAP, else the WHOIS text) with the abuse contact of the network holding the web address, the first nameserver and the first mail host (the RIR's RDAP answer for each address). `seer parked` reads the nameservers, where the web address leads and the page wording; the verdict is a classification with its evidence listed, not proof. `seer stack` names providers from NS, MX and CNAME host names and falls back to the announcing network's name. `seer sweep` and `seer portfolio` make one registry lookup per name, five at a time; only a high-confidence "available" counts as available.
+
+`seer evidence` captures registration, DNS, the served certificate and the HTTP response (headers, title and a SHA-256 of the body) and seals the bundle with a SHA-256 over its JSON. `--verify` shows the file is unchanged since Seer wrote it; it is not a third-party timestamp. `seer zone` asks one nameserver for every RRset in a zone file and lists the ones that are missing or different, plus structural problems in the file; it cannot see records the server has that the file lacks, and it does not compare TTLs or the SOA. `seer report` reads DMARC aggregate reports (XML) and SMTP TLS reports (JSON), plain or gzipped — extract zip attachments first — and ranks the sources failing DMARC. `seer posture` now lists each record an SPF record includes with its own DNS-lookup cost.
+
 ### Security Audit
 
 `seer audit` runs one non-intrusive, graded assessment of a domain and turns
 the results of the individual probes into findings with a severity, the
 evidence behind it and a remediation hint:
 
-- **Email** — SPF, DMARC, DKIM (common selectors are probed), MX hosts
-  (aliases, hosts with no address), MTA-STS, TLS-RPT, DANE, BIMI
-- **Web** — security headers, cookie flags, HTTP-to-HTTPS redirect, `security.txt`
-- **TLS** — certificate chain and expiry, deprecated protocol versions
-  (TLS 1.0/1.1), CAA
-- **DNS** — DNSSEC, delegation health, nameservers that all sit in one network
+- **Email** — SPF, DMARC (including whether external report destinations
+  authorize the reports), DKIM (common selectors are probed), MX hosts
+  (aliases, hosts with no address), MTA-STS, TLS-RPT, DANE, BIMI, DNS
+  blocklists
+- **Web** — security headers, cookie flags, HTTP-to-HTTPS redirect,
+  `security.txt`, the HTTPS DNS record
+- **TLS** — certificate chain (completeness, Certificate Transparency
+  timestamps) and expiry, deprecated protocol versions (TLS 1.0/1.1), weak
+  cipher suites (RC4, 3DES, export and NULL), CAA
+- **DNS** — DNSSEC (deprecated algorithms, SHA-1 DS digests, NSEC3
+  iterations, expired or expiring signatures), delegation health,
+  nameservers that all sit in one network, allow zone transfers, answer
+  recursive queries or have no IPv6 address, and RPKI validity of the
+  nameservers' routes
 - **Takeover** — dangling-CNAME exposure of the apex and `www`
 - **Registration** — whether the name is registered at all, expiry and registrar locks
 
@@ -328,6 +371,11 @@ seer audit example.com                    # Findings + per-category grades
 seer audit example.com --fail-under B     # CI gate: exit 1 below a B
 seer audit example.com --baseline audit.json --record   # Accept today's findings
 seer audit example.com --baseline audit.json            # CI gate: exit 1 on a new one
+seer audit example.com --sarif audit.sarif              # Also write SARIF 2.1.0 (code scanning)
+seer audit example.com --junit audit.xml                # Also write JUnit XML (CI test reports)
+seer audit example.com --only email,tls                 # Run only these categories or checks
+seer audit example.com --skip takeover --no-third-party # Leave checks out
+seer audit example.com --estate                         # The domain and every live subdomain
 seer --format json audit example.com      # Machine-readable report
 ```
 
@@ -345,6 +393,86 @@ that reads it; `--record` rewrites it after reporting. Finding
 ids (`<category>.<check>.<condition>`) are stable, so they are safe to match
 on in scripts. The overall deadline is `timeouts.audit_secs` (see
 [Timeouts](#timeouts)).
+
+`--only` and `--skip` choose checks by the name the report's `runs` list
+gives them (`tls.cipher`, `email.blocklist`) or by category (`email`,
+`web`, `tls`, `dns`, `takeover`, `registration`); `--skip` wins, and a name
+that matches nothing is an error that lists the known ones. A check left
+out is reported as not applicable (`skipped`) and does not count against
+the grade. `--no-third-party` leaves out the checks that ask outside
+services about the domain's addresses (DNS blocklists, Team Cymru,
+RIPEstat). Both can be made permanent:
+
+```toml
+[audit]
+skip = ["takeover"]      # checks or categories every audit leaves out
+third_party = false      # never ask reputation or routing services
+```
+
+Beyond the per-category checks, the audit also looks at what the domain
+depends on and what its mail hosts answer:
+
+- **Dangling dependencies** (`dns.ns-domains`, `email.mx-domains`): a
+  nameserver or mail host under a domain that anyone can register is a
+  Critical (`dns.ns.dangling-domain`) or High (`email.mx.dangling-domain`)
+  finding.
+- **SMTP transport** (`email.smtp-tls`): each MX host is asked for
+  `STARTTLS` on port 25 and its certificate is held against the domain's
+  MTA-STS policy file and the host's TLSA records
+  (`email.smtp.no-starttls`, `.cert-invalid`, `.mta-sts-mx-mismatch`,
+  `.dane-mismatch`). No message is ever offered. Many networks block
+  outbound port 25; the check is then incomplete, never clean.
+- **SPF lookup budget**: `seer posture` reports how many of SPF's ten DNS
+  lookups the policy uses (`spf.dns_lookups`), and nine or more is
+  `email.spf.near-lookup-limit`. It also lists each record the policy
+  includes or redirects to, with the record that named it and its own
+  lookup count (`spf.includes`), so the budget can be traced to a sender.
+- **OCSP stapling and HSTS preload**: `seer ssl` reports `ocsp_stapled`
+  and warns when a must-staple certificate is served without a staple
+  (`tls.cert.must-staple-unstapled`); `seer headers` reports whether the
+  HSTS header meets the browser preload list's requirements
+  (`hsts_preload`: `requested`, `eligible`, `missing`).
+
+`--estate` audits the whole estate: the domain in full, plus the `web`,
+`tls` and `takeover` checks on every live subdomain the Certificate
+Transparency logs name (at most `--estate-limit`, default 25, up to 200).
+The report gives the worst grade, each host's grade and counts, and every
+finding above Info with the hosts that have it; the exit code is one gate
+over all of them. It cannot be combined with `--baseline`, `--sarif` or
+`--junit`.
+
+`--sarif FILE` and `--junit FILE` write the same report for CI systems, in
+addition to the normal output. SARIF has one rule per finding id and one
+result per finding (Critical and High are `error`, Medium `warning`, Low
+and Info `note`), with the host as its location. JUnit has one suite per
+category: each check is a test (skipped when it was incomplete or did not
+apply) and each finding is a test that fails when it is above Info. With
+`--baseline`, accepted findings are `unchanged` in SARIF and pass in JUnit,
+so both files agree with the exit code.
+
+#### GitHub Action
+
+The repository is also a composite action: it installs a release, runs the
+audit, writes the Markdown report to the job summary, uploads the SARIF to
+code scanning and fails the job when the gate fails.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write          # for the SARIF upload
+steps:
+  - uses: actions/checkout@v7     # only needed for `baseline`
+  - uses: TheZacillac/seer@vX.Y.Z # a release tag
+    with:
+      domain: example.com
+      fail-under: B               # optional; default gate is "no critical finding"
+      baseline: .seer/audit.json  # optional; only new findings fail
+      skip: takeover              # optional
+```
+
+Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
+(the Seer release to install: a tag, or `latest`). Outputs: `sarif-file`, `passed`.
+It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
 
@@ -453,6 +581,7 @@ Check commands exit `1` on a negative result even when the command itself ran fi
 | `seer compare` | The two nameservers give different answers (response code, CNAME chain or record set) |
 | `seer delegation` | The parent's delegation NS set and the zone's own NS RRset are out of sync, or any delegated server answers lamely |
 | `seer audit` | Any **Critical** finding, nothing could be graded, or the overall grade is below `--fail-under` |
+| `seer blocklist` | Any blocklist lists the domain or one of its addresses (a list that refused the query does not fail the check) |
 | `seer takeover` | Any host is `vulnerable` or `potential` (a host that could not be checked is `inconclusive` and does not fail the scan) |
 | `seer doctor` | Any check reports **FAIL**. `WARN` (degraded but usable, e.g. a malformed config file running on defaults) still exits `0` |
 | `seer drift` | Material drift is found vs. the stored baseline (a first run with no baseline exits `0`) |
@@ -527,6 +656,12 @@ headers     = seer.headers("example.com")        # HTTP security headers, graded
 audit       = seer.audit("example.com")          # Graded security assessment (all categories)
 takeover    = seer.takeover("example.com")       # Subdomain takeover scan
 confusables = seer.confusables("example.com")    # Look-alike domains
+blocklist   = seer.blocklist("example.com")      # DNS blocklists (domain, web, mail)
+routing     = seer.routing("example.com")        # Origin AS + RPKI validity
+abuse       = seer.abuse("example.com")          # Abuse contacts: registrar, hosting, DNS, mail
+parked      = seer.parked("example.com")         # for-sale / parked / redirect / live
+stack       = seer.stack("example.com")          # DNS, mail and web providers
+service     = seer.https_service("example.com")  # HTTPS record, HTTP/3 and ECH
 
 # Availability & info
 available = seer.availability("example.com")
@@ -707,6 +842,12 @@ operation:
 | `/dns/trace/{domain}` | The walk from the root servers (`?record_type=`, default `A`) |
 | `/dns/compare/{domain}` | One query on two servers (`?server_a=&server_b=`, `?record_type=`) |
 | `/caa/{domain}` | CAA policy |
+| `/blocklist/{domain}` | DNS blocklist check (domain, web and mail addresses) |
+| `/routing/{domain}` | Origin AS and RPKI validity of web, mail and NS addresses |
+| `/abuse/{domain}` | Abuse contacts: registrar, hosting, DNS and mail networks |
+| `/parked/{domain}` | Parked, for sale, redirecting or live |
+| `/stack/{domain}` | Providers behind DNS, mail and web |
+| `/svcb/{domain}` | HTTPS record, HTTP/3 and ECH advertisement |
 | `/posture/{domain}` | SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE |
 | `/headers/{domain}` | HTTP security headers |
 | `/diff/{domain_a}/{domain_b}` | Two domains side by side |
@@ -768,6 +909,20 @@ max_in_flight_per_client = 4             # ... per anonymous client (1-64)
 cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0-3600)
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
 max_connections = 1024                   # connections open at once (16-65536)
+metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
+```
+
+With `metrics = true` (which needs `SEER_API_KEY`), `GET /metrics` returns
+`seer_requests_total{route,status}` and
+`seer_request_duration_seconds_sum`/`_count{route}` in the Prometheus text
+format. The route label is the route pattern, never the requested path. It
+is served to the API key only, whatever `public` says:
+
+```yaml
+scrape_configs:
+  - job_name: seer
+    authorization: { credentials_file: /etc/prometheus/seer.key }
+    static_configs: [{ targets: ["127.0.0.1:8001"] }]
 ```
 
 ---
@@ -801,7 +956,7 @@ eval "$(seer generate-key --export)"
 SEER_API_KEY=$KEY SEER_HOST=0.0.0.0 seer-api
 ```
 
-**33 tools:** one per lookup (`seer_lookup`, `seer_dig`, `seer_dns_trace`,
+**35 tools:** one per lookup (`seer_lookup`, `seer_dig`, `seer_dns_trace`,
 `seer_ssl`, `seer_takeover`, …) plus bulk variants (`seer_bulk_status`, …).
 The full tool list and the Claude Desktop configuration are in
 [seer-api/README.md](seer-api/README.md#available-tools).
@@ -886,7 +1041,8 @@ seer config --init
 Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
-delivery) and a `[tui]` table (`theme = "frappe"` or `"latte"`). Applies to
+delivery, `audit = true` to audit every watched domain, `certs = true` to
+watch certificate issuance), an `[audit]` table (`skip`, `third_party`) and a `[tui]` table (`theme = "frappe"` or `"latte"`). Applies to
 the CLI and REPL; the TUI reads the output format and theme.
 
 ### Timeouts

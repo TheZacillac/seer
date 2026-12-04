@@ -1,0 +1,18 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_evidence (& fixture_evidence())
+---
+## Evidence: shop.example.com
+
+- **Captured**: `2026-03-01T12:00:00Z`
+- **SHA-256**: `5325434c20021a0575dc1758dcd2e660c1f81ea402e06b9d5d122801cc34d7d6` (matches the content)
+- **Registration**: not captured
+- **DNS**: 0 records
+- **Certificate**: not captured
+- **HTTP**: 200 from `https://shop.example.com/login`
+- **Title**: Sign in \| Shop
+- **Body**: 5120 bytes, sha256 `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`
+
+### Not captured
+
+- Certificate: connection timed out

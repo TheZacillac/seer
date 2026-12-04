@@ -4,6 +4,8 @@
 //! `permerror`, `mx`), never its notes. DMARC is judged on posture's
 //! `effective_policy` (the inherited `sp=` rule lives there only), and a
 //! record set receivers ignore (several records) counts as no DMARC.
+//! A report destination in another organization that has not authorized
+//! the reports (RFC 7489 §7.1) is its own Low finding.
 //! TLS-RPT is asked for only where there is something to report on: a
 //! domain with MX hosts that publishes MTA-STS or SMTP DANE.
 
@@ -36,16 +38,19 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
         (BIMI, E),
     ],
     run,
+    third_party: false,
 };
 
 #[cfg(test)]
 pub(crate) const IDS: &[&str] = &[
     "email.spf.missing",
     "email.spf.permissive",
+    "email.spf.near-lookup-limit",
     "email.spf.invalid",
     "email.dmarc.missing",
     "email.dmarc.policy-none",
     "email.dmarc.partial",
+    "email.dmarc.report-unauthorized",
     "email.parked.spoofable",
     "email.mx.unresolvable",
     "email.mx.alias",
@@ -315,7 +320,18 @@ fn spf_findings(domain: &str, spf: &SpfPolicy) -> Vec<Finding> {
         .fix("Publish exactly one SPF record within the 10-lookup limit.")];
     }
     match spf.all_qualifier.as_deref() {
-        Some("-" | "~") => Vec::new(),
+        Some("-" | "~") => match spf.dns_lookups {
+            Some(n) if n >= crate::posture::SPF_LOOKUPS_NEAR_LIMIT => vec![Finding::new(
+                "email.spf.near-lookup-limit",
+                E,
+                Severity::Low,
+                domain,
+                "SPF is at its DNS lookup limit",
+            )
+            .evidence(format!("{n} of 10 lookups"))
+            .fix("Remove unused includes or flatten the record; one more lookup makes SPF fail for every message.")],
+            _ => Vec::new(),
+        },
         _ => {
             let mut f = Finding::new(
                 "email.spf.permissive",
@@ -333,7 +349,34 @@ fn spf_findings(domain: &str, spf: &SpfPolicy) -> Vec<Finding> {
     }
 }
 
+/// The policy findings, plus one for report destinations that have not
+/// authorized the reports. A destination whose lookup failed is not known,
+/// so it is never a finding.
 fn dmarc_findings(domain: &str, d: &DmarcPolicy) -> Vec<Finding> {
+    let mut out = dmarc_policy_findings(domain, d);
+    let unauthorized: Vec<&str> = d
+        .external_reports
+        .iter()
+        .filter(|r| r.authorized == Some(false))
+        .map(|r| r.domain.as_str())
+        .collect();
+    if !unauthorized.is_empty() {
+        out.push(
+            Finding::new(
+                "email.dmarc.report-unauthorized",
+                E,
+                Severity::Low,
+                domain,
+                "DMARC reports go to a domain that has not authorized them",
+            )
+            .evidence(unauthorized.join(", "))
+            .fix("Have the report receiver publish `v=DMARC1` at <your-domain>._report._dmarc.<their-domain> (RFC 7489 §7.1), or send reports to an address in your own domain."),
+        );
+    }
+    out
+}
+
+fn dmarc_policy_findings(domain: &str, d: &DmarcPolicy) -> Vec<Finding> {
     // Present but `Absent`: several records, so receivers apply none
     // (RFC 7489 §6.6.3).
     if d.present && d.verdict == PostureVerdict::Absent {
@@ -410,6 +453,8 @@ mod tests {
                 all_qualifier: Some("-".into()),
                 verdict: PostureVerdict::Strict,
                 permerror: None,
+                dns_lookups: None,
+                includes: Vec::new(),
             },
             dmarc: DmarcPolicy {
                 present: true,
@@ -419,6 +464,7 @@ mod tests {
                 effective_policy: Some("reject".into()),
                 aggregate_reports: vec![],
                 percent: None,
+                external_reports: vec![],
                 verdict: PostureVerdict::Strict,
             },
             mta_sts: MtaStsPolicy {
@@ -604,6 +650,16 @@ mod tests {
         p.spf.permerror = Some(SpfPermerror::MultipleRecords);
         p.spf.all_qualifier = None;
         assert_eq!(ids(&assess("example.com", &p)), vec!["email.spf.invalid"]);
+
+        // A valid record at the edge of the lookup limit is worth a note.
+        let mut p = hardened();
+        p.spf.dns_lookups = Some(8);
+        assert!(ids(&assess("example.com", &p)).is_empty());
+        p.spf.dns_lookups = Some(9);
+        assert_eq!(
+            ids(&assess("example.com", &p)),
+            vec!["email.spf.near-lookup-limit"]
+        );
     }
 
     #[test]
@@ -621,6 +677,35 @@ mod tests {
         let mut p = hardened();
         p.dmarc.percent = Some(50);
         assert_eq!(ids(&assess("example.com", &p)), vec!["email.dmarc.partial"]);
+    }
+
+    /// Only a destination known to lack the authorization record is a
+    /// finding; a failed lookup is not.
+    #[test]
+    fn unauthorized_report_destinations_are_low() {
+        use crate::posture::ExternalReportDestination;
+        let dest = |domain: &str, authorized| ExternalReportDestination {
+            domain: domain.into(),
+            authorized,
+        };
+        let mut p = hardened();
+        p.dmarc.external_reports = vec![
+            dest("ok.example.net", Some(true)),
+            dest("unknown.example.net", None),
+        ];
+        assert!(ids(&assess("example.com", &p)).is_empty());
+
+        p.dmarc
+            .external_reports
+            .push(dest("reports.example.org", Some(false)));
+        let out = assess("example.com", &p);
+        assert_eq!(ids(&out), vec!["email.dmarc.report-unauthorized"]);
+        assert_eq!(out.findings[0].severity, Severity::Low);
+        assert_eq!(
+            out.findings[0].evidence.as_deref(),
+            Some("reports.example.org")
+        );
+        assert!(IDS.contains(&out.findings[0].id));
     }
 
     #[test]

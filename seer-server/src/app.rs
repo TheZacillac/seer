@@ -95,10 +95,14 @@ pub fn assemble(state: AppState, routes: Vec<Route>) -> Router {
     for route in routes {
         app = app.route(route.path, route.handler);
     }
-    app
+    let mut app = app
         // Only the routes added above pass through the gate.
         .route_layer(middleware::from_fn_with_state(state.clone(), gate))
-        .route("/health", routing::get(health))
+        .route("/health", routing::get(health));
+    if state.settings.metrics {
+        app = app.route("/metrics", routing::get(metrics));
+    }
+    app
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         // Outermost last: the request log wraps everything, so even a
@@ -109,7 +113,7 @@ pub fn assemble(state: AppState, routes: Vec<Route>) -> Router {
             HeaderValue::from_static("nosniff"),
         ))
         .layer(cors_layer(&state.settings.cors))
-        .layer(middleware::from_fn(request_log))
+        .layer(middleware::from_fn_with_state(state.clone(), request_log))
         .with_state(state)
 }
 
@@ -189,7 +193,7 @@ async fn gate(
 
 /// Stamps the response with a fresh request id and writes one log line per
 /// request. The id is generated here; a client-supplied one is ignored.
-async fn request_log(request: Request, next: Next) -> Response {
+async fn request_log(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let id = request_id();
     let method = request.method().clone();
     // The route pattern, not the raw path: bounded cardinality, and no
@@ -204,6 +208,9 @@ async fn request_log(request: Request, next: Next) -> Response {
     if let Ok(value) = HeaderValue::from_str(&id) {
         response.headers_mut().insert(X_REQUEST_ID, value);
     }
+    state
+        .metrics
+        .record(&route, response.status().as_u16(), started.elapsed());
     tracing::info!(
         request_id = %id,
         %method,
@@ -242,6 +249,36 @@ fn cors_layer(origins: &CorsOrigins) -> CorsLayer {
 
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "healthy" }))
+}
+
+/// The request counters, for the API key only: a missing or wrong key is
+/// 401 whatever `public` says. Never cached.
+async fn metrics(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    // As in the gate: a repeated or non-UTF-8 header is present but wrong.
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let authorization = match (values.next(), values.next()) {
+        (None, _) => None,
+        (Some(value), None) => Some(value.to_str().unwrap_or("")),
+        (Some(_), Some(_)) => Some(""),
+    };
+    match tier::identify(authorization, state.settings.api_key.as_deref())? {
+        Caller::Keyed => {}
+        Caller::Anonymous => return Err(ApiError::unauthorized("API key required")),
+    }
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        state.metrics.render(),
+    )
+        .into_response())
 }
 
 async fn not_found() -> ApiError {
@@ -516,6 +553,39 @@ mod tests {
         for _ in 0..200 {
             assert_eq!(get(&app, "/health").await.status, StatusCode::OK);
         }
+    }
+
+    #[tokio::test]
+    async fn metrics_are_off_by_default_and_served_to_the_key_only() {
+        // Off: the path does not exist.
+        let off = app(true, Some(KEY), &[]);
+        assert_eq!(
+            get_with_key(&off, "/metrics", KEY).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        // On, and public: still nothing without the key, or with a wrong one.
+        let on = app_with(true, Some(KEY), &[], |s| s.metrics = true);
+        assert_eq!(get(&on, "/metrics").await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            get_with_key(&on, "/metrics", "wrong-wrong-wrong-wrong")
+                .await
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Requests are counted by route pattern and status.
+        assert_eq!(get(&on, "/health").await.status, StatusCode::OK);
+        assert_eq!(get(&on, "/nope").await.status, StatusCode::NOT_FOUND);
+        let reply = get_with_key(&on, "/metrics", KEY).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let text = reply.text;
+        assert!(
+            text.contains(r#"seer_requests_total{route="/health",status="200"} 1"#),
+            "{text}"
+        );
+        assert!(text.contains(r#"seer_requests_total{route="unmatched",status="404"} 1"#));
+        assert!(text.contains(r#"seer_requests_total{route="/metrics",status="401"} 2"#));
     }
 
     #[tokio::test]

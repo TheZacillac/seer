@@ -22,7 +22,7 @@ use x509_parser::prelude::*;
 use crate::caa::{self, CaaPolicy};
 use crate::dns::DnsResolver;
 use crate::error::{Result, SeerError};
-use crate::legacy_tls::LegacyTls;
+use crate::legacy_tls::{LegacyTls, WeakCipher};
 use crate::net::resolve_public_host;
 use crate::tls::PresentedChain;
 use crate::validation::normalize_host;
@@ -184,6 +184,16 @@ pub struct SslReport {
     /// (RFC 8996). A version is `null` when its probe got no usable answer.
     #[serde(default)]
     pub legacy_tls: LegacyTls,
+    /// Whether the server negotiates a broken or obsolete cipher suite (RC4,
+    /// 3DES, DES, export-grade, NULL, anonymous) when offered nothing else.
+    /// `accepted` is `null` when the probe got no usable answer.
+    #[serde(default)]
+    pub weak_cipher: WeakCipher,
+    /// Whether the server stapled an OCSP response to the certificate.
+    /// Not stapling is common and not a fault on its own; it is one when
+    /// the certificate demands it (`must-staple-unstapled` warning).
+    #[serde(default)]
+    pub ocsp_stapled: bool,
 }
 
 /// Severity of a [`CertWarning`].
@@ -219,6 +229,15 @@ pub enum CertWarningKind {
     ExpiringSoon,
     /// SANs/CN do not match the requested host.
     HostnameMismatch,
+    /// The server sent no certificate for the leaf's issuer, so a client
+    /// that does not fetch intermediates itself cannot build the chain.
+    IncompleteChain,
+    /// The leaf embeds no Signed Certificate Timestamps (RFC 6962).
+    NoSct,
+    /// The leaf carries the OCSP must-staple extension (RFC 7633) and the
+    /// server stapled no response: clients that honour it refuse the
+    /// connection.
+    MustStapleUnstapled,
 }
 
 /// A single security-posture warning about a certificate.
@@ -349,12 +368,15 @@ impl SslChecker {
         // is accepted so broken certificates can still be inspected.
         // The legacy-version probe runs beside it on the same addresses; it
         // never fails the report.
-        let (presented, legacy_tls) = tokio::join!(
+        let (presented, legacy_tls, weak_cipher) = tokio::join!(
             crate::tls::inspect(&domain, &socket_addrs, self.timeout, SeerError::SslError),
             crate::legacy_tls::probe(&domain, &socket_addrs, self.timeout),
+            crate::legacy_tls::probe_weak_cipher(&domain, &socket_addrs, self.timeout),
         );
 
-        build_report(domain, presented?, caa_policy, legacy_tls)
+        let mut report = build_report(domain, presented?, caa_policy, legacy_tls)?;
+        report.weak_cipher = weak_cipher;
+        Ok(report)
     }
 }
 
@@ -394,8 +416,9 @@ fn build_report(
     ));
 
     // Derive posture warnings from the parsed leaf (pure post-processing).
-    let warnings =
+    let mut warnings =
         derive_cert_warnings(&leaf_detail, is_valid, hostname_verified, days_until_expiry);
+    let embedded_scts = embedded_sct_count(&x509);
 
     // The chain as the server sent it, leaf first. Every verdict above comes
     // from the leaf, so an extra certificate that fails to parse is skipped
@@ -411,6 +434,17 @@ fn build_report(
         detail
     }));
 
+    warnings.extend(derive_chain_warnings(&chain, embedded_scts));
+    if requires_stapling(&x509) && !presented.ocsp_stapled {
+        warnings.push(CertWarning {
+            severity: CertWarningSeverity::Critical,
+            kind: CertWarningKind::MustStapleUnstapled,
+            message: "Certificate requires OCSP stapling (must-staple) but the server stapled \
+                      no response — clients that honour the extension refuse the connection"
+                .to_string(),
+        });
+    }
+
     Ok(SslReport {
         domain,
         chain,
@@ -422,7 +456,91 @@ fn build_report(
         caa: Some(caa_policy),
         warnings,
         legacy_tls,
+        weak_cipher: WeakCipher::default(),
+        ocsp_stapled: presented.ocsp_stapled,
     })
+}
+
+/// How many Signed Certificate Timestamps `cert` embeds (its RFC 6962 SCT
+/// list extension); 0 when it has none.
+fn embedded_sct_count(cert: &X509Certificate) -> usize {
+    cert.extensions()
+        .iter()
+        .find_map(|ext| match ext.parsed_extension() {
+            ParsedExtension::SCT(scts) => Some(scts.len()),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+/// The TLS Feature extension (RFC 7633), `id-pe-tlsfeature`.
+const TLS_FEATURE_OID: &str = "1.3.6.1.5.5.7.1.24";
+
+/// Whether `cert` carries the TLS Feature extension asking for
+/// `status_request` (5): OCSP must-staple. The value is a DER SEQUENCE of
+/// small INTEGERs, so it is read directly.
+fn requires_stapling(cert: &X509Certificate) -> bool {
+    cert.extensions()
+        .iter()
+        .filter(|ext| ext.oid.to_id_string() == TLS_FEATURE_OID)
+        .any(|ext| features_include_status_request(ext.value))
+}
+
+/// Reads a DER `SEQUENCE OF INTEGER` for the value 5. Pure.
+fn features_include_status_request(der: &[u8]) -> bool {
+    // SEQUENCE (0x30), short-form length, then INTEGER (0x02) items.
+    let [0x30, len, rest @ ..] = der else {
+        return false;
+    };
+    let Some(mut items) = rest.get(..usize::from(*len)) else {
+        return false;
+    };
+    while let [0x02, n, tail @ ..] = items {
+        let n = usize::from(*n);
+        let Some(value) = tail.get(..n) else {
+            return false;
+        };
+        if value == [5] {
+            return true;
+        }
+        items = &tail[n..];
+    }
+    false
+}
+
+/// Warnings about the chain as presented, leaf first: an issuer the server
+/// did not send, and a leaf with no embedded SCTs. Pure.
+///
+/// Neither applies to a self-signed leaf, which has no issuer to send and
+/// is never logged — it already has its own warning.
+fn derive_chain_warnings(chain: &[CertDetail], embedded_scts: usize) -> Vec<CertWarning> {
+    let Some(leaf) = chain.first() else {
+        return Vec::new();
+    };
+    if leaf.subject == leaf.issuer {
+        return Vec::new();
+    }
+    let warn = |kind, message: &str| CertWarning {
+        severity: CertWarningSeverity::Warning,
+        kind,
+        message: message.to_string(),
+    };
+    let mut warnings = Vec::new();
+    if !chain[1..].iter().any(|cert| cert.subject == leaf.issuer) {
+        warnings.push(warn(
+            CertWarningKind::IncompleteChain,
+            "The server did not send the certificate of the leaf's issuer — clients that do \
+             not fetch missing intermediates (most non-browser clients) cannot verify it",
+        ));
+    }
+    if embedded_scts == 0 {
+        warnings.push(warn(
+            CertWarningKind::NoSct,
+            "Certificate embeds no Signed Certificate Timestamps — browsers that enforce \
+             Certificate Transparency reject it unless the server delivers them another way",
+        ));
+    }
+    warnings
 }
 
 /// Extracts Subject Alternative Names from a certificate.
@@ -536,6 +654,22 @@ fn oid_to_key_type(oid: &Oid) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn must_staple_is_read_from_the_tls_feature_extension() {
+        // SEQUENCE { INTEGER 5 } — status_request.
+        assert!(features_include_status_request(&[0x30, 3, 2, 1, 5]));
+        // status_request_v2 (17) alone is not must-staple for OCSP.
+        assert!(!features_include_status_request(&[0x30, 3, 2, 1, 17]));
+        // Found after another feature.
+        assert!(features_include_status_request(&[
+            0x30, 6, 2, 1, 17, 2, 1, 5
+        ]));
+        // Truncated or foreign DER is "no", never a panic.
+        assert!(!features_include_status_request(&[0x30, 9, 2, 1]));
+        assert!(!features_include_status_request(&[0x04, 1, 5]));
+        assert!(!features_include_status_request(&[]));
+    }
+
     use super::*;
 
     #[test]
@@ -667,6 +801,44 @@ mod tests {
         );
     }
 
+    /// A leaf whose issuer the server did not send is an incomplete chain;
+    /// one with no embedded SCTs is flagged; a self-signed leaf is neither.
+    #[test]
+    fn chain_warnings_cover_missing_issuer_and_scts() {
+        let cert = |subject: &str, issuer: &str| CertDetail {
+            subject: subject.into(),
+            issuer: issuer.into(),
+            valid_from: Timestamp::now(),
+            valid_until: Timestamp::now(),
+            serial_number: "01".into(),
+            signature_algorithm: None,
+            is_ca: false,
+            key_type: None,
+            key_bits: None,
+        };
+        let kinds = |chain: &[CertDetail], scts| {
+            derive_chain_warnings(chain, scts)
+                .into_iter()
+                .map(|w| w.kind)
+                .collect::<Vec<_>>()
+        };
+        let leaf = cert("CN=example.com", "CN=R11");
+        let full = [leaf.clone(), cert("CN=R11", "CN=Root X1")];
+        assert!(kinds(&full, 2).is_empty());
+        assert_eq!(kinds(&full, 0), vec![CertWarningKind::NoSct]);
+        assert_eq!(
+            kinds(std::slice::from_ref(&leaf), 2),
+            vec![CertWarningKind::IncompleteChain]
+        );
+        // An unrelated certificate beside the leaf does not complete it.
+        assert_eq!(
+            kinds(&[leaf, cert("CN=Other CA", "CN=Root X1")], 2),
+            vec![CertWarningKind::IncompleteChain]
+        );
+        assert!(kinds(&[cert("CN=self", "CN=self")], 0).is_empty());
+        assert!(kinds(&[], 0).is_empty());
+    }
+
     #[test]
     fn test_ssl_report_serialization() {
         let report = SslReport {
@@ -690,6 +862,8 @@ mod tests {
             caa: None,
             warnings: vec![],
             legacy_tls: LegacyTls::default(),
+            weak_cipher: WeakCipher::default(),
+            ocsp_stapled: false,
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("example.com"));
@@ -824,6 +998,7 @@ mod tests {
             leaf: cert(CN_VICTIM_SAN_IP),
             intermediates: vec![],
             protocol: None,
+            ocsp_stapled: false,
         };
         let report = build_report(
             "victim.example".to_string(),

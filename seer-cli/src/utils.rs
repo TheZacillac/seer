@@ -477,6 +477,21 @@ fn csv_layout(operation: &str) -> (&'static str, &'static str, CsvCells) {
             "",
             caa_cells,
         ),
+        "blocklist" => (
+            "listed,targets,lists_checked,lists_unavailable,listings",
+            "",
+            blocklist_cells,
+        ),
+        "routing" => (
+            "addresses,asns,rpki_valid,rpki_invalid,rpki_not_found,rpki_unknown,invalid_routes",
+            "",
+            routing_cells,
+        ),
+        "audit" => (
+            "grade,score,passed,complete,critical,high,medium,low,info,findings",
+            "",
+            audit_cells,
+        ),
         _ => ("", "", |_| None),
     }
 }
@@ -711,6 +726,84 @@ fn caa_cells(data: &BulkResultData) -> Option<Vec<String>> {
         tag_values("issuewild"),
         escape_csv_field(&p.iodef.join(";")),
         text(p.wildcard_note.as_deref()),
+    ])
+}
+
+fn blocklist_cells(data: &BulkResultData) -> Option<Vec<String>> {
+    let BulkResultData::Blocklist(r) = data else {
+        return None;
+    };
+    let listings: Vec<String> = r
+        .listings
+        .iter()
+        .map(|l| format!("{}@{}", l.target, l.zone))
+        .collect();
+    Some(vec![
+        r.listed.to_string(),
+        r.targets.len().to_string(),
+        r.lists_checked.to_string(),
+        r.unavailable.len().to_string(),
+        escape_csv_field(&listings.join(";")),
+    ])
+}
+
+fn routing_cells(data: &BulkResultData) -> Option<Vec<String>> {
+    use seer_core::RpkiStatus;
+    let BulkResultData::Routing(r) = data else {
+        return None;
+    };
+    let mut asns: Vec<u32> = r
+        .addresses
+        .iter()
+        .filter_map(|a| a.origin.as_ref().map(|o| o.asn))
+        .collect();
+    asns.sort_unstable();
+    asns.dedup();
+    let asns: Vec<String> = asns.iter().map(|asn| format!("AS{asn}")).collect();
+    let count = |status: RpkiStatus| {
+        r.addresses
+            .iter()
+            .filter(|a| a.rpki == status)
+            .count()
+            .to_string()
+    };
+    let invalid: Vec<String> = r
+        .addresses
+        .iter()
+        .filter(|a| a.rpki == RpkiStatus::Invalid)
+        .map(|a| match &a.origin {
+            Some(o) => format!("{}({} AS{})", a.address, o.prefix, o.asn),
+            None => a.address.to_string(),
+        })
+        .collect();
+    Some(vec![
+        r.addresses.len().to_string(),
+        asns.join(";"),
+        count(RpkiStatus::Valid),
+        count(RpkiStatus::Invalid),
+        count(RpkiStatus::NotFound),
+        count(RpkiStatus::Unknown),
+        escape_csv_field(&invalid.join(";")),
+    ])
+}
+
+fn audit_cells(data: &BulkResultData) -> Option<Vec<String>> {
+    let BulkResultData::Audit(s) = data else {
+        return None;
+    };
+    // Finding ids are seer's own fixed vocabulary.
+    let ids: Vec<&str> = s.findings.iter().map(|f| f.id.as_str()).collect();
+    Some(vec![
+        plain(s.grade),
+        plain(s.score),
+        s.passed.to_string(),
+        s.complete.to_string(),
+        s.critical.to_string(),
+        s.high.to_string(),
+        s.medium.to_string(),
+        s.low.to_string(),
+        s.info.to_string(),
+        ids.join(";"),
     ])
 }
 
@@ -1012,6 +1105,8 @@ mod tests {
             caa: None,
             warnings: vec![],
             legacy_tls: seer_core::LegacyTls::default(),
+            weak_cipher: seer_core::WeakCipher::default(),
+            ocsp_stapled: false,
         }
     }
 
@@ -1118,6 +1213,8 @@ mod tests {
                 all_qualifier: Some("-".to_string()),
                 verdict: PostureVerdict::Strict,
                 permerror: None,
+                dns_lookups: None,
+                includes: Vec::new(),
             },
             dmarc: DmarcPolicy {
                 present: true,
@@ -1127,6 +1224,7 @@ mod tests {
                 effective_policy: Some("reject".to_string()),
                 aggregate_reports: vec![],
                 percent: None,
+                external_reports: vec![],
                 verdict: PostureVerdict::Strict,
             },
             mta_sts: MtaStsPolicy {
@@ -2073,6 +2171,120 @@ mod tests {
                     "domain,success,has_policy,effective_domain,issue,issuewild,iodef,wildcard_note,duration_ms,error\n",
                     "example.com,true,true,example.com,letsencrypt.org,digicert.com,mailto:security@example.com,\"wildcards restricted, see issuewild\",42,\n",
                     "bad.invalid,false,,,,,,,7,\"timed out, giving up\"\n",
+                )
+            );
+        }
+
+        #[test]
+        fn blocklist_routing_and_audit_golden() {
+            use seer_core::audit::Severity;
+            use seer_core::{
+                AddressRole, AuditSummary, BlocklistListing, BlocklistReport, RouteOrigin,
+                RoutedAddress, RoutingReport, RpkiStatus, SummaryFinding,
+            };
+            let blocklist = BlocklistReport {
+                domain: "example.com".into(),
+                targets: vec![],
+                listings: vec![BlocklistListing {
+                    target: "192.0.2.25".into(),
+                    list: "Spamhaus ZEN".into(),
+                    zone: "zen.spamhaus.org".into(),
+                    codes: vec!["127.0.0.2".into()],
+                }],
+                lists_checked: 5,
+                unavailable: vec![],
+                listed: true,
+                notes: vec![],
+            };
+            let rows = [
+                ok(
+                    BulkOperation::Blocklist {
+                        domain: "example.com".into(),
+                    },
+                    BulkResultData::Blocklist(blocklist),
+                ),
+                failed(BulkOperation::Blocklist {
+                    domain: "bad.invalid".into(),
+                }),
+            ];
+            assert_eq!(
+                csv("blocklist", &rows),
+                concat!(
+                    "domain,success,listed,targets,lists_checked,lists_unavailable,listings,duration_ms,error\n",
+                    "example.com,true,true,0,5,0,192.0.2.25@zen.spamhaus.org,42,\n",
+                    "bad.invalid,false,,,,,,7,\"timed out, giving up\"\n",
+                )
+            );
+
+            let address = |ip: &str, asn: u32, rpki: RpkiStatus| RoutedAddress {
+                address: ip.parse().expect("ip"),
+                roles: vec![AddressRole::Web],
+                hosts: vec!["example.com".into()],
+                origin: Some(RouteOrigin {
+                    asn,
+                    prefix: "192.0.2.0/24".into(),
+                    name: None,
+                    country: None,
+                }),
+                rpki,
+            };
+            let routing = RoutingReport {
+                domain: "example.com".into(),
+                addresses: vec![
+                    address("192.0.2.1", 64500, RpkiStatus::Valid),
+                    address("192.0.2.2", 64496, RpkiStatus::Invalid),
+                ],
+                notes: vec![],
+            };
+            let rows = [ok(
+                BulkOperation::Routing {
+                    domain: "example.com".into(),
+                },
+                BulkResultData::Routing(routing),
+            )];
+            assert_eq!(
+                csv("routing", &rows),
+                concat!(
+                    "domain,success,addresses,asns,rpki_valid,rpki_invalid,rpki_not_found,rpki_unknown,invalid_routes,duration_ms,error\n",
+                    "example.com,true,2,AS64496;AS64500,1,1,0,0,192.0.2.2(192.0.2.0/24 AS64496),42,\n",
+                )
+            );
+
+            let summary = AuditSummary {
+                domain: "example.com".into(),
+                grade: Some(seer_core::grade::Letter::B),
+                score: Some(84),
+                passed: true,
+                complete: false,
+                critical: 0,
+                high: 1,
+                medium: 0,
+                low: 1,
+                info: 0,
+                findings: vec![
+                    SummaryFinding {
+                        id: "email.dmarc.missing".into(),
+                        severity: Severity::High,
+                        title: "No DMARC record".into(),
+                    },
+                    SummaryFinding {
+                        id: "tls.cert.no-sct".into(),
+                        severity: Severity::Low,
+                        title: "No SCTs".into(),
+                    },
+                ],
+            };
+            let rows = [ok(
+                BulkOperation::Audit {
+                    domain: "example.com".into(),
+                },
+                BulkResultData::Audit(summary),
+            )];
+            assert_eq!(
+                csv("audit", &rows),
+                concat!(
+                    "domain,success,grade,score,passed,complete,critical,high,medium,low,info,findings,duration_ms,error\n",
+                    "example.com,true,B,84,true,false,0,1,0,1,0,email.dmarc.missing;tls.cert.no-sct,42,\n",
                 )
             );
         }

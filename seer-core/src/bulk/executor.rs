@@ -83,6 +83,23 @@ pub enum BulkOperation {
     Caa {
         domain: String,
     },
+    /// DNS blocklist check of the domain and its mail and web addresses.
+    Blocklist {
+        domain: String,
+    },
+    /// Origin AS and RPKI validity of the domain's addresses.
+    Routing {
+        domain: String,
+    },
+    /// The graded security audit, reported as its
+    /// [`AuditSummary`](crate::audit::AuditSummary).
+    ///
+    /// EXPENSIVE: every row runs the whole check table (some twenty probes
+    /// at once), so the probes in flight are the executor's concurrency
+    /// times that.
+    Audit {
+        domain: String,
+    },
 }
 
 impl BulkOperation {
@@ -100,7 +117,10 @@ impl BulkOperation {
             | Self::Ssl { domain }
             | Self::Posture { domain }
             | Self::Confusables { domain }
-            | Self::Caa { domain } => domain,
+            | Self::Caa { domain }
+            | Self::Blocklist { domain }
+            | Self::Routing { domain }
+            | Self::Audit { domain } => domain,
         }
     }
 }
@@ -121,6 +141,9 @@ pub enum BulkResultData {
     Posture(EmailPosture),
     Confusables(ConfusableReport),
     Caa(CaaPolicy),
+    Blocklist(crate::dnsbl::BlocklistReport),
+    Routing(crate::routing::RoutingReport),
+    Audit(crate::audit::AuditSummary),
 }
 
 /// Result of a single operation within a bulk execution.
@@ -146,6 +169,8 @@ pub struct BulkExecutor {
     status_client: StatusClient,
     availability_checker: AvailabilityChecker,
     ssl_checker: SslChecker,
+    routing_checker: crate::routing::RoutingChecker,
+    auditor: Arc<crate::audit::Auditor>,
     /// Upstream nameserver for DNS operations (`None` = the resolver
     /// default), so `bulk dns` honors the config's `nameserver` like `dig`.
     nameserver: Option<String>,
@@ -170,6 +195,8 @@ impl BulkExecutor {
             status_client: StatusClient::new(),
             availability_checker: AvailabilityChecker::new(),
             ssl_checker: SslChecker::new(),
+            routing_checker: crate::routing::RoutingChecker::new(),
+            auditor: Arc::new(crate::audit::Auditor::new()),
             nameserver: None,
         }
     }
@@ -193,6 +220,8 @@ impl BulkExecutor {
         executor.status_client = StatusClient::from_config(config);
         executor.availability_checker = AvailabilityChecker::from_config(config);
         executor.ssl_checker = SslChecker::from_config(config);
+        executor.routing_checker = crate::routing::RoutingChecker::from_config(config);
+        executor.auditor = Arc::new(crate::audit::Auditor::from_config(config));
         executor.nameserver = config.nameserver.clone();
         executor
     }
@@ -421,6 +450,27 @@ impl BulkExecutor {
                     crate::caa::lookup_caa(&self.dns_resolver, domain, self.nameserver.as_deref())
                         .await?;
                 Ok(BulkResultData::Caa(policy))
+            }
+            BulkOperation::Blocklist { domain } => {
+                let report = crate::dnsbl::check_blocklists(
+                    &self.dns_resolver,
+                    domain,
+                    self.nameserver.as_deref(),
+                )
+                .await?;
+                Ok(BulkResultData::Blocklist(report))
+            }
+            BulkOperation::Routing { domain } => {
+                let report = self.routing_checker.check(domain).await?;
+                Ok(BulkResultData::Routing(report))
+            }
+            BulkOperation::Audit { domain } => {
+                // `[audit]` in the config still chooses the checks.
+                let report = self
+                    .auditor
+                    .audit(domain, crate::audit::AuditOptions::default())
+                    .await?;
+                Ok(BulkResultData::Audit(report.summary()))
             }
         }
     }
@@ -654,6 +704,9 @@ csv,format,example.org
             BulkOperation::Posture { domain: d.clone() },
             BulkOperation::Confusables { domain: d.clone() },
             BulkOperation::Caa { domain: d.clone() },
+            BulkOperation::Blocklist { domain: d.clone() },
+            BulkOperation::Routing { domain: d.clone() },
+            BulkOperation::Audit { domain: d.clone() },
         ];
         for op in &ops {
             assert_eq!(op.domain(), "example.com", "variant {:?}", op);
@@ -699,6 +752,9 @@ csv,format,example.org
             ("posture", BulkOperation::Posture { domain: bad() }),
             ("confusables", BulkOperation::Confusables { domain: bad() }),
             ("caa", BulkOperation::Caa { domain: bad() }),
+            ("blocklist", BulkOperation::Blocklist { domain: bad() }),
+            ("routing", BulkOperation::Routing { domain: bad() }),
+            ("audit", BulkOperation::Audit { domain: bad() }),
         ] {
             let results = executor.execute(vec![op], None).await;
             assert_eq!(results.len(), 1, "{name}: expected one result");

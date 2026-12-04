@@ -1,14 +1,17 @@
 //! Graded, multi-layer security assessment of one domain (`seer audit`).
 //!
 //! Seer's single-purpose checks (email posture, HTTP headers, TLS, DNSSEC,
-//! delegation, takeover, registration, plus DKIM, security.txt and the
-//! HTTP→HTTPS upgrade) each report in their own shape. This module runs them
+//! delegation, takeover, registration, plus DKIM, security.txt, the
+//! HTTP→HTTPS upgrade, the HTTPS DNS record, DNS blocklists and RPKI
+//! validity of the nameservers' routes) each report in their own shape. This module runs them
 //! together and normalises their results into [`Finding`]s — one model the
 //! later phases (profiling, estate, impersonator hunting) build on.
 //!
 //! - [`finding`] — the model. Ids are a stable contract.
 //! - [`score`] — category grades, overall grade, severity caps, pass gate.
 //! - [`baseline`] — accepted findings, so the gate fails only on new ones.
+//! - `export` — the report as SARIF 2.1.0 and JUnit XML
+//!   ([`AuditReport::to_sarif`], [`AuditReport::to_junit`]).
 //! - `checks` — the adapter table; every adapter maps its source's typed
 //!   report through a pure function, reading structured fields only.
 //!
@@ -20,14 +23,19 @@
 
 pub mod baseline;
 pub(crate) mod checks;
+mod estate;
+mod export;
 pub mod finding;
 pub mod score;
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use baseline::{AuditBaseline, BaselineDiff, FindingKey};
+pub use estate::{
+    EstateFinding, EstateOptions, EstateReport, ESTATE_DEFAULT_LIMIT, ESTATE_MAX_LIMIT,
+};
 pub use finding::{Category, CheckRun, CheckStatus, Finding, Severity};
 pub use score::{CategoryGrade, CategoryState, OverallGrade};
 
@@ -37,15 +45,27 @@ use crate::error::Result;
 use crate::grade::Letter;
 use crate::http::GuardedFetcher;
 use crate::lookup::SmartLookup;
+use crate::routing::RoutingChecker;
 use crate::ssl::SslChecker;
 use crate::validation::{normalize_domain, normalize_host};
 
 /// Per-run options.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct AuditOptions {
     /// Fail the gate ([`AuditReport::passed`]) when the overall letter is
     /// below this.
     pub fail_under: Option<Letter>,
+    /// Run only these checks (empty = all). Each entry is a check name as
+    /// [`CheckRun::check`] reports it (`tls.cipher`) or a category name
+    /// (`email`).
+    pub only: Vec<String>,
+    /// Leave these checks out (same names as `only`), in addition to the
+    /// config file's `[audit] skip`.
+    pub skip: Vec<String>,
+    /// Leave out the checks that ask a reputation or routing service about
+    /// the domain's addresses (DNS blocklists, RPKI), whatever the config
+    /// file's `[audit] third_party` says.
+    pub no_third_party: bool,
 }
 
 /// The graded audit of one domain.
@@ -86,7 +106,7 @@ impl AuditReport {
     }
 
     /// Sorts, grades and gates the raw check output.
-    fn assemble(
+    pub(crate) fn assemble(
         domain: String,
         host: String,
         mut output: checks::CheckOutput,
@@ -121,6 +141,65 @@ impl AuditReport {
     }
 }
 
+/// The short form of an [`AuditReport`]: the grade, the gate and what was
+/// found, without the per-check detail. It is what a bulk row, a rolled-up
+/// estate report and the grade history carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditSummary {
+    pub domain: String,
+    /// Letter grade, `None` when no category could be graded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Letter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
+    pub passed: bool,
+    /// False when any check was incomplete.
+    pub complete: bool,
+    pub critical: usize,
+    pub high: usize,
+    pub medium: usize,
+    pub low: usize,
+    pub info: usize,
+    /// Every finding, severity descending (the report's order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<SummaryFinding>,
+}
+
+/// One finding in an [`AuditSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryFinding {
+    pub id: String,
+    pub severity: Severity,
+    pub title: String,
+}
+
+impl AuditReport {
+    /// The report's short form.
+    pub fn summary(&self) -> AuditSummary {
+        AuditSummary {
+            domain: self.domain.clone(),
+            grade: self.overall.as_ref().map(|o| o.letter),
+            score: self.overall.as_ref().map(|o| o.score),
+            passed: self.passed,
+            complete: self.complete,
+            critical: self.count(Severity::Critical),
+            high: self.count(Severity::High),
+            medium: self.count(Severity::Medium),
+            low: self.count(Severity::Low),
+            info: self.count(Severity::Info),
+            findings: self
+                .findings
+                .iter()
+                .map(|f| SummaryFinding {
+                    id: f.id.to_string(),
+                    severity: f.severity,
+                    title: f.title.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Runs the audit. Build once and reuse: it owns the clients.
 pub struct Auditor {
     pub(crate) lookup: SmartLookup,
@@ -128,8 +207,23 @@ pub struct Auditor {
     pub(crate) ssl: SslChecker,
     pub(crate) dnssec: DnssecChecker,
     pub(crate) delegation: DelegationChecker,
+    pub(crate) routing: RoutingChecker,
+    pub(crate) smtp: crate::smtp::SmtpProber,
     pub(crate) http_timeout: Duration,
     pub(crate) deadline: Duration,
+    /// `[audit] skip` and `third_party` from the config file.
+    skip: Vec<String>,
+    third_party: bool,
+}
+
+impl std::fmt::Debug for Auditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Auditor")
+            .field("deadline", &self.deadline)
+            .field("skip", &self.skip)
+            .field("third_party", &self.third_party)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Auditor {
@@ -152,8 +246,12 @@ impl Auditor {
             ssl: SslChecker::from_config(config),
             dnssec: DnssecChecker::from_config(config),
             delegation: DelegationChecker::from_config(config),
+            routing: RoutingChecker::from_config(config),
+            smtp: crate::smtp::SmtpProber::from_config(config),
             http_timeout: config.http_timeout(),
             deadline: config.audit_timeout(),
+            skip: config.audit.skip.clone(),
+            third_party: config.audit.third_party,
         }
     }
 
@@ -165,18 +263,26 @@ impl Auditor {
     /// Audits `input` (a domain or host).
     ///
     /// # Errors
-    /// Only for input that fails normalization; every check failure is
-    /// reported inside the [`AuditReport`] as an incomplete check.
+    /// For input that fails normalization, or an `only`/`skip` entry that
+    /// names no check; every check failure is reported inside the
+    /// [`AuditReport`] as an incomplete check.
     pub async fn audit(&self, input: &str, options: AuditOptions) -> Result<AuditReport> {
         let domain = normalize_domain(input)?;
         let host = normalize_host(input)?;
+        let skip: Vec<String> = self.skip.iter().chain(&options.skip).cloned().collect();
+        let selection = checks::Selection {
+            only: &options.only,
+            skip: &skip,
+            third_party: self.third_party && !options.no_third_party,
+        };
+        selection.validate(checks::CHECKS)?;
         let output = {
             let ctx = checks::AuditContext {
                 auditor: self,
                 domain: &domain,
                 host: &host,
             };
-            checks::run_specs(checks::CHECKS, &ctx, self.deadline).await
+            checks::run_specs(checks::CHECKS, &ctx, self.deadline, selection).await
         };
         Ok(AuditReport::assemble(
             domain,

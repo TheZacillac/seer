@@ -22,6 +22,8 @@ expression: table
 /subdomains/{domain}                 Keyed   heavy     Default
 /diff/{domain_a}/{domain_b}          Keyed   standard  Default
 /caa/{domain}                        Keyed   light     Default
+/blocklist/{domain}                  Keyed   moderate  Default
+/routing/{domain}                    Keyed   moderate  Default
 /posture/{domain}                    Keyed   standard  Default
 /headers/{domain}                    Keyed   moderate  Default
 /audit/{domain}                      Keyed   heavy     Audit

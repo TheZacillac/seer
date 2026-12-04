@@ -1,0 +1,14 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_service (& fixture_service())
+---
+## HTTPS service: example.com
+
+- **HTTP/3**: advertised in DNS and Alt-Svc
+- **ECH**: configuration published
+- **Alt-Svc**: `h3=":443"; ma=86400`
+
+| Priority | Target | ALPN | Port | ECH | Hints |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `.` | h3, h2 | — | yes | 192.0.2.1, 2001:db8::1 |
+| 2 | `backup.example.net` | h2 | 8443 | no |  |
