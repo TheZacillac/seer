@@ -681,10 +681,11 @@ _TOOLS: dict[str, _Tool] = {
     ),
     "seer_audit": _Tool(
         "Graded security audit of a domain. Runs email (SPF, DMARC, DKIM selector probing, "
-        "MX hosts, MTA-STS, TLS-RPT, DANE, BIMI), web (security headers, cookies, "
-        "HTTP-to-HTTPS redirect, security.txt), TLS (certificate, legacy "
-        "protocol versions, CAA), DNS (DNSSEC, "
-        "delegation, nameserver network diversity), takeover (apex and "
+        "MX hosts, MTA-STS, TLS-RPT, DANE, BIMI, DNS blocklists), web (security headers, "
+        "cookies, HTTP-to-HTTPS redirect, security.txt, HTTPS DNS record), TLS (certificate "
+        "and chain, legacy protocol versions, weak cipher suites, CAA), DNS (DNSSEC and its "
+        "signing hygiene, delegation, nameserver network diversity, open zone transfer and "
+        "recursion, RPKI validity of nameserver routes), takeover (apex and "
         "www) and registration (expiry, registrar locks) checks, and returns findings with "
         "severity, evidence and remediation plus an A+ to F grade per category and overall. "
         "A critical finding caps the overall grade at F, a high one at C. Checks that could "

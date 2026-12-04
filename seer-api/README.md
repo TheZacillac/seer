@@ -119,6 +119,8 @@ Available only when `SEER_DOCS_ENABLED=true`:
 | `/delegation/{domain}` | GET | NS delegation health |
 | `/diff/{domain_a}/{domain_b}` | GET | Side-by-side domain comparison |
 | `/caa/{domain}` | GET | CAA policy lookup |
+| `/blocklist/{domain}` | GET | DNS blocklist check for the domain, its web addresses and its mail hosts |
+| `/routing/{domain}` | GET | Origin AS, prefix and RPKI validity of web, mail and nameserver addresses |
 | `/posture/{domain}` | GET | Email/DNS security posture |
 | `/headers/{domain}` | GET | HTTP security header + cookie audit |
 | `/audit/{domain}` | GET | Graded security assessment across email, web, TLS, DNS, takeover and registration (`5/minute`) |
@@ -289,7 +291,7 @@ Optional env vars:
 
 ### Available Tools
 
-All 33 tools, on both transports:
+All 35 tools, on both transports:
 
 | Tool | Description |
 |------|-------------|
@@ -311,6 +313,8 @@ All 33 tools, on both transports:
 | `seer_delegation` | NS delegation health |
 | `seer_diff` | Side-by-side domain comparison |
 | `seer_caa` | CAA policy lookup |
+| `seer_blocklist` | DNS blocklist check (domain, web and mail addresses) |
+| `seer_routing` | Origin AS, prefix and RPKI validity of web, mail and nameserver addresses |
 | `seer_posture` | Email/DNS security posture |
 | `seer_headers` | HTTP security header + cookie audit (graded A+–F) |
 | `seer_audit` | Graded security assessment across email, web, TLS, DNS, takeover and registration (`5/minute`) |

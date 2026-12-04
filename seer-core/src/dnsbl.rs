@@ -7,7 +7,7 @@
 //! [`check_blocklists`] asks every list in [`BLOCKLISTS`] about:
 //!
 //! - the domain's own IPv4 addresses (its A records),
-//! - the IPv4 addresses of its first [`MAX_MX_HOSTS`] MX hosts, and
+//! - the IPv4 addresses of its first `MAX_MX_HOSTS` MX hosts, and
 //! - the registrable domain itself, on the domain lists.
 //!
 //! **Refusals are not listings.** Several lists refuse queries that arrive
@@ -22,7 +22,7 @@
 //! IPv6 addresses are not checked: most lists publish IPv4 data only.
 //!
 //! **Bounds:** DNS only — nothing connects to the addresses. At most
-//! [`MAX_ADDRESSES`] addresses are checked, [`CONCURRENCY`] queries at a
+//! `MAX_ADDRESSES` addresses are checked, `CONCURRENCY` queries at a
 //! time, each under the resolver's per-query timeout. Single attempt per
 //! query, like every probe.
 

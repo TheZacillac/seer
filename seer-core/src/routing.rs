@@ -3,7 +3,7 @@
 //! covered by RPKI.
 //!
 //! For each public address of the domain itself (A/AAAA), of its first
-//! [`MAX_HOSTS_PER_ROLE`] MX hosts and of its first [`MAX_HOSTS_PER_ROLE`]
+//! `MAX_HOSTS_PER_ROLE` MX hosts and of its first `MAX_HOSTS_PER_ROLE`
 //! nameservers, [`RoutingChecker::check`] reports:
 //!
 //! - the **origin**: the announced prefix that covers the address and the
@@ -21,9 +21,9 @@
 //! empty and a failed RPKI call leaves [`RpkiStatus::Unknown`]; neither is
 //! read as "unrouted" or "invalid".
 //!
-//! **Bounds:** at most [`MAX_ADDRESSES`] addresses; every DNS lookup under
+//! **Bounds:** at most `MAX_ADDRESSES` addresses; every DNS lookup under
 //! the resolver's timeout and every HTTP call under the HTTP timeout, at
-//! most [`RPKI_CONCURRENCY`] of those at once. Single attempt each, like
+//! most `RPKI_CONCURRENCY` of those at once. Single attempt each, like
 //! every probe. Reserved addresses are skipped: they are announced by
 //! nobody, and are never sent to a third party.
 

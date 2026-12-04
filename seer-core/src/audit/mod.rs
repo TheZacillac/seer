@@ -1,14 +1,17 @@
 //! Graded, multi-layer security assessment of one domain (`seer audit`).
 //!
 //! Seer's single-purpose checks (email posture, HTTP headers, TLS, DNSSEC,
-//! delegation, takeover, registration, plus DKIM, security.txt and the
-//! HTTP→HTTPS upgrade) each report in their own shape. This module runs them
+//! delegation, takeover, registration, plus DKIM, security.txt, the
+//! HTTP→HTTPS upgrade, the HTTPS DNS record, DNS blocklists and RPKI
+//! validity of the nameservers' routes) each report in their own shape. This module runs them
 //! together and normalises their results into [`Finding`]s — one model the
 //! later phases (profiling, estate, impersonator hunting) build on.
 //!
 //! - [`finding`] — the model. Ids are a stable contract.
 //! - [`score`] — category grades, overall grade, severity caps, pass gate.
 //! - [`baseline`] — accepted findings, so the gate fails only on new ones.
+//! - `export` — the report as SARIF 2.1.0 and JUnit XML
+//!   ([`AuditReport::to_sarif`], [`AuditReport::to_junit`]).
 //! - `checks` — the adapter table; every adapter maps its source's typed
 //!   report through a pure function, reading structured fields only.
 //!

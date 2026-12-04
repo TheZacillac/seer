@@ -11,6 +11,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`seer blocklist <domain>`** (alias `dnsbl`) checks the domain, its web
+  addresses and the addresses of its first mail hosts against ten DNS
+  blocklists (Spamhaus SBL/XBL and DBL, SpamCop, Barracuda, PSBL, Mailspike,
+  UCEPROTECT level 1, DroneBL, SURBL, URIBL). The report lists each
+  `listing` with its return codes; a list that refused the query (several
+  do for large public resolvers) or failed is under `unavailable`, never
+  counted as clean. Check-style: exits 1 when anything is listed. Also
+  `seer.blocklist()`, `GET /blocklist/{domain}` (seer-api and seer-server)
+  and the `seer_blocklist` MCP tool.
+- **`seer routing <domain>`** (alias `asn`) shows who routes the domain:
+  the origin AS, announced prefix, AS name and RPKI validity (`valid`,
+  `invalid`, `not-found`, `unknown`) of its web, mail and nameserver
+  addresses. Origins come from Team Cymru's DNS service, RPKI validity
+  from RIPEstat. Also `seer.routing()`, `GET /routing/{domain}` and the
+  `seer_routing` MCP tool.
+- **`seer audit --sarif FILE` and `--junit FILE`** write the report as SARIF
+  2.1.0 (code scanning) and JUnit XML (CI test reports), in addition to the
+  normal output. With `--baseline`, accepted findings are `unchanged` in
+  SARIF and pass in JUnit, so both agree with the exit code.
+  `AuditReport::to_sarif` and `to_junit` are public in seer-core.
+- **`seer watch --audit`** (or `audit = true` under `[watch]`) also audits
+  every watched domain and reports only the findings that are new since
+  that domain's last audited run, kept in `~/.seer/audit-baselines.json`.
+  A new High or Critical finding makes the domain critical, a lower one a
+  warning; both are in the webhook payload. Each result gains an `audit`
+  object (`grade`, `complete`, `had_baseline`, `new`, `resolved`) when the
+  audit ran. The first audited run of a domain only records.
+- **`seer posture` verifies external DMARC report destinations** (RFC 7489
+  §7.1). For each `rua`/`ruf` address outside the domain it looks up
+  `<domain>._report._dmarc.<destination>`; `dmarc.external_reports` lists
+  each destination with `authorized` true, false or null (lookup failed).
+  Receivers do not send reports to a destination that has not authorized
+  them.
+- **`seer dnssec` reports signing hygiene.** New fields: `nsec3`
+  (`iterations`, `salt_length`), `signature` (the DNSKEY RRSIG's
+  `inception` and `expiration`) and `weaknesses` — `deprecated-algorithm`
+  (RSA/MD5, DSA, RSA/SHA-1, GOST), `sha1-digest` (a DS with only SHA-1),
+  `nsec3-iterations` (above zero, RFC 9276), `signature-expired` and
+  `signature-expiring` (under a tenth of the validity window left).
+- **`seer delegation` probes each nameserver for exposure.**
+  `open_zone_transfer` lists servers that answered an AXFR for the zone,
+  `open_recursion` those that answered a recursive query for a name they
+  are not authoritative for. Both also appear as warnings.
+- **`seer ssl` checks weak cipher suites and the chain.** `weak_cipher`
+  reports whether the server accepted a TLS 1.2 handshake offering only
+  RC4, 3DES, export or NULL suites, and which one. Two new warnings:
+  `incomplete-chain` (the server sends no intermediate) and `no-sct` (the
+  certificate embeds no Signed Certificate Timestamps).
+- **`seer audit` has four new checks and eighteen new findings.** The checks
+  `tls.cipher`, `web.https-record`, `email.blocklist` and `dns.rpki` appear
+  in `runs`. The findings:
+  - `email.dmarc.report-unauthorized` (Low) — an external DMARC report
+    destination has not authorized the reports.
+  - `email.blocklist.mail-listed`, `email.blocklist.domain-listed` (Medium)
+    and `email.blocklist.address-listed` (Low) — a mail host address, the
+    domain or a web address is on a DNS blocklist.
+  - `web.https-record.missing` (Info) — no HTTPS DNS record (RFC 9460).
+  - `tls.cipher.weak` (Medium), `tls.cert.incomplete-chain` (Medium) and
+    `tls.cert.no-sct` (Low).
+  - `dns.dnssec.weak-algorithm` (Medium), `dns.dnssec.sha1-digest` (Low),
+    `dns.dnssec.nsec3-iterations` (Low), `dns.dnssec.signature-expired`
+    (High) and `dns.dnssec.signature-expiring` (Medium).
+  - `dns.ns.open-transfer` (Medium), `dns.ns.open-recursion` (Medium) and
+    `dns.ns.no-ipv6` (Info).
+  - `dns.rpki.invalid` (High) — a nameserver sits on an RPKI-invalid route
+    — and `dns.rpki.unsigned` (Info) — on a route with no ROA.
+
+### Changed
+- **`seer audit` sends more queries, some to third parties.** The blocklist
+  check asks the DNS blocklists about the domain and its addresses, and the
+  RPKI check asks Team Cymru (DNS) and RIPEstat (HTTPS) about the
+  nameservers' addresses. A domain with existing baselines may show the new
+  findings above as `new` on its next `--baseline` run; re-record once to
+  accept them.
+- `seer delegation` runs its exposure probes after the NS comparison, under
+  the same overall deadline; a probe that does not finish leaves the lists
+  empty rather than failing the check.
+
 ## [0.61.0] - 2026-12-02
 
 ### Added
