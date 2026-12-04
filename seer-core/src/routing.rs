@@ -405,6 +405,16 @@ impl RoutingChecker {
     }
 
     /// The announcement covering `ip`, from Team Cymru's origin zone.
+    /// The announcement covering `ip` with its AS name, and no RPKI
+    /// lookup: two DNS queries, nothing over HTTP.
+    pub(crate) async fn named_origin(&self, ip: IpAddr) -> Option<RouteOrigin> {
+        let mut origin = self.origin(ip).await?;
+        if origin.name.is_none() {
+            origin.name = self.as_name(origin.asn).await;
+        }
+        Some(origin)
+    }
+
     async fn origin(&self, ip: IpAddr) -> Option<RouteOrigin> {
         let records = self
             .dns

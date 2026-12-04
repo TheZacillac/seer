@@ -1,0 +1,17 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_parked (& fixture_parked())
+---
+
+[1;95mSite use: idle.example[0m
+[37m──────────────────────[0m
+  [1;96mVerdict[0m: [1;93mfor sale[0m
+  [1;96mFinal URL[0m: [97mhttps://sedo.com/search/details/?domain=idle.example[0m
+  [1;96mHTTP status[0m: [97m200[0m
+  [1;96mTitle[0m: [97midle.example is for sale[0m
+  [1;96mEvidence[0m:
+    - [97mThe web address redirects to Sedo (sedo.com).[0m
+    - [97mNameserver ns1.sedoparking.com belongs to Sedo.[0m
+  [1;96mNameservers[0m:
+    - [97mns1.sedoparking.com[0m
+    - [97mns2.sedoparking.com[0m

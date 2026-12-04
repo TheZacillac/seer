@@ -1,0 +1,21 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_zone_check (& fixture_zone_check())
+---
+## Zone check: example.com
+
+9 of 12 RRsets match `ns1.new-provider.example`.
+
+| Name | Type | Result | File | Live |
+| --- | --- | --- | --- | --- |
+| `example.com` | MX | missing | 10 mail.example.com |  |
+| `www.example.com` | A | differs | 192.0.2.10 | 192.0.2.99; 192.0.2.100 |
+| `api.example.com` | TXT | failed | "v=spf1 -all" | DNS query timed out |
+
+### Zone file problems
+
+- both.example.com has a CNAME beside other records; a CNAME must stand alone (RFC 1034 §3.6.2).
+
+### Notes
+
+- 2 record(s) of types Seer does not model were not compared.

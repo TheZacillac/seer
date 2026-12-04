@@ -84,6 +84,26 @@ pub struct SpfPolicy {
     /// record was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_lookups: Option<usize>,
+    /// The records the SPF record includes or redirects to, in the order
+    /// they were read, each with its own DNS-lookup cost: where
+    /// [`dns_lookups`](Self::dns_lookups) is spent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<SpfInclude>,
+}
+
+/// One record reached through `include:` or `redirect=` while counting an
+/// SPF record's DNS lookups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpfInclude {
+    /// The name whose SPF record was read (`_spf.google.com`).
+    pub name: String,
+    /// The record that named it: `None` for the domain's own record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// DNS-querying terms in this record alone (its own includes are
+    /// separate entries). `None` when the record could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookups: Option<usize>,
 }
 
 /// Why SPF evaluation ends in `permerror` (RFC 7208 §2.6.7): receivers get no
@@ -558,6 +578,8 @@ struct SpfFollowUp {
     /// DNS-querying terms counted across the record and the records it
     /// includes or redirects to (stops once past [`MAX_SPF_LOOKUPS`]).
     lookups: usize,
+    /// The included and redirected records behind that count.
+    includes: Vec<SpfInclude>,
 }
 
 fn spf_verdict_note(verdict: PostureVerdict) -> Option<String> {
@@ -582,6 +604,7 @@ fn unknown_spf(reason: &str) -> Assessed<SpfPolicy> {
             verdict: PostureVerdict::Unknown,
             permerror: None,
             dns_lookups: None,
+            includes: Vec::new(),
         },
         notes: vec![format!(
             "SPF lookup failed ({reason}) — SPF posture is unknown, not absent."
@@ -602,6 +625,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                     verdict: PostureVerdict::Absent,
                     permerror: None,
                     dns_lookups: None,
+                    includes: Vec::new(),
                 },
                 notes: vec!["No SPF record — sending sources are undeclared.".to_string()],
             };
@@ -615,6 +639,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                     verdict: PostureVerdict::Weak,
                     permerror: Some(SpfPermerror::MultipleRecords),
                     dns_lookups: None,
+                    includes: Vec::new(),
                 },
                 notes: vec![format!(
                     "{count} SPF records are published — SPF evaluation fails with permerror \
@@ -635,6 +660,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                 verdict,
                 permerror,
                 dns_lookups: Some(follow_up.lookups),
+                includes: follow_up.includes.clone(),
             },
             notes: vec![note],
         };
@@ -709,6 +735,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
             record: Some(record.to_string()),
             permerror: None,
             dns_lookups: Some(follow_up.lookups),
+            includes: follow_up.includes.clone(),
         },
         notes,
     }
@@ -1327,22 +1354,29 @@ async fn follow_spf_redirect(dns: Dns<'_>, first_target: String) -> RedirectOutc
 /// N. Every target was counted as a term when it was found, so a record
 /// within the limit fetches each of its targets either way, and the verdict
 /// (count above the limit or not) is the one a target-by-target walk gives.
-async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> usize {
-    let (mut count, mut level) = spf_lookup_terms(record);
+async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> (usize, Vec<SpfInclude>) {
+    let (mut count, targets) = spf_lookup_terms(record);
+    let mut level: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t, None)).collect();
+    let mut includes = Vec::new();
     let mut fetched = 0;
     while !level.is_empty() && count <= MAX_SPF_LOOKUPS && fetched < MAX_SPF_LOOKUPS {
         level.truncate(MAX_SPF_LOOKUPS - fetched);
         fetched += level.len();
         let records =
-            futures::future::join_all(level.iter().map(|target| dns.spf_record(target))).await;
-        level = Vec::new();
-        for included in records.into_iter().flatten() {
-            let (terms, targets) = spf_lookup_terms(&included);
-            count += terms;
-            level.extend(targets);
+            futures::future::join_all(level.iter().map(|(target, _)| dns.spf_record(target))).await;
+        let mut next = Vec::new();
+        for ((name, via), included) in level.into_iter().zip(records) {
+            let lookups = included.map(|included| {
+                let (terms, targets) = spf_lookup_terms(&included);
+                count += terms;
+                next.extend(targets.into_iter().map(|t| (t, Some(name.clone()))));
+                terms
+            });
+            includes.push(SpfInclude { name, via, lookups });
         }
+        level = next;
     }
-    count
+    (count, includes)
 }
 
 /// SPF for the apex TXT lookup: follows `redirect=` when the record has no
@@ -1362,8 +1396,13 @@ async fn assess_spf(dns: Dns<'_>, apex_txt: &TxtLookup) -> Assessed<SpfPolicy> {
                 _ => None,
             }
         };
-        (follow_up.redirect, follow_up.lookups) =
+        let (redirect, (lookups, includes)) =
             tokio::join!(redirect, count_spf_lookups(dns, record));
+        follow_up = SpfFollowUp {
+            redirect,
+            lookups,
+            includes,
+        };
     }
     build_spf(apex_txt, &follow_up)
 }
@@ -2422,6 +2461,7 @@ mod tests {
         let at_limit = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS,
+            includes: Vec::new(),
         };
         let limit = build_spf(&record, &at_limit);
         assert_eq!(limit.policy.verdict, PostureVerdict::Strict);
@@ -2435,6 +2475,7 @@ mod tests {
         let roomy = SpfFollowUp {
             redirect: None,
             lookups: 3,
+            includes: Vec::new(),
         };
         let roomy = build_spf(&record, &roomy);
         assert_eq!(roomy.policy.dns_lookups, Some(3));
@@ -2442,6 +2483,7 @@ mod tests {
         let over = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS + 1,
+            includes: Vec::new(),
         };
         let spf = build_spf(&record, &over);
         assert_eq!(spf.policy.verdict, PostureVerdict::Weak);
@@ -2527,7 +2569,15 @@ mod tests {
         let record = "v=spf1 include:_a.wide.test include:_b.wide.test include:_c.wide.test -all";
 
         // 3 includes, 2 nested includes, and an `a` in each nested record.
-        assert_eq!(count_spf_lookups(dns, record).await, 7);
+        let (count, includes) = count_spf_lookups(dns, record).await;
+        assert_eq!(count, 7);
+        // The tree: each record with the record that named it and its own cost.
+        let entry = |name: &str| includes.iter().find(|i| i.name == name).unwrap();
+        assert_eq!(includes.len(), 5);
+        assert_eq!(entry("_a.wide.test").via, None);
+        assert_eq!(entry("_a.wide.test").lookups, Some(1));
+        assert_eq!(entry("_c.wide.test").lookups, Some(0));
+        assert_eq!(entry("_a2.wide.test").via.as_deref(), Some("_a.wide.test"));
         let asked = asked.lock().unwrap();
         let position = |name: &str| asked.iter().position(|q| q == name).unwrap();
         let last_first = ["_a.wide.test", "_b.wide.test", "_c.wide.test"]

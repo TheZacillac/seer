@@ -144,6 +144,24 @@ impl HumanFormatter {
                 })
                 .as_deref(),
         ));
+        for include in &posture.spf.includes {
+            let cost = match include.lookups {
+                Some(1) => "1 lookup".to_string(),
+                Some(n) => format!("{n} lookups"),
+                None => "not readable".to_string(),
+            };
+            let via = include
+                .via
+                .as_deref()
+                .map(|v| format!(" via {}", sanitize_line(v)))
+                .unwrap_or_default();
+            out.push(format!(
+                "      {} {}{}",
+                self.value(&sanitize_line(&include.name)),
+                self.dim(&cost),
+                self.dim(&via),
+            ));
+        }
         out.push(line(
             "DMARC",
             posture.dmarc.verdict,

@@ -1,0 +1,17 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_evidence (& fixture_evidence())
+---
+
+[1;95mEvidence: shop.example.com[0m
+[37m──────────────────────────[0m
+  [1;96mCaptured[0m: [97m2026-03-01T12:00:00Z[0m
+  [1;96mSHA-256[0m: [97me3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855[0m
+  [1;96mRegistration[0m: [1;93mnot captured[0m
+  [1;96mDNS[0m: [97m0 records[0m
+  [1;96mCertificate[0m: [1;93mnot captured[0m
+  [1;96mHTTP[0m: [97m200 from https://shop.example.com/login[0m
+  [1;96mTitle[0m: [97mSign in | Shop[0m
+  [1;96mBody[0m: [97m5120 bytes, sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad[0m
+  [1;96mNot captured[0m:
+    - [97mCertificate: connection timed out[0m

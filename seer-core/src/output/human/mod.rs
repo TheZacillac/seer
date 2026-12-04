@@ -33,6 +33,7 @@ mod diff;
 mod dig;
 mod dns;
 mod domain_info;
+mod intel;
 mod lookup;
 mod propagation;
 mod rdap;

@@ -446,7 +446,24 @@ fn fixture_posture() -> EmailPosture {
             all_qualifier: Some("-".into()),
             verdict: PostureVerdict::Strict,
             permerror: None,
-            dns_lookups: None,
+            dns_lookups: Some(4),
+            includes: vec![
+                seer_core::posture::SpfInclude {
+                    name: "_spf.google.com".into(),
+                    via: None,
+                    lookups: Some(3),
+                },
+                seer_core::posture::SpfInclude {
+                    name: "_netblocks.google.com".into(),
+                    via: Some("_spf.google.com".into()),
+                    lookups: Some(0),
+                },
+                seer_core::posture::SpfInclude {
+                    name: "gone.example.net".into(),
+                    via: None,
+                    lookups: None,
+                },
+            ],
         },
         dmarc: DmarcPolicy {
             present: true,
@@ -2263,4 +2280,337 @@ fn fixture_estate() -> seer_core::EstateReport {
 snapshot_tests! {
     human_estate_snapshot => human.format_estate(fixture_estate());
     markdown_estate_snapshot => markdown.format_estate(fixture_estate());
+}
+
+// --- Intelligence and operations reports -----------------------------------
+
+fn fixture_abuse() -> seer_core::AbuseReport {
+    use seer_core::{AbuseContact, AbuseRole};
+    seer_core::AbuseReport {
+        domain: "shop.example.com".into(),
+        registrable_domain: "example.com".into(),
+        contacts: vec![
+            AbuseContact {
+                roles: vec![AbuseRole::Registrar],
+                name: Some("Example Registrar, Inc.".into()),
+                email: Some("abuse@registrar.example".into()),
+                phone: Some("+1.5550100".into()),
+                found_via: None,
+                handle: None,
+            },
+            AbuseContact {
+                roles: vec![AbuseRole::Hosting, AbuseRole::Mail],
+                name: Some("EXAMPLE-NET".into()),
+                email: Some("abuse@net.example".into()),
+                phone: None,
+                found_via: Some("shop.example.com 192.0.2.10".into()),
+                handle: Some("NET-192-0-2-0-1".into()),
+            },
+            AbuseContact {
+                roles: vec![AbuseRole::Dns],
+                name: Some("DNS|HOST".into()),
+                email: None,
+                phone: None,
+                found_via: Some("ns1.dns.example 198.51.100.1".into()),
+                handle: Some("NET-198-51-100-0-1".into()),
+            },
+        ],
+        notes: vec!["The network holding 2001:db8::1 could not be looked up (timeout).".into()],
+    }
+}
+
+fn fixture_parked() -> seer_core::ParkedReport {
+    seer_core::ParkedReport {
+        domain: "idle.example".into(),
+        site_use: seer_core::SiteUse::ForSale,
+        evidence: vec![
+            "The web address redirects to Sedo (sedo.com).".into(),
+            "Nameserver ns1.sedoparking.com belongs to Sedo.".into(),
+        ],
+        nameservers: vec!["ns1.sedoparking.com".into(), "ns2.sedoparking.com".into()],
+        final_url: Some("https://sedo.com/search/details/?domain=idle.example".into()),
+        status: Some(200),
+        title: Some("idle.example is for sale".into()),
+    }
+}
+
+fn fixture_stack() -> seer_core::StackReport {
+    use seer_core::{StackEntry, StackLayer};
+    seer_core::StackReport {
+        domain: "example.com".into(),
+        layers: vec![
+            StackEntry {
+                layer: StackLayer::Dns,
+                providers: vec!["Cloudflare".into(), "NS1".into()],
+                hosts: vec!["ada.ns.cloudflare.com".into(), "dns1.p01.nsone.net".into()],
+                network: Some("AS13335 CLOUDFLARENET, US".into()),
+            },
+            StackEntry {
+                layer: StackLayer::Mail,
+                providers: vec!["Google Workspace".into()],
+                hosts: vec!["aspmx.l.google.com".into()],
+                network: Some("AS15169 GOOGLE, US".into()),
+            },
+            StackEntry {
+                layer: StackLayer::Web,
+                providers: vec![],
+                hosts: vec!["example.com".into()],
+                network: Some("AS64500 EXAMPLE-NET".into()),
+            },
+        ],
+        notes: vec![],
+    }
+}
+
+fn fixture_sweep() -> seer_core::SweepReport {
+    use seer_core::{SweepEntry, SweepState};
+    let entry = |tld: &str, state| SweepEntry {
+        domain: format!("example.{tld}"),
+        tld: tld.into(),
+        state,
+        registrar: None,
+        organization: None,
+        created: None,
+        expires: None,
+        nameservers: vec![],
+        detail: None,
+    };
+    seer_core::SweepReport {
+        label: "example".into(),
+        entries: vec![
+            SweepEntry {
+                registrar: Some("Example Registrar, Inc.".into()),
+                organization: Some("Example Corp".into()),
+                expires: Some("2031-08-13T04:00:00Z".parse().unwrap()),
+                ..entry("com", SweepState::Registered)
+            },
+            entry("dev", SweepState::Available),
+            SweepEntry {
+                detail: Some("likely registered".into()),
+                ..entry("co.uk", SweepState::Unknown)
+            },
+        ],
+        registered: 1,
+        available: 1,
+        unknown: 1,
+        notes: vec!["example.bad tld is not a valid domain name; skipped.".into()],
+    }
+}
+
+fn fixture_portfolio() -> seer_core::PortfolioReport {
+    use seer_core::PortfolioDomain;
+    let domain = |name: &str| PortfolioDomain {
+        domain: name.into(),
+        registered: true,
+        registrar: Some("Example Registrar, Inc.".into()),
+        expires: None,
+        days_left: None,
+        dns_providers: vec!["cloudflare.com".into()],
+        locked: Some(true),
+        dnssec: Some(false),
+        error: None,
+    };
+    let rows = vec![
+        PortfolioDomain {
+            locked: Some(false),
+            ..domain("no-date.example")
+        },
+        PortfolioDomain {
+            registered: false,
+            registrar: None,
+            dns_providers: vec![],
+            locked: None,
+            dnssec: None,
+            ..domain("free.example")
+        },
+        PortfolioDomain {
+            error: Some("WHOIS timed out".into()),
+            ..domain("slow.example")
+        },
+    ];
+    seer_core::PortfolioReport {
+        summary: seer_core::portfolio::summarize(&rows),
+        domains: rows,
+        notes: vec!["\"not a domain\" is not a valid domain name; skipped.".into()],
+    }
+}
+
+fn fixture_evidence() -> seer_core::EvidenceBundle {
+    seer_core::EvidenceBundle {
+        domain: "shop.example.com".into(),
+        registrable_domain: "example.com".into(),
+        captured_at: "2026-03-01T12:00:00Z".parse().unwrap(),
+        seer_version: "1.0.0".into(),
+        registration: None,
+        dns: vec![],
+        certificate: None,
+        http: Some(seer_core::HttpCapture {
+            url: "https://shop.example.com/".into(),
+            final_url: "https://shop.example.com/login".into(),
+            status: 200,
+            redirects: 1,
+            headers: vec![("server".into(), "nginx".into())],
+            title: Some("Sign in | Shop".into()),
+            body_sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            body_bytes: 5120,
+        }),
+        errors: vec!["Certificate: connection timed out".into()],
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+    }
+}
+
+fn fixture_zone_check() -> seer_core::ZoneCheckReport {
+    use seer_core::{RecordType, ZoneDiffKind, ZoneDifference};
+    seer_core::ZoneCheckReport {
+        origin: "example.com".into(),
+        nameserver: Some("ns1.new-provider.example".into()),
+        rrsets: 12,
+        matching: 9,
+        differences: vec![
+            ZoneDifference {
+                name: "example.com".into(),
+                record_type: RecordType::MX,
+                kind: ZoneDiffKind::Missing,
+                expected: vec!["10 mail.example.com".into()],
+                live: vec![],
+                detail: None,
+            },
+            ZoneDifference {
+                name: "www.example.com".into(),
+                record_type: RecordType::A,
+                kind: ZoneDiffKind::Differs,
+                expected: vec!["192.0.2.10".into()],
+                live: vec!["192.0.2.99".into(), "192.0.2.100".into()],
+                detail: None,
+            },
+            ZoneDifference {
+                name: "api.example.com".into(),
+                record_type: RecordType::TXT,
+                kind: ZoneDiffKind::Failed,
+                expected: vec!["\"v=spf1 -all\"".into()],
+                live: vec![],
+                detail: Some("DNS query timed out".into()),
+            },
+        ],
+        lint: vec!["both.example.com has a CNAME beside other records; a CNAME must stand alone (RFC 1034 §3.6.2).".into()],
+        notes: vec!["2 record(s) of types Seer does not model were not compared.".into()],
+    }
+}
+
+fn fixture_mail_reports() -> seer_core::MailReportSummary {
+    use seer_core::mailreport::{summarize, DmarcSource, TlsRptFailure, TlsRptPolicyResult};
+    use seer_core::{DmarcAggregate, MailReport, MailReportFile, TlsReport};
+    let source = |ip: &str, count, pass| DmarcSource {
+        source_ip: ip.into(),
+        count,
+        disposition: "none".into(),
+        dkim_aligned: pass,
+        spf_aligned: false,
+        header_from: Some("example.com".into()),
+        dkim: vec![],
+        spf: vec![],
+    };
+    summarize(vec![
+        MailReportFile {
+            file: "google.com!example.com!1700000000!1700086399.xml.gz".into(),
+            report: Some(MailReport::Dmarc(DmarcAggregate {
+                org: "google.com".into(),
+                report_id: "123".into(),
+                begin: None,
+                end: None,
+                domain: "example.com".into(),
+                policy: Some("reject".into()),
+                messages: 57,
+                passing: 40,
+                failing: 17,
+                sources: vec![
+                    source("198.51.100.3", 12, false),
+                    source("203.0.113.7", 5, false),
+                    source("192.0.2.10", 40, true),
+                ],
+            })),
+            error: None,
+        },
+        MailReportFile {
+            file: "tls.json".into(),
+            report: Some(MailReport::TlsRpt(TlsReport {
+                org: "Example Mail".into(),
+                report_id: "tls-1".into(),
+                begin: None,
+                end: None,
+                successful: 100,
+                failed: 5,
+                policies: vec![TlsRptPolicyResult {
+                    policy_type: "sts".into(),
+                    policy_domain: "example.com".into(),
+                    successful: 100,
+                    failed: 5,
+                    failures: vec![TlsRptFailure {
+                        result_type: "certificate-expired".into(),
+                        count: 5,
+                        sending_mta_ip: None,
+                        receiving_mx: Some("mx.example.com".into()),
+                    }],
+                }],
+            })),
+            error: None,
+        },
+        MailReportFile {
+            file: "notes.txt".into(),
+            report: None,
+            error: Some("not a DMARC aggregate report (XML) or an SMTP TLS report (JSON)".into()),
+        },
+    ])
+}
+
+fn fixture_service() -> seer_core::ServiceReport {
+    seer_core::ServiceReport {
+        domain: "example.com".into(),
+        bindings: vec![
+            seer_core::ServiceBinding {
+                priority: 1,
+                target: ".".into(),
+                alpn: vec!["h3".into(), "h2".into()],
+                port: None,
+                ech: true,
+                ipv4_hints: vec!["192.0.2.1".into()],
+                ipv6_hints: vec!["2001:db8::1".into()],
+            },
+            seer_core::ServiceBinding {
+                priority: 2,
+                target: "backup.example.net".into(),
+                alpn: vec!["h2".into()],
+                port: Some(8443),
+                ech: false,
+                ipv4_hints: vec![],
+                ipv6_hints: vec![],
+            },
+        ],
+        alt_svc: Some("h3=\":443\"; ma=86400".into()),
+        http3_in_dns: true,
+        http3_in_alt_svc: true,
+        ech: true,
+        notes: vec![],
+    }
+}
+
+snapshot_tests! {
+    human_abuse_snapshot => human.format_abuse(fixture_abuse());
+    markdown_abuse_snapshot => markdown.format_abuse(fixture_abuse());
+    human_parked_snapshot => human.format_parked(fixture_parked());
+    markdown_parked_snapshot => markdown.format_parked(fixture_parked());
+    human_stack_snapshot => human.format_stack(fixture_stack());
+    markdown_stack_snapshot => markdown.format_stack(fixture_stack());
+    human_sweep_snapshot => human.format_sweep(fixture_sweep());
+    markdown_sweep_snapshot => markdown.format_sweep(fixture_sweep());
+    human_portfolio_snapshot => human.format_portfolio(fixture_portfolio());
+    markdown_portfolio_snapshot => markdown.format_portfolio(fixture_portfolio());
+    human_evidence_snapshot => human.format_evidence(fixture_evidence());
+    markdown_evidence_snapshot => markdown.format_evidence(fixture_evidence());
+    human_zone_check_snapshot => human.format_zone_check(fixture_zone_check());
+    markdown_zone_check_snapshot => markdown.format_zone_check(fixture_zone_check());
+    human_mail_reports_snapshot => human.format_mail_reports(fixture_mail_reports());
+    markdown_mail_reports_snapshot => markdown.format_mail_reports(fixture_mail_reports());
+    human_service_snapshot => human.format_service(fixture_service());
+    markdown_service_snapshot => markdown.format_service(fixture_service());
 }

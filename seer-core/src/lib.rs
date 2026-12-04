@@ -13,6 +13,7 @@ macro_rules! static_regex {
     };
 }
 
+pub mod abuse;
 pub mod audit;
 pub mod availability;
 pub mod block;
@@ -36,6 +37,7 @@ pub mod domain_info;
 #[cfg(feature = "cli")]
 pub mod drift;
 pub mod error;
+pub mod evidence;
 #[cfg(feature = "cli")]
 mod fsutil;
 pub mod grade;
@@ -48,9 +50,12 @@ mod legacy_tls;
 #[cfg(feature = "cli")]
 pub mod logging;
 pub mod lookup;
+pub mod mailreport;
 pub mod net;
 #[cfg(feature = "cli")]
 pub mod output;
+pub mod parked;
+pub mod portfolio;
 pub mod posture;
 mod psl;
 pub mod rdap;
@@ -59,8 +64,11 @@ pub mod routing;
 pub mod security_txt;
 pub mod smtp;
 pub mod ssl;
+pub mod stack;
 pub mod status;
 pub mod subdomains;
+pub mod svcb;
+pub mod sweep;
 pub mod takeover;
 pub mod tld;
 mod tls;
@@ -70,6 +78,7 @@ pub mod watchlist;
 #[cfg(feature = "cli")]
 pub mod webhook;
 pub mod whois;
+pub mod zone;
 
 pub use audit::{
     AuditBaseline, AuditOptions, AuditReport, AuditSummary, Auditor, EstateFinding, EstateOptions,
@@ -103,6 +112,7 @@ pub use status::{CertificateInfo, DnsResolution, DomainExpiration, StatusClient,
 pub use tld::{all_tlds, lookup_tld, lookup_tld_with, TldInfo};
 pub use whois::{WhoisClient, WhoisResponse};
 
+pub use abuse::{AbuseContact, AbuseLookup, AbuseReport, AbuseRole};
 pub use bulk::{BulkExecutor, BulkOperation, BulkResult};
 pub use caa::{CaaPolicy, CaaRecord, IssuerCaaMatch};
 pub use confusables::{
@@ -115,6 +125,7 @@ pub use domain_info::{
 };
 #[cfg(feature = "cli")]
 pub use drift::{DriftReport, FieldChange};
+pub use evidence::{EvidenceBundle, EvidenceCollector, HttpCapture};
 pub use headers::{
     audit_headers, CookieFinding, Disclosure, HeaderFinding, HeaderReport, HeaderVerdict,
     DEFAULT_HEADER_TIMEOUT,
@@ -122,12 +133,17 @@ pub use headers::{
 #[cfg(feature = "cli")]
 pub use history::{HistoryEntry, LookupHistory};
 pub use legacy_tls::{LegacyTls, WeakCipher};
+pub use mailreport::{
+    parse_mail_report, DmarcAggregate, MailReport, MailReportFile, MailReportSummary, TlsReport,
+};
 #[cfg(feature = "cli")]
 pub use output::{OutputFormat, OutputFormatter};
+pub use parked::{ParkedReport, ParkingChecker, SiteUse};
+pub use portfolio::{portfolio, PortfolioDomain, PortfolioReport, PortfolioSummary};
 pub use posture::{
     lookup_email_posture, BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture,
     ExternalReportDestination, MailExchangers, MtaStsPolicy, MxIssue, MxIssueKind, PostureVerdict,
-    SpfPermerror, SpfPolicy, TlsRptPolicy,
+    SpfInclude, SpfPermerror, SpfPolicy, TlsRptPolicy,
 };
 pub use routing::{
     AddressRole, RouteOrigin, RoutedAddress, RoutingChecker, RoutingReport, RpkiStatus,
@@ -136,12 +152,15 @@ pub use smtp::{MtaStsFile, SmtpHost, SmtpProber, SmtpReport, SmtpState, SmtpTls}
 pub use ssl::{
     CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslChecker, SslReport,
 };
+pub use stack::{StackChecker, StackEntry, StackLayer, StackReport};
 pub use subdomains::{
     classify_subdomains, ClassifiedSubdomain, Issuance, IssuanceReport, SubdomainClassification,
     SubdomainEnumerator, SubdomainResult, SubdomainStatus,
 };
 #[cfg(feature = "cli")]
 pub use subdomains::{SubdomainBaseline, SubdomainBaselineDiff, SubdomainBaselines};
+pub use svcb::{ServiceBinding, ServiceChecker, ServiceReport};
+pub use sweep::{sweep, SweepEntry, SweepReport, SweepState, DEFAULT_TLDS};
 pub use takeover::{
     scan_takeover, TakeoverFinding, TakeoverReport, TakeoverVerdict, DEFAULT_TAKEOVER_TIMEOUT,
 };
@@ -151,3 +170,4 @@ pub use watchlist::{
     AuditBaselines, CertBaselines, GradePoint, WatchAudit, WatchCertificates, WatchFinding,
     WatchReport, WatchResult, Watchlist,
 };
+pub use zone::{parse_zone, ZoneCheckReport, ZoneChecker, ZoneDiffKind, ZoneDifference};

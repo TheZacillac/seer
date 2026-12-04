@@ -1,0 +1,11 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_stack (& fixture_stack())
+---
+## Providers: example.com
+
+| Layer | Provider | Hosts | Network |
+| --- | --- | --- | --- |
+| dns | Cloudflare, NS1 | ada.ns.cloudflare.com, dns1.p01.nsone.net | AS13335 CLOUDFLARENET, US |
+| mail | Google Workspace | aspmx.l.google.com | AS15169 GOOGLE, US |
+| web | not recognized | example.com | AS64500 EXAMPLE-NET |

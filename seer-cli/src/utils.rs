@@ -1214,6 +1214,7 @@ mod tests {
                 verdict: PostureVerdict::Strict,
                 permerror: None,
                 dns_lookups: None,
+                includes: Vec::new(),
             },
             dmarc: DmarcPolicy {
                 present: true,

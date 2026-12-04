@@ -1,0 +1,12 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_service (& fixture_service())
+---
+
+[1;95mHTTPS service: example.com[0m
+[37m──────────────────────────[0m
+  [1;96mHTTP/3[0m: [1;92madvertised in DNS and Alt-Svc[0m
+  [1;96mECH[0m: [1;92mconfiguration published[0m
+  [1;96mAlt-Svc[0m: [97mh3=":443"; ma=86400[0m
+  [1;96mHTTPS[0m  [97m1 .  alpn h3,h2  hints 192.0.2.1,2001:db8::1[0m
+  [1;96mHTTPS[0m  [97m2 backup.example.net  alpn h2  port 8443[0m

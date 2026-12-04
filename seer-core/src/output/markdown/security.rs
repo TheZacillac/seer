@@ -132,6 +132,20 @@ impl MarkdownFormatter {
             };
             out.push(format!("| {name} | {} | {detail} |", verdict.as_str()));
         }
+        if !posture.spf.includes.is_empty() {
+            out.extend([String::new(), "### SPF includes".to_string(), String::new()]);
+            table_header(&mut out, &["Record", "Included by", "DNS lookups"]);
+            for include in &posture.spf.includes {
+                out.push(format!(
+                    "| `{}` | {} | {} |",
+                    MdCode(&include.name),
+                    or_dash(include.via.as_deref()),
+                    include
+                        .lookups
+                        .map_or_else(|| "not readable".to_string(), |n| n.to_string()),
+                ));
+            }
+        }
         bullet_section(&mut out, "Advisories", &posture.notes);
         out.join("\n")
     }

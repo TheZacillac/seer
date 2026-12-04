@@ -64,6 +64,15 @@ macro_rules! with_report_methods {
             format_blocklists(report: crate::dnsbl::BlocklistReport);
             format_routing(report: crate::routing::RoutingReport);
             format_confusables(report: crate::confusables::ConfusableReport);
+            format_abuse(report: crate::abuse::AbuseReport);
+            format_parked(report: crate::parked::ParkedReport);
+            format_stack(report: crate::stack::StackReport);
+            format_sweep(report: crate::sweep::SweepReport);
+            format_portfolio(report: crate::portfolio::PortfolioReport);
+            format_evidence(bundle: crate::evidence::EvidenceBundle);
+            format_zone_check(report: crate::zone::ZoneCheckReport);
+            format_mail_reports(summary: crate::mailreport::MailReportSummary);
+            format_service(report: crate::svcb::ServiceReport);
             format_subdomain_classification(result: crate::subdomains::SubdomainClassification);
             format_subdomain_baseline_diff(report: crate::subdomains::SubdomainBaselineDiff);
         }

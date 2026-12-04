@@ -1,0 +1,14 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_sweep (& fixture_sweep())
+---
+
+[1;95mTLD sweep: example[0m
+[37m──────────────────[0m
+[97m1[0m registered, [97m1[0m available, [97m1[0m unknown
+
+  example.com    [97mregistered[0m  [90mExample Registrar, Inc. · Example Corp · expires 2031-08-13[0m
+  example.dev    [1;92mavailable [0m  [90m[0m
+  example.co.uk  [90munknown   [0m  [90mlikely registered[0m
+
+  [90mexample.bad tld is not a valid domain name; skipped.[0m

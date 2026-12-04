@@ -65,6 +65,7 @@ pub use trace::{DnsTrace, DnsTracer, TraceHop};
 // Crate-internal: shared with `net.rs` so the SSRF fallback resolver and the
 // main resolver cannot drift apart on option settings.
 pub(crate) use resolver::apply_standard_opts;
+pub(crate) use resolver::to_dns_record;
 
 /// The per-query DNS timeout when no config supplies one — the config
 /// file's `timeouts.dns_secs` default. One definition for every DNS client's
