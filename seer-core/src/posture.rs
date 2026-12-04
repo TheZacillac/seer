@@ -77,6 +77,13 @@ pub struct SpfPolicy {
     /// Set when SPF evaluation ends in permerror (the record is then useless).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permerror: Option<SpfPermerror>,
+    /// DNS-querying terms (`include`, `a`, `mx`, `ptr`, `exists`,
+    /// `redirect`) counted through the records it includes: evaluation
+    /// fails past 10 (RFC 7208 §4.6.4). Counting stops once past the
+    /// limit, so a value above 10 is a lower bound. `None` when no single
+    /// record was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_lookups: Option<usize>,
 }
 
 /// Why SPF evaluation ends in `permerror` (RFC 7208 §2.6.7): receivers get no
@@ -319,6 +326,9 @@ pub struct EmailPosture {
 /// seer fetches — each one counts toward it. Every fetch is one DNS TXT
 /// query — no outbound connection, so no SSRF surface.
 const MAX_SPF_LOOKUPS: usize = 10;
+
+/// A record this close to the limit is one provider change from permerror.
+pub(crate) const SPF_LOOKUPS_NEAR_LIMIT: usize = 9;
 
 /// Maximum parent names tried when looking for an inherited DMARC record
 /// (the walk also never leaves the organizational domain).
@@ -571,6 +581,7 @@ fn unknown_spf(reason: &str) -> Assessed<SpfPolicy> {
             all_qualifier: None,
             verdict: PostureVerdict::Unknown,
             permerror: None,
+            dns_lookups: None,
         },
         notes: vec![format!(
             "SPF lookup failed ({reason}) — SPF posture is unknown, not absent."
@@ -590,6 +601,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                     all_qualifier: None,
                     verdict: PostureVerdict::Absent,
                     permerror: None,
+                    dns_lookups: None,
                 },
                 notes: vec!["No SPF record — sending sources are undeclared.".to_string()],
             };
@@ -602,6 +614,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                     all_qualifier: None,
                     verdict: PostureVerdict::Weak,
                     permerror: Some(SpfPermerror::MultipleRecords),
+                    dns_lookups: None,
                 },
                 notes: vec![format!(
                     "{count} SPF records are published — SPF evaluation fails with permerror \
@@ -621,6 +634,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                 all_qualifier: None,
                 verdict,
                 permerror,
+                dns_lookups: Some(follow_up.lookups),
             },
             notes: vec![note],
         };
@@ -680,6 +694,13 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
     };
     let verdict = spf_verdict(all_qualifier.as_deref());
     notes.extend(spf_verdict_note(verdict));
+    if follow_up.lookups >= SPF_LOOKUPS_NEAR_LIMIT {
+        notes.push(format!(
+            "SPF uses {} of its {MAX_SPF_LOOKUPS} DNS lookups — one more include, or a \
+             provider adding one to theirs, breaks it.",
+            follow_up.lookups
+        ));
+    }
     Assessed {
         policy: SpfPolicy {
             present: true,
@@ -687,6 +708,7 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
             all_qualifier,
             record: Some(record.to_string()),
             permerror: None,
+            dns_lookups: Some(follow_up.lookups),
         },
         notes,
     }
@@ -2401,10 +2423,22 @@ mod tests {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS,
         };
-        assert_eq!(
-            build_spf(&record, &at_limit).policy.verdict,
-            PostureVerdict::Strict
+        let limit = build_spf(&record, &at_limit);
+        assert_eq!(limit.policy.verdict, PostureVerdict::Strict);
+        // Still valid, but the count is reported and the margin noted.
+        assert_eq!(limit.policy.dns_lookups, Some(MAX_SPF_LOOKUPS));
+        assert!(
+            limit.notes.iter().any(|n| n.contains("10 of its 10")),
+            "{:?}",
+            limit.notes
         );
+        let roomy = SpfFollowUp {
+            redirect: None,
+            lookups: 3,
+        };
+        let roomy = build_spf(&record, &roomy);
+        assert_eq!(roomy.policy.dns_lookups, Some(3));
+        assert!(roomy.notes.is_empty(), "{:?}", roomy.notes);
         let over = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS + 1,

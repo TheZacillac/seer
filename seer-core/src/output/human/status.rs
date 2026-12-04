@@ -163,6 +163,10 @@ impl HumanFormatter {
             };
             rows.kv("Weak ciphers", summary);
         }
+        rows.kv(
+            "OCSP stapling",
+            self.value(if report.ocsp_stapled { "yes" } else { "no" }),
+        );
         if !report.san_names.is_empty() {
             let sans: Vec<String> = report.san_names.iter().map(|s| sanitize_line(s)).collect();
             rows.kv("SANs", self.value(&sans.join(", ")));

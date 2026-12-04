@@ -208,6 +208,7 @@ mod tests {
                 versioned: true,
             }],
             notes: vec!["content-security-policy: Add a policy.".into()],
+            hsts_preload: None,
         }
     }
 

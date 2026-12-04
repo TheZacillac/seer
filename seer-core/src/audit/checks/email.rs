@@ -45,6 +45,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
 pub(crate) const IDS: &[&str] = &[
     "email.spf.missing",
     "email.spf.permissive",
+    "email.spf.near-lookup-limit",
     "email.spf.invalid",
     "email.dmarc.missing",
     "email.dmarc.policy-none",
@@ -319,7 +320,18 @@ fn spf_findings(domain: &str, spf: &SpfPolicy) -> Vec<Finding> {
         .fix("Publish exactly one SPF record within the 10-lookup limit.")];
     }
     match spf.all_qualifier.as_deref() {
-        Some("-" | "~") => Vec::new(),
+        Some("-" | "~") => match spf.dns_lookups {
+            Some(n) if n >= crate::posture::SPF_LOOKUPS_NEAR_LIMIT => vec![Finding::new(
+                "email.spf.near-lookup-limit",
+                E,
+                Severity::Low,
+                domain,
+                "SPF is at its DNS lookup limit",
+            )
+            .evidence(format!("{n} of 10 lookups"))
+            .fix("Remove unused includes or flatten the record; one more lookup makes SPF fail for every message.")],
+            _ => Vec::new(),
+        },
         _ => {
             let mut f = Finding::new(
                 "email.spf.permissive",
@@ -441,6 +453,7 @@ mod tests {
                 all_qualifier: Some("-".into()),
                 verdict: PostureVerdict::Strict,
                 permerror: None,
+                dns_lookups: None,
             },
             dmarc: DmarcPolicy {
                 present: true,
@@ -636,6 +649,16 @@ mod tests {
         p.spf.permerror = Some(SpfPermerror::MultipleRecords);
         p.spf.all_qualifier = None;
         assert_eq!(ids(&assess("example.com", &p)), vec!["email.spf.invalid"]);
+
+        // A valid record at the edge of the lookup limit is worth a note.
+        let mut p = hardened();
+        p.spf.dns_lookups = Some(8);
+        assert!(ids(&assess("example.com", &p)).is_empty());
+        p.spf.dns_lookups = Some(9);
+        assert_eq!(
+            ids(&assess("example.com", &p)),
+            vec!["email.spf.near-lookup-limit"]
+        );
     }
 
     #[test]

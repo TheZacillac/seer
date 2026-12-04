@@ -37,6 +37,7 @@ pub(crate) const IDS: &[&str] = &[
     "tls.cert.expiring-30d",
     "tls.cert.incomplete-chain",
     "tls.cert.no-sct",
+    "tls.cert.must-staple-unstapled",
     "tls.protocol.legacy",
     "tls.cipher.weak",
     "tls.caa.missing",
@@ -138,6 +139,12 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
                 "Certificate embeds no Certificate Transparency timestamps",
             )
             .fix("Use a certificate logged to Certificate Transparency (every public CA embeds SCTs by default)."),
+            CertWarningKind::MustStapleUnstapled => new(
+                "tls.cert.must-staple-unstapled",
+                Severity::High,
+                "Certificate requires OCSP stapling and the server does not staple",
+            )
+            .fix("Turn on OCSP stapling on the server, or reissue the certificate without the must-staple extension."),
             // Graded below from the day count, which separates 14 from 30.
             CertWarningKind::ExpiringSoon => continue,
         };
@@ -267,6 +274,7 @@ mod tests {
                 accepted: Some(false),
                 suite: None,
             },
+            ocsp_stapled: false,
         }
     }
 
@@ -277,7 +285,11 @@ mod tests {
             accepted: Some(true),
             suite: Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA".into()),
         };
-        for kind in [CertWarningKind::IncompleteChain, CertWarningKind::NoSct] {
+        for kind in [
+            CertWarningKind::IncompleteChain,
+            CertWarningKind::NoSct,
+            CertWarningKind::MustStapleUnstapled,
+        ] {
             r.warnings.push(CertWarning {
                 severity: CertWarningSeverity::Warning,
                 kind,
@@ -291,13 +303,14 @@ mod tests {
             vec![
                 "tls.cert.incomplete-chain",
                 "tls.cert.no-sct",
+                "tls.cert.must-staple-unstapled",
                 "tls.cipher.weak"
             ]
         );
         assert_eq!(out.findings[0].severity, Severity::Medium);
         assert_eq!(out.findings[1].severity, Severity::Low);
         assert_eq!(
-            out.findings[2].evidence.as_deref(),
+            out.findings[3].evidence.as_deref(),
             Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA")
         );
         assert!(ids.iter().all(|id| IDS.contains(id)));

@@ -2508,6 +2508,7 @@ mod tests {
             cookies: vec![],
             disclosures: vec![],
             notes: vec![],
+            hsts_preload: None,
         };
         app.states.insert(
             LensKey::Headers,

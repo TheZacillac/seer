@@ -111,7 +111,10 @@ impl MarkdownFormatter {
             .spf
             .all_qualifier
             .as_ref()
-            .map(|q| format!("{q}all"));
+            .map(|q| match posture.spf.dns_lookups {
+                Some(n) => format!("{q}all ({n}/10 DNS lookups)"),
+                None => format!("{q}all"),
+            });
         let dmarc = posture.dmarc.policy.as_deref().map(|p| format!("p={p}"));
         let dane = format!("{} TLSA", posture.dane.records.len());
         for (name, verdict, detail) in [
@@ -149,6 +152,9 @@ impl MarkdownFormatter {
         );
         if report.redirects > 0 {
             b.raw("Redirects followed", report.redirects);
+        }
+        if let Some(p) = &report.hsts_preload {
+            b.raw("HSTS preload", p.summary());
         }
 
         out.push(String::new());

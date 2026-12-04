@@ -138,7 +138,10 @@ impl HumanFormatter {
                 .spf
                 .all_qualifier
                 .as_ref()
-                .map(|q| format!("{q}all"))
+                .map(|q| match posture.spf.dns_lookups {
+                    Some(n) => format!("{q}all ({n}/10 DNS lookups)"),
+                    None => format!("{q}all"),
+                })
                 .as_deref(),
         ));
         out.push(line(
@@ -188,6 +191,17 @@ impl HumanFormatter {
         let status = self.dim(&format!("[HTTP {}]", report.status));
         let mut rows = self.rows(&mut out, "");
         rows.kv("Grade", format!("{grade} ({score}/100)"));
+        if let Some(p) = &report.hsts_preload {
+            let summary = p.summary();
+            let summary = if p.eligible {
+                self.success(&summary)
+            } else if p.requested {
+                self.warning(&summary)
+            } else {
+                self.value(&summary)
+            };
+            rows.kv("HSTS preload", summary);
+        }
         rows.kv("URL", format!("{url} {status}"));
         if report.redirects > 0 {
             rows.kv(

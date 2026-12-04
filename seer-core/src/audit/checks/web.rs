@@ -422,6 +422,7 @@ mod tests {
             cookies: vec![],
             disclosures: vec![],
             notes: vec![],
+            hsts_preload: None,
         }
     }
     fn strict_all() -> Vec<HeaderFinding> {

@@ -1013,6 +1013,7 @@ mod tests {
             warnings: vec![],
             legacy_tls: seer_core::LegacyTls::default(),
             weak_cipher: seer_core::WeakCipher::default(),
+            ocsp_stapled: false,
         }
     }
 
@@ -1119,6 +1120,7 @@ mod tests {
                 all_qualifier: Some("-".to_string()),
                 verdict: PostureVerdict::Strict,
                 permerror: None,
+                dns_lookups: None,
             },
             dmarc: DmarcPolicy {
                 present: true,

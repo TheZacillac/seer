@@ -446,6 +446,7 @@ fn fixture_posture() -> EmailPosture {
             all_qualifier: Some("-".into()),
             verdict: PostureVerdict::Strict,
             permerror: None,
+            dns_lookups: None,
         },
         dmarc: DmarcPolicy {
             present: true,
@@ -669,6 +670,7 @@ fn fixture_ssl_report_with_warnings() -> SslReport {
             accepted: Some(true),
             suite: Some("TLS_RSA_WITH_3DES_EDE_CBC_SHA".into()),
         },
+        ocsp_stapled: false,
     }
 }
 
@@ -1815,6 +1817,7 @@ fn fixture_headers() -> HeaderReport {
             versioned: true,
         }],
         notes: vec!["Content-Security-Policy is missing".into()],
+        hsts_preload: None,
     }
 }
 

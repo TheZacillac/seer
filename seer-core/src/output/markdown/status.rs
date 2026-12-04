@@ -99,6 +99,7 @@ impl MarkdownFormatter {
         if let Some(summary) = report.weak_cipher.summary() {
             b.raw("Weak ciphers", &summary);
         }
+        b.raw("OCSP stapling", yes_no(report.ocsp_stapled));
         b.code_list("SANs", &report.san_names);
 
         if !report.warnings.is_empty() {
