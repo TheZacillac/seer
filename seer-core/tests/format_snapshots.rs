@@ -451,6 +451,7 @@ fn fixture_posture() -> EmailPosture {
             effective_policy: Some("quarantine".into()),
             aggregate_reports: vec!["mailto:dmarc@example.com".into()],
             percent: Some(50),
+            external_reports: vec![],
             verdict: PostureVerdict::Moderate,
         },
         mta_sts: MtaStsPolicy {

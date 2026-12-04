@@ -110,8 +110,9 @@ pub use legacy_tls::LegacyTls;
 #[cfg(feature = "cli")]
 pub use output::{OutputFormat, OutputFormatter};
 pub use posture::{
-    lookup_email_posture, BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture, MailExchangers,
-    MtaStsPolicy, MxIssue, MxIssueKind, PostureVerdict, SpfPermerror, SpfPolicy, TlsRptPolicy,
+    lookup_email_posture, BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture,
+    ExternalReportDestination, MailExchangers, MtaStsPolicy, MxIssue, MxIssueKind, PostureVerdict,
+    SpfPermerror, SpfPolicy, TlsRptPolicy,
 };
 pub use ssl::{
     CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslChecker, SslReport,

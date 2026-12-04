@@ -1127,6 +1127,7 @@ mod tests {
                 effective_policy: Some("reject".to_string()),
                 aggregate_reports: vec![],
                 percent: None,
+                external_reports: vec![],
                 verdict: PostureVerdict::Strict,
             },
             mta_sts: MtaStsPolicy {

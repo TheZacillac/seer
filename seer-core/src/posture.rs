@@ -142,7 +142,26 @@ pub struct DmarcPolicy {
     /// The `pct=` percentage of mail the policy applies to (defaults to 100).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
+    /// Report destinations (`rua=`, `ruf=`) outside the record's own
+    /// organizational domain, and whether each has authorized the reports
+    /// (RFC 7489 §7.1). Empty when every destination is in-house.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_reports: Vec<ExternalReportDestination>,
     pub verdict: PostureVerdict,
+}
+
+/// A DMARC report destination in another organizational domain.
+///
+/// A receiver sends reports there only when the destination publishes
+/// `v=DMARC1` at `<policy domain>._report._dmarc.<destination>` (RFC 7489
+/// §7.1); without it the reports are silently dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalReportDestination {
+    /// The destination's mail domain (lowercase).
+    pub domain: String,
+    /// `Some(true)` = authorization published, `Some(false)` = not
+    /// published, `None` = the lookup failed, so it is not known.
+    pub authorized: Option<bool>,
 }
 
 /// MTA-STS posture (DNS signal only; enforcement mode lives in the HTTPS
@@ -707,6 +726,7 @@ fn absent_dmarc() -> DmarcPolicy {
         effective_policy: None,
         aggregate_reports: Vec::new(),
         percent: None,
+        external_reports: Vec::new(),
         verdict: PostureVerdict::Absent,
     }
 }
@@ -825,6 +845,7 @@ fn build_dmarc(domain: &str, discovery: &DmarcDiscovery) -> Assessed<DmarcPolicy
             subdomain_policy,
             effective_policy,
             percent,
+            external_reports: Vec::new(),
             aggregate_reports,
             policy,
             record: Some(record.to_string()),
@@ -1095,6 +1116,70 @@ fn build_notes(
 }
 
 // --- Network steps (each bounded; DNS only) ------------------------------
+
+/// How many external DMARC report destinations are checked for
+/// authorization (one TXT lookup each).
+const MAX_REPORT_DESTINATIONS: usize = 5;
+
+/// The mail domain of one DMARC report URI (`mailto:a@host!10m` → `host`),
+/// lowercased. `None` for a URI that is not a `mailto:` with a host.
+fn report_uri_domain(uri: &str) -> Option<String> {
+    let uri = uri.trim();
+    let address = uri
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+        .and_then(|_| uri.get(7..))?;
+    // `!<size>` is DMARC's own suffix; `?…` is a mailto header field.
+    let address = address.split(['!', '?']).next()?;
+    let (_, host) = address.rsplit_once('@')?;
+    normalize_host(host).ok()
+}
+
+/// The distinct `rua=`/`ruf=` mail domains of `record` that lie outside the
+/// organizational domain of `policy_domain`, in record order.
+fn external_report_domains(policy_domain: &str, record: &str) -> Vec<String> {
+    let org = |name: &str| {
+        crate::psl::registrable_domain(name)
+            .unwrap_or(name)
+            .to_string()
+    };
+    let own = org(policy_domain);
+    let tags = parse_tag_value(record);
+    let mut out: Vec<String> = Vec::new();
+    for tag in ["rua", "ruf"] {
+        let Some(value) = tags.get(tag) else { continue };
+        for domain in value.split(',').filter_map(report_uri_domain) {
+            if org(&domain) != own && !out.contains(&domain) {
+                out.push(domain);
+            }
+        }
+    }
+    out
+}
+
+/// Asks each external report destination of the DMARC record at
+/// `_dmarc.<policy_domain>` whether it accepts the reports (RFC 7489 §7.1):
+/// a `v=DMARC1` TXT record at `<policy_domain>._report._dmarc.<destination>`.
+/// The first [`MAX_REPORT_DESTINATIONS`] are checked, concurrently.
+async fn external_report_destinations(
+    dns: Dns<'_>,
+    policy_domain: &str,
+    record: &str,
+) -> Vec<ExternalReportDestination> {
+    let checks = external_report_domains(policy_domain, record)
+        .into_iter()
+        .take(MAX_REPORT_DESTINATIONS)
+        .map(|domain| async move {
+            let name = format!("{policy_domain}._report._dmarc.{domain}");
+            let authorized = dns
+                .txt(&name)
+                .await
+                .ok()
+                .map(|txts| txts.iter().any(|t| has_version_tag(t, "v=DMARC1", true)));
+            ExternalReportDestination { domain, authorized }
+        });
+    futures::future::join_all(checks).await
+}
 
 /// The resolver plus the caller's nameserver (`None` = the default
 /// upstream), so every posture query goes to the same server.
@@ -1553,7 +1638,24 @@ pub async fn lookup_email_posture(
         Err(_) => tlsa.lookup_failed = true,
     }
 
-    let dmarc = build_dmarc(&domain, &dmarc_discovery);
+    let mut dmarc = build_dmarc(&domain, &dmarc_discovery);
+    if let (DmarcDiscovery::Found(source), Some(record)) = (&dmarc_discovery, &dmarc.policy.record)
+    {
+        let external = external_report_destinations(dns, &source.at, record).await;
+        dmarc.notes.extend(
+            external
+                .iter()
+                .filter(|d| d.authorized == Some(false))
+                .map(|d| {
+                    format!(
+                        "DMARC reports to {} are not authorized — it publishes no \
+                         {}._report._dmarc.{} record, so receivers drop them (RFC 7489 §7.1).",
+                        d.domain, source.at, d.domain
+                    )
+                }),
+        );
+        dmarc.policy.external_reports = external;
+    }
     let mta_sts = build_mta_sts(&mta_sts);
     let tls_rpt = build_tls_rpt(&tls_rpt);
     let bimi = build_bimi(&bimi);
@@ -2084,6 +2186,70 @@ mod tests {
             posture.notes
         );
         assert!(!posture.notes.iter().any(|n| n.contains("TLS-RPT")));
+    }
+
+    #[test]
+    fn report_uri_domains_are_parsed() {
+        assert_eq!(
+            report_uri_domain("mailto:a@Reports.Example.NET!10m").as_deref(),
+            Some("reports.example.net")
+        );
+        assert_eq!(
+            report_uri_domain(" MAILTO:a@example.org?subject=x").as_deref(),
+            Some("example.org")
+        );
+        assert_eq!(report_uri_domain("https://example.org/report"), None);
+        assert_eq!(report_uri_domain("mailto:nobody"), None);
+        // Same organizational domain is in-house; duplicates collapse.
+        assert_eq!(
+            external_report_domains(
+                "example.com",
+                "v=DMARC1; p=reject; rua=mailto:a@example.com,mailto:b@mail.example.com,\
+                 mailto:c@agg.example.net; ruf=mailto:d@agg.example.net,mailto:e@other.org"
+            ),
+            strings(&["agg.example.net", "other.org"])
+        );
+    }
+
+    /// RFC 7489 §7.1: a report destination in another organization must
+    /// publish `<policy domain>._report._dmarc.<destination>`. Each of the
+    /// three states is told apart, and the in-house address is not asked.
+    #[tokio::test]
+    async fn external_dmarc_report_destinations_are_verified() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("_dmarc.corp.test", WireType::TXT) => txt(
+                "v=DMARC1; p=reject; rua=mailto:a@corp.test,mailto:a@yes.example,\
+                 mailto:a@no.example!5m; ruf=mailto:a@flaky.example",
+            ),
+            ("corp.test._report._dmarc.yes.example", WireType::TXT) => txt("v=DMARC1;"),
+            ("corp.test._report._dmarc.flaky.example", WireType::TXT) => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+        let posture = lookup_email_posture(&mock_dns_resolver_default(port), "corp.test", None)
+            .await
+            .unwrap();
+        let dest = |domain: &str, authorized| ExternalReportDestination {
+            domain: domain.into(),
+            authorized,
+        };
+        assert_eq!(
+            posture.dmarc.external_reports,
+            vec![
+                dest("yes.example", Some(true)),
+                dest("no.example", Some(false)),
+                dest("flaky.example", None),
+            ]
+        );
+        let notes: Vec<_> = posture
+            .notes
+            .iter()
+            .filter(|n| n.contains("not authorized"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", posture.notes);
+        assert!(notes[0].contains("corp.test._report._dmarc.no.example"));
     }
 
     /// MTA-STS without TLS-RPT draws the advisory; a failed TLS-RPT lookup
