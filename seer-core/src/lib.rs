@@ -79,8 +79,9 @@ pub use validation::normalize_domain;
 pub use dns::{
     AuthenticationTier, DnsComparator, DnsComparison, DnsFollower, DnsNameservers, DnsQueryResult,
     DnsRecord, DnsResolver, DnsStatus, DnsTrace, DnsTracer, DnssecChecker, DnssecReport,
-    FailedType, FollowConfig, FollowIteration, FollowResult, PropagationResult, RecordType,
-    TraceHop, WildcardProbe, MAX_FOLLOW_INTERVAL_SECS, MAX_FOLLOW_ITERATIONS,
+    DnssecWeakness, FailedType, FollowConfig, FollowIteration, FollowResult, Nsec3Params,
+    PropagationResult, RecordType, SignatureValidity, TraceHop, WildcardProbe,
+    MAX_FOLLOW_INTERVAL_SECS, MAX_FOLLOW_ITERATIONS,
 };
 pub use lookup::{LookupProgressCallback, LookupResult, SmartLookup};
 pub use rdap::{RdapClient, RdapResponse};

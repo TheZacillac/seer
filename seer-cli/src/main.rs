@@ -1650,6 +1650,9 @@ mod exit_code_tests {
             status: status.into(),
             chain_valid: status == "signed",
             authentication_tier: seer_core::dns::AuthenticationTier::DigestOnly,
+            nsec3: None,
+            signature: None,
+            weaknesses: vec![],
         }))
     }
 

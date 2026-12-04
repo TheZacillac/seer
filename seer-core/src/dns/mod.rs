@@ -41,7 +41,10 @@ pub(crate) use delegation::is_local_no_route;
 pub use delegation::{
     DelegationChecker, DelegationReport, DnsNameservers, LameKind, LameNs, NsAddresses,
 };
-pub use dnssec::{AuthenticationTier, DnskeyInfo, DnssecChecker, DnssecReport, DsInfo};
+pub use dnssec::{
+    AuthenticationTier, DnskeyInfo, DnssecChecker, DnssecReport, DnssecWeakness, DsInfo,
+    Nsec3Params, SignatureValidity,
+};
 pub use follow::{
     DnsFollower, FollowConfig, FollowIteration, FollowProgressCallback, FollowResult,
     MAX_FOLLOW_INTERVAL_SECS, MAX_FOLLOW_ITERATIONS,

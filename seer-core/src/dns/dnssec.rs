@@ -86,6 +86,56 @@ pub struct DnssecReport {
     /// this field says only *what was checked*.
     #[serde(default = "default_authentication_tier")]
     pub authentication_tier: AuthenticationTier,
+    /// The zone's NSEC3 parameters, when it publishes an NSEC3PARAM record.
+    /// `None` for an NSEC zone, an unsigned one, or a failed read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsec3: Option<Nsec3Params>,
+    /// The validity window of the DNSKEY RRset's signature that expires
+    /// first. `None` when no RRSIG was returned or the read failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureValidity>,
+    /// Signing choices that still validate today but put the zone at risk
+    /// (each is also spelled out in `issues`). Never affects `status`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weaknesses: Vec<DnssecWeakness>,
+}
+
+/// A zone's NSEC3 parameters (its NSEC3PARAM record, RFC 5155 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nsec3Params {
+    /// Extra hash iterations. RFC 9276 §3.1 asks for 0: more buys no
+    /// secrecy, costs every validator CPU, and above a resolver's limit the
+    /// zone is treated as unsigned or fails.
+    pub iterations: u16,
+    /// Salt length in bytes (RFC 9276 asks for none).
+    pub salt_length: usize,
+}
+
+/// One RRSIG's validity window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureValidity {
+    pub inception: jiff::Timestamp,
+    pub expiration: jiff::Timestamp,
+}
+
+/// A weak signing choice found in a zone (see [`DnssecReport::weaknesses`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DnssecWeakness {
+    /// A DS or DNSKEY uses an algorithm RFC 8624 says not to sign with
+    /// (RSAMD5, DSA, RSASHA1, GOST). Some validators already treat it as
+    /// unsigned.
+    DeprecatedAlgorithm,
+    /// Every DS validators would use carries a SHA-1 digest.
+    Sha1Digest,
+    /// NSEC3 with more than zero iterations (RFC 9276 §3.1).
+    Nsec3Iterations,
+    /// The DNSKEY signature has passed its expiration: validators fail the
+    /// zone.
+    SignatureExpired,
+    /// The DNSKEY signature has under a tenth of its validity left — a
+    /// signer that re-signs on schedule never lets it get that low.
+    SignatureExpiring,
 }
 
 /// The depth of DNSSEC verification performed for a [`DnssecReport`].
@@ -305,6 +355,61 @@ impl DnssecChecker {
         }
     }
 
+    /// The zone's NSEC3 parameters. `None` when it publishes no NSEC3PARAM
+    /// record or the read failed: unknown, never a fault.
+    async fn lookup_nsec3(&self, zone: &str) -> Option<Nsec3Params> {
+        let lookup = self
+            .lookup(zone, HickoryRecordType::NSEC3PARAM)
+            .await
+            .ok()?;
+        lookup
+            .answers()
+            .iter()
+            .find_map(|record| match &record.data {
+                RData::DNSSEC(DNSSECRData::NSEC3PARAM(param)) => Some(Nsec3Params {
+                    iterations: param.iterations(),
+                    salt_length: param.salt().len(),
+                }),
+                _ => None,
+            })
+    }
+
+    /// The validity window of the signature over `zone`'s DNSKEY RRset that
+    /// expires first. One query with the DO bit (so the RRSIGs come back)
+    /// and the CD bit (so a validating upstream still hands over a set
+    /// whose signature has expired). `None` when nothing usable came back.
+    async fn lookup_dnskey_signature(&self, zone: &str) -> Option<SignatureValidity> {
+        let qname = Name::from_ascii(fqdn(zone)).ok()?;
+        let request = self
+            .transport
+            .dnssec_request(qname, HickoryRecordType::DNSKEY);
+        let message = self
+            .transport
+            .query(
+                self.config.name_servers(),
+                &request,
+                self.transport.deadline(),
+            )
+            .await
+            .ok()?;
+        message
+            .answers
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::DNSSEC(DNSSECRData::RRSIG(sig))
+                    if sig.input().type_covered == HickoryRecordType::DNSKEY =>
+                {
+                    let at = |serial: u32| jiff::Timestamp::from_second(i64::from(serial)).ok();
+                    Some(SignatureValidity {
+                        inception: at(sig.input().sig_inception.get())?,
+                        expiration: at(sig.input().sig_expiration.get())?,
+                    })
+                }
+                _ => None,
+            })
+            .min_by_key(|validity| validity.expiration)
+    }
+
     /// Finds the apex of the zone that holds `name`.
     ///
     /// DS lives at a zone cut and DNSKEY at a zone apex, so querying them at
@@ -451,10 +556,16 @@ impl DnssecChecker {
             detail: format!("timed out \u{2014} the check's {budget:?} budget ran out"),
             timed_out: true,
         };
-        let (ds_result, dnskey_result) = tokio::join!(
+        // The NSEC3 parameters and the DNSKEY signature ride along: they
+        // only add advisories, so a failed or late read is simply `None`.
+        let (ds_result, dnskey_result, nsec3, signature) = tokio::join!(
             tokio::time::timeout_at(deadline, self.lookup_ds(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_dnskeys(&zone)),
+            tokio::time::timeout_at(deadline, self.lookup_nsec3(&zone)),
+            tokio::time::timeout_at(deadline, self.lookup_dnskey_signature(&zone)),
         );
+        let nsec3 = nsec3.ok().flatten();
+        let signature = signature.ok().flatten();
         let ds_result = ds_result.unwrap_or_else(|_| Err(out_of_time()));
         let dnskey_result = dnskey_result.unwrap_or_else(|_| Err(out_of_time()));
         // With neither record set read there is no evidence either way:
@@ -639,6 +750,22 @@ impl DnssecChecker {
             );
         }
 
+        // Advisories on a zone that has keys; without any there is nothing
+        // signed for them to describe.
+        let (nsec3, signature) = if has_dnskey {
+            (nsec3, signature)
+        } else {
+            (None, None)
+        };
+        let weaknesses = find_weaknesses(
+            &ds_info,
+            &dnskey_info,
+            nsec3,
+            signature,
+            jiff::Timestamp::now(),
+        );
+        issues.extend(hygiene_issues(&weaknesses, nsec3, signature));
+
         let enabled = has_ds || has_dnskey;
         let authentication_tier = if enabled {
             AuthenticationTier::DigestOnly
@@ -657,6 +784,9 @@ impl DnssecChecker {
             status: status.to_string(),
             chain_valid,
             authentication_tier,
+            nsec3,
+            signature,
+            weaknesses,
         })
     }
 
@@ -759,6 +889,78 @@ fn deprecation_issues(ds_info: &[DsInfo], dnskey_info: &[DnskeyInfo]) -> Vec<Str
         }
     }
     issues
+}
+
+/// The weak signing choices in a zone, in a fixed order. Pure.
+///
+/// A signature is "expiring" with under a tenth of its validity window
+/// left. A fixed number of days would misread zones signed on the fly,
+/// whose signatures only ever live a day or two; every scheduled signer
+/// re-signs with a fifth of the window or more still to run.
+fn find_weaknesses(
+    ds_info: &[DsInfo],
+    dnskey_info: &[DnskeyInfo],
+    nsec3: Option<Nsec3Params>,
+    signature: Option<SignatureValidity>,
+    now: jiff::Timestamp,
+) -> Vec<DnssecWeakness> {
+    let mut out = Vec::new();
+    if ds_info
+        .iter()
+        .any(|ds| is_deprecated_algorithm(ds.algorithm))
+        || dnskey_info
+            .iter()
+            .any(|key| is_deprecated_algorithm(key.algorithm))
+    {
+        out.push(DnssecWeakness::DeprecatedAlgorithm);
+    }
+    let mut usable = ds_info.iter().filter(|ds| ds_is_validatable(ds)).peekable();
+    if usable.peek().is_some() && usable.all(|ds| ds.digest_type == 1) {
+        out.push(DnssecWeakness::Sha1Digest);
+    }
+    if nsec3.is_some_and(|params| params.iterations > 0) {
+        out.push(DnssecWeakness::Nsec3Iterations);
+    }
+    if let Some(validity) = signature {
+        let window = validity.expiration.as_second() - validity.inception.as_second();
+        let left = validity.expiration.as_second() - now.as_second();
+        if left <= 0 {
+            out.push(DnssecWeakness::SignatureExpired);
+        } else if window > 0 && left < window / 10 {
+            out.push(DnssecWeakness::SignatureExpiring);
+        }
+    }
+    out
+}
+
+/// The `issues` lines for the weaknesses the deprecation advisories do not
+/// already word (algorithms and SHA-1 digests are listed per record).
+fn hygiene_issues(
+    weaknesses: &[DnssecWeakness],
+    nsec3: Option<Nsec3Params>,
+    signature: Option<SignatureValidity>,
+) -> Vec<String> {
+    let expiration = signature.map(|validity| validity.expiration.to_string());
+    let expiration = expiration.as_deref().unwrap_or("an unknown time");
+    weaknesses
+        .iter()
+        .filter_map(|weakness| match weakness {
+            DnssecWeakness::Nsec3Iterations => Some(format!(
+                "NSEC3 uses {} extra iterations \u{2014} RFC 9276 asks for 0, and resolvers \
+                 treat a zone above their limit as unsigned",
+                nsec3.map_or(0, |params| params.iterations)
+            )),
+            DnssecWeakness::SignatureExpired => Some(format!(
+                "the DNSKEY signature expired at {expiration} \u{2014} validating resolvers \
+                 fail this zone"
+            )),
+            DnssecWeakness::SignatureExpiring => Some(format!(
+                "the DNSKEY signature expires at {expiration}, with under a tenth of its \
+                 validity left \u{2014} the zone is not being re-signed on schedule"
+            )),
+            DnssecWeakness::DeprecatedAlgorithm | DnssecWeakness::Sha1Digest => None,
+        })
+        .collect()
 }
 
 /// The ASCII owner name of a DNS record: lowercase, no trailing root dot.
@@ -931,6 +1133,9 @@ mod tests {
             status: "signed".to_string(),
             chain_valid: true,
             authentication_tier: AuthenticationTier::DigestOnly,
+            nsec3: None,
+            signature: None,
+            weaknesses: vec![],
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("\"enabled\":true"));
@@ -1173,6 +1378,147 @@ mod tests {
         let tag = test_key().calculate_key_tag().unwrap();
         assert_eq!(report.dnskey_records[0].key_tag, tag);
         assert!(report.ds_records[0].matched_key && report.ds_records[0].digest_verified);
+    }
+
+    fn at(second: i64) -> jiff::Timestamp {
+        jiff::Timestamp::from_second(second).unwrap()
+    }
+
+    fn key_info(algorithm: u8) -> DnskeyInfo {
+        DnskeyInfo {
+            flags: 257,
+            protocol: 3,
+            algorithm,
+            key_tag: 1,
+            is_ksk: true,
+            is_zsk: false,
+            algorithm_name: algorithm_name(algorithm),
+        }
+    }
+
+    #[test]
+    fn weaknesses_are_found_from_the_records() {
+        use DnssecWeakness::*;
+        let now = at(1_000_000);
+        let window = |inception, expiration| {
+            Some(SignatureValidity {
+                inception: at(inception),
+                expiration: at(expiration),
+            })
+        };
+        let find = |ds: &[DsInfo], keys: &[DnskeyInfo], nsec3, signature| {
+            find_weaknesses(ds, keys, nsec3, signature, now)
+        };
+        let sound = [ds(1, 13, 2, true, true)];
+        // A modern zone, mid-window, NSEC3 with no iterations: nothing.
+        let nsec3 = |iterations| {
+            Some(Nsec3Params {
+                iterations,
+                salt_length: 0,
+            })
+        };
+        assert!(find(
+            &sound,
+            &[key_info(13)],
+            nsec3(0),
+            window(900_000, 1_100_000)
+        )
+        .is_empty());
+
+        assert_eq!(
+            find(&sound, &[key_info(5)], None, None),
+            vec![DeprecatedAlgorithm]
+        );
+        // SHA-1 only when no stronger digest is published beside it.
+        let sha1 = ds(1, 13, 1, true, true);
+        assert_eq!(find(&[sha1.clone()], &[], None, None), vec![Sha1Digest]);
+        assert!(find(&[sha1, ds(1, 13, 2, true, true)], &[], None, None).is_empty());
+        assert_eq!(find(&sound, &[], nsec3(10), None), vec![Nsec3Iterations]);
+
+        // 200 000 s window: expiring below 20 000 s left, expired at 0.
+        assert_eq!(
+            find(&sound, &[], None, window(810_000, 1_010_000)),
+            vec![SignatureExpiring]
+        );
+        assert!(find(&sound, &[], None, window(830_000, 1_030_000)).is_empty());
+        assert_eq!(
+            find(&sound, &[], None, window(700_000, 1_000_000)),
+            vec![SignatureExpired]
+        );
+        // A signature made on the fly lives a day or two and is never
+        // "expiring" at its midpoint.
+        assert!(find(&sound, &[], None, window(913_600, 1_086_400)).is_empty());
+    }
+
+    /// The NSEC3 parameters and the DNSKEY signature's window are read and
+    /// reported without changing the chain verdict.
+    #[tokio::test]
+    async fn check_reports_nsec3_iterations_and_an_expired_signature() {
+        use crate::dns::test_support::record;
+        use hickory_resolver::proto::dnssec::rdata::{SigInput, NSEC3PARAM, RRSIG};
+        use hickory_resolver::proto::dnssec::Nsec3HashAlgorithm;
+        use hickory_resolver::proto::rr::SerialNumber;
+
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("old.test", WireType::SOA) => MockReply::Answer(vec![soa_rdata("old.test")]),
+            ("old.test", WireType::DS) => {
+                MockReply::Answer(vec![ds_rdata(ds_for("old.test", &test_key()))])
+            }
+            ("old.test", WireType::DNSKEY) => {
+                let input = SigInput {
+                    type_covered: WireType::DNSKEY,
+                    algorithm: Algorithm::ED25519,
+                    num_labels: 2,
+                    original_ttl: 300,
+                    sig_expiration: SerialNumber::new(1_600_000_000),
+                    sig_inception: SerialNumber::new(1_590_000_000),
+                    key_tag: 1,
+                    signer_name: Name::from_ascii("old.test.").unwrap(),
+                };
+                MockReply::Records(vec![
+                    record("old.test.", 300, dnskey_rdata(test_key())),
+                    record(
+                        "old.test.",
+                        300,
+                        RData::DNSSEC(DNSSECRData::RRSIG(RRSIG::from_sig(input, vec![0; 64]))),
+                    ),
+                ])
+            }
+            ("old.test", WireType::NSEC3PARAM) => {
+                MockReply::Answer(vec![RData::DNSSEC(DNSSECRData::NSEC3PARAM(
+                    NSEC3PARAM::try_new(Nsec3HashAlgorithm::SHA1, false, 150, vec![0xAB, 0xCD])
+                        .unwrap(),
+                ))])
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+
+        let report = mock_checker(port).check("old.test").await.unwrap();
+        assert_eq!(report.status, "signed", "{report:?}");
+        assert_eq!(
+            report.nsec3,
+            Some(Nsec3Params {
+                iterations: 150,
+                salt_length: 2
+            })
+        );
+        assert_eq!(
+            report.signature.map(|s| s.expiration.as_second()),
+            Some(1_600_000_000)
+        );
+        assert_eq!(
+            report.weaknesses,
+            vec![
+                DnssecWeakness::Nsec3Iterations,
+                DnssecWeakness::SignatureExpired
+            ]
+        );
+        assert!(report.issues.iter().any(|i| i.contains("150 extra")));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.contains("signature expired")));
     }
 
     /// A negative answer's AUTHORITY-section SOA names the apex in one step.

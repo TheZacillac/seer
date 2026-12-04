@@ -2,6 +2,10 @@
 //! (`AuthenticationTier::DigestOnly`): "broken" means a DS set validators
 //! would use matches no DNSKEY — validating resolvers then fail the zone.
 //!
+//! A signed zone's `weaknesses` (deprecated algorithm, SHA-1-only DS,
+//! NSEC3 iterations, a DNSKEY signature expired or left to run down) are
+//! findings of their own, beside the status one.
+//!
 //! Lame nameservers split on [`LameKind`]: one that answered wrongly
 //! (REFUSED, non-authoritative, referral, …) is definitive and High; one
 //! that gave no usable response may be dead or may be a lost probe, so it is
@@ -15,7 +19,7 @@ use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::dns::{DelegationReport, DnssecReport, LameKind};
+use crate::dns::{DelegationReport, DnssecReport, DnssecWeakness, LameKind};
 
 const D: Category = Category::Dns;
 const DNSSEC_CHECK: &str = "dns.dnssec";
@@ -35,6 +39,11 @@ pub(crate) const IDS: &[&str] = &[
     "dns.dnssec.broken",
     "dns.dnssec.unsigned",
     "dns.dnssec.partial",
+    "dns.dnssec.weak-algorithm",
+    "dns.dnssec.sha1-digest",
+    "dns.dnssec.nsec3-iterations",
+    "dns.dnssec.signature-expired",
+    "dns.dnssec.signature-expiring",
     "dns.delegation.lame",
     "dns.delegation.unresponsive",
     "dns.delegation.out-of-sync",
@@ -64,8 +73,77 @@ fn run_delegation<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     })
 }
 
-/// Maps a DNSSEC report (its fixed `status` code) to findings. Pure.
+/// Maps a DNSSEC report to findings: one for its fixed `status` code, plus
+/// one per entry of `weaknesses`. Pure.
 pub(crate) fn assess_dnssec(domain: &str, r: &DnssecReport) -> Vec<Finding> {
+    let mut out = status_findings(domain, r);
+    out.extend(r.weaknesses.iter().map(|w| weakness_finding(domain, r, *w)));
+    out
+}
+
+/// A weak signing choice. Only an expired signature breaks resolution
+/// today (High); a deprecated algorithm or a signature about to lapse is
+/// one step from that (Medium); the rest are hygiene (Low).
+fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) -> Finding {
+    let new = |id, severity, title: &str| Finding::new(id, D, severity, domain, title);
+    let expires = || {
+        r.signature
+            .map(|s| format!("expires {}", s.expiration))
+            .unwrap_or_default()
+    };
+    match weakness {
+        DnssecWeakness::DeprecatedAlgorithm => {
+            let mut names: Vec<&str> = r
+                .ds_records
+                .iter()
+                .map(|ds| ds.algorithm_name.as_str())
+                .chain(r.dnskey_records.iter().map(|k| k.algorithm_name.as_str()))
+                .filter(|name| name.contains("deprecated"))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            new(
+                "dns.dnssec.weak-algorithm",
+                Severity::Medium,
+                "DNSSEC uses a deprecated signing algorithm",
+            )
+            .evidence(names.join(", "))
+            .fix("Roll the zone's keys to ECDSA P-256 (algorithm 13) or Ed25519 (15); some validators already treat SHA-1 algorithms as unsigned (RFC 8624).")
+        }
+        DnssecWeakness::Sha1Digest => new(
+            "dns.dnssec.sha1-digest",
+            Severity::Low,
+            "DS records use only SHA-1 digests",
+        )
+        .fix("Publish a SHA-256 (digest type 2) DS at the registrar."),
+        DnssecWeakness::Nsec3Iterations => new(
+            "dns.dnssec.nsec3-iterations",
+            Severity::Low,
+            "NSEC3 uses extra hash iterations",
+        )
+        .evidence(format!(
+            "iterations={}",
+            r.nsec3.map_or(0, |params| params.iterations)
+        ))
+        .fix("Set NSEC3 iterations to 0 with an empty salt (RFC 9276); resolvers treat zones above their limit as unsigned."),
+        DnssecWeakness::SignatureExpired => new(
+            "dns.dnssec.signature-expired",
+            Severity::High,
+            "DNSSEC signature has expired",
+        )
+        .evidence(expires())
+        .fix("Re-sign the zone now: validating resolvers fail every name in it."),
+        DnssecWeakness::SignatureExpiring => new(
+            "dns.dnssec.signature-expiring",
+            Severity::Medium,
+            "DNSSEC signature is close to expiry and has not been renewed",
+        )
+        .evidence(expires())
+        .fix("Check the signer: signatures should be refreshed well before they expire."),
+    }
+}
+
+fn status_findings(domain: &str, r: &DnssecReport) -> Vec<Finding> {
     let new = |id, severity, title: &str| Finding::new(id, D, severity, domain, title);
     match r.status.as_str() {
         "misconfigured" => vec![new(
@@ -168,6 +246,9 @@ mod tests {
             status: status.into(),
             chain_valid: status == "signed",
             authentication_tier: AuthenticationTier::DigestOnly,
+            nsec3: None,
+            signature: None,
+            weaknesses: vec![],
         }
     }
     fn delegation() -> DelegationReport {
@@ -227,6 +308,45 @@ mod tests {
             ids(&assess_dnssec("example.com", &dnssec("partial"))),
             vec!["dns.dnssec.partial"]
         );
+    }
+
+    #[test]
+    fn dnssec_weaknesses_are_findings_beside_the_status() {
+        use crate::dns::{Nsec3Params, SignatureValidity};
+        let mut r = dnssec("signed");
+        r.nsec3 = Some(Nsec3Params {
+            iterations: 20,
+            salt_length: 8,
+        });
+        r.signature = Some(SignatureValidity {
+            inception: jiff::Timestamp::from_second(1_590_000_000).unwrap(),
+            expiration: jiff::Timestamp::from_second(1_600_000_000).unwrap(),
+        });
+        r.weaknesses = vec![
+            DnssecWeakness::DeprecatedAlgorithm,
+            DnssecWeakness::Sha1Digest,
+            DnssecWeakness::Nsec3Iterations,
+            DnssecWeakness::SignatureExpired,
+            DnssecWeakness::SignatureExpiring,
+        ];
+        let f = assess_dnssec("example.com", &r);
+        assert_eq!(
+            ids(&f),
+            vec![
+                "dns.dnssec.weak-algorithm",
+                "dns.dnssec.sha1-digest",
+                "dns.dnssec.nsec3-iterations",
+                "dns.dnssec.signature-expired",
+                "dns.dnssec.signature-expiring",
+            ]
+        );
+        assert_eq!(f[2].evidence.as_deref(), Some("iterations=20"));
+        assert_eq!(f[3].severity, Severity::High);
+        assert_eq!(
+            f[3].evidence.as_deref(),
+            Some("expires 2020-09-13T12:26:40Z")
+        );
+        assert!(f.iter().all(|f| IDS.contains(&f.id)));
     }
 
     #[test]

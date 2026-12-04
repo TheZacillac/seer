@@ -102,6 +102,9 @@ mod tests {
             status: "signed".into(),
             chain_valid: true,
             authentication_tier: seer_core::AuthenticationTier::DigestOnly,
+            nsec3: None,
+            signature: None,
+            weaknesses: vec![],
         }));
         let text = render_text(70, 14, |f| render(f, f.area(), &theme, &data));
         assert!(text.contains("signed"));
