@@ -111,6 +111,8 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
             domain: d,
             hosts: Vec::new(),
         },
+        FetchReq::Blocklist(d) => Query::Blocklist(d),
+        FetchReq::Routing(d) => Query::Routing(d),
         FetchReq::Watch => return Err(Store::Watch),
         FetchReq::History => return Err(Store::History),
     })

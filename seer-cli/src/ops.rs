@@ -36,6 +36,12 @@ pub const BULK_OPS: &[(&str, &str)] = &[
     ),
     ("confusables", "Look-alike scan (costly per domain)"),
     ("caa", "Look up CAA (cert authority) policy"),
+    (
+        "blocklist",
+        "DNS blocklists for the domain and its addresses",
+    ),
+    ("routing", "Origin AS and RPKI validity of the addresses"),
+    ("audit", "Graded security audit (costly per domain)"),
 ];
 
 /// The [`BULK_OPS`] names alone, for the TUI's Op choice. Derived, so it
@@ -100,6 +106,9 @@ pub fn bulk_operation_for(
         "posture" => BulkOperation::Posture { domain },
         "confusables" => BulkOperation::Confusables { domain },
         "caa" => BulkOperation::Caa { domain },
+        "blocklist" => BulkOperation::Blocklist { domain },
+        "routing" => BulkOperation::Routing { domain },
+        "audit" => BulkOperation::Audit { domain },
         _ => return None,
     })
 }

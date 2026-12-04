@@ -29,7 +29,7 @@ pub mod score;
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use baseline::{AuditBaseline, BaselineDiff, FindingKey};
 pub use finding::{Category, CheckRun, CheckStatus, Finding, Severity};
@@ -137,6 +137,65 @@ impl AuditReport {
     }
 }
 
+/// The short form of an [`AuditReport`]: the grade, the gate and what was
+/// found, without the per-check detail. It is what a bulk row, a rolled-up
+/// estate report and the grade history carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditSummary {
+    pub domain: String,
+    /// Letter grade, `None` when no category could be graded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
+    pub passed: bool,
+    /// False when any check was incomplete.
+    pub complete: bool,
+    pub critical: usize,
+    pub high: usize,
+    pub medium: usize,
+    pub low: usize,
+    pub info: usize,
+    /// Every finding, severity descending (the report's order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<SummaryFinding>,
+}
+
+/// One finding in an [`AuditSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryFinding {
+    pub id: String,
+    pub severity: Severity,
+    pub title: String,
+}
+
+impl AuditReport {
+    /// The report's short form.
+    pub fn summary(&self) -> AuditSummary {
+        AuditSummary {
+            domain: self.domain.clone(),
+            grade: self.overall.as_ref().map(|o| o.letter.as_str().to_string()),
+            score: self.overall.as_ref().map(|o| o.score),
+            passed: self.passed,
+            complete: self.complete,
+            critical: self.count(Severity::Critical),
+            high: self.count(Severity::High),
+            medium: self.count(Severity::Medium),
+            low: self.count(Severity::Low),
+            info: self.count(Severity::Info),
+            findings: self
+                .findings
+                .iter()
+                .map(|f| SummaryFinding {
+                    id: f.id.to_string(),
+                    severity: f.severity,
+                    title: f.title.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Runs the audit. Build once and reuse: it owns the clients.
 pub struct Auditor {
     pub(crate) lookup: SmartLookup,
@@ -150,6 +209,16 @@ pub struct Auditor {
     /// `[audit] skip` and `third_party` from the config file.
     skip: Vec<String>,
     third_party: bool,
+}
+
+impl std::fmt::Debug for Auditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Auditor")
+            .field("deadline", &self.deadline)
+            .field("skip", &self.skip)
+            .field("third_party", &self.third_party)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Auditor {

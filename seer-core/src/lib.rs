@@ -70,7 +70,7 @@ pub mod watchlist;
 pub mod webhook;
 pub mod whois;
 
-pub use audit::{AuditBaseline, AuditOptions, AuditReport, Auditor};
+pub use audit::{AuditBaseline, AuditOptions, AuditReport, AuditSummary, Auditor, SummaryFinding};
 pub use availability::{AvailabilityChecker, AvailabilityResult};
 pub use block::{BlockProgram, RegistryBlock};
 pub use cache::TtlCache;
