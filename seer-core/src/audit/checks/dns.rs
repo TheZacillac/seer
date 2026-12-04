@@ -2,10 +2,18 @@
 //! (`AuthenticationTier::DigestOnly`): "broken" means a DS set validators
 //! would use matches no DNSKEY — validating resolvers then fail the zone.
 //!
+//! A signed zone's `weaknesses` (deprecated algorithm, SHA-1-only DS,
+//! NSEC3 iterations, a DNSKEY signature expired or left to run down) are
+//! findings of their own, beside the status one.
+//!
 //! Lame nameservers split on [`LameKind`]: one that answered wrongly
 //! (REFUSED, non-authoritative, referral, …) is definitive and High; one
 //! that gave no usable response may be dead or may be a lost probe, so it is
 //! Medium and never caps the grade.
+//!
+//! A nameserver that hands a stranger the zone (AXFR) or resolves for one
+//! (open recursion) is Medium; a zone no IPv6-only resolver can reach is
+//! Info, as most of the Internet still resolves over IPv4.
 //!
 //! Two or more nameservers inside one routed network
 //! (`DelegationReport::shared_network`) are one point of failure with
@@ -15,7 +23,7 @@ use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::dns::{DelegationReport, DnssecReport, LameKind};
+use crate::dns::{DelegationReport, DnssecReport, DnssecWeakness, LameKind};
 
 const D: Category = Category::Dns;
 const DNSSEC_CHECK: &str = "dns.dnssec";
@@ -24,10 +32,12 @@ const DELEGATION_CHECK: &str = "dns.delegation";
 pub(crate) const DNSSEC: CheckSpec = CheckSpec {
     checks: &[(DNSSEC_CHECK, D)],
     run: run_dnssec,
+    third_party: false,
 };
 pub(crate) const DELEGATION: CheckSpec = CheckSpec {
     checks: &[(DELEGATION_CHECK, D)],
     run: run_delegation,
+    third_party: false,
 };
 
 #[cfg(test)]
@@ -35,11 +45,19 @@ pub(crate) const IDS: &[&str] = &[
     "dns.dnssec.broken",
     "dns.dnssec.unsigned",
     "dns.dnssec.partial",
+    "dns.dnssec.weak-algorithm",
+    "dns.dnssec.sha1-digest",
+    "dns.dnssec.nsec3-iterations",
+    "dns.dnssec.signature-expired",
+    "dns.dnssec.signature-expiring",
     "dns.delegation.lame",
     "dns.delegation.unresponsive",
     "dns.delegation.out-of-sync",
     "dns.ns.single",
     "dns.ns.same-network",
+    "dns.ns.open-transfer",
+    "dns.ns.open-recursion",
+    "dns.ns.no-ipv6",
 ];
 
 fn run_dnssec<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
@@ -64,8 +82,77 @@ fn run_delegation<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     })
 }
 
-/// Maps a DNSSEC report (its fixed `status` code) to findings. Pure.
+/// Maps a DNSSEC report to findings: one for its fixed `status` code, plus
+/// one per entry of `weaknesses`. Pure.
 pub(crate) fn assess_dnssec(domain: &str, r: &DnssecReport) -> Vec<Finding> {
+    let mut out = status_findings(domain, r);
+    out.extend(r.weaknesses.iter().map(|w| weakness_finding(domain, r, *w)));
+    out
+}
+
+/// A weak signing choice. Only an expired signature breaks resolution
+/// today (High); a deprecated algorithm or a signature about to lapse is
+/// one step from that (Medium); the rest are hygiene (Low).
+fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) -> Finding {
+    let new = |id, severity, title: &str| Finding::new(id, D, severity, domain, title);
+    let expires = || {
+        r.signature
+            .map(|s| format!("expires {}", s.expiration))
+            .unwrap_or_default()
+    };
+    match weakness {
+        DnssecWeakness::DeprecatedAlgorithm => {
+            let mut names: Vec<&str> = r
+                .ds_records
+                .iter()
+                .map(|ds| ds.algorithm_name.as_str())
+                .chain(r.dnskey_records.iter().map(|k| k.algorithm_name.as_str()))
+                .filter(|name| name.contains("deprecated"))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            new(
+                "dns.dnssec.weak-algorithm",
+                Severity::Medium,
+                "DNSSEC uses a deprecated signing algorithm",
+            )
+            .evidence(names.join(", "))
+            .fix("Roll the zone's keys to ECDSA P-256 (algorithm 13) or Ed25519 (15); some validators already treat SHA-1 algorithms as unsigned (RFC 8624).")
+        }
+        DnssecWeakness::Sha1Digest => new(
+            "dns.dnssec.sha1-digest",
+            Severity::Low,
+            "DS records use only SHA-1 digests",
+        )
+        .fix("Publish a SHA-256 (digest type 2) DS at the registrar."),
+        DnssecWeakness::Nsec3Iterations => new(
+            "dns.dnssec.nsec3-iterations",
+            Severity::Low,
+            "NSEC3 uses extra hash iterations",
+        )
+        .evidence(format!(
+            "iterations={}",
+            r.nsec3.map_or(0, |params| params.iterations)
+        ))
+        .fix("Set NSEC3 iterations to 0 with an empty salt (RFC 9276); resolvers treat zones above their limit as unsigned."),
+        DnssecWeakness::SignatureExpired => new(
+            "dns.dnssec.signature-expired",
+            Severity::High,
+            "DNSSEC signature has expired",
+        )
+        .evidence(expires())
+        .fix("Re-sign the zone now: validating resolvers fail every name in it."),
+        DnssecWeakness::SignatureExpiring => new(
+            "dns.dnssec.signature-expiring",
+            Severity::Medium,
+            "DNSSEC signature is close to expiry and has not been renewed",
+        )
+        .evidence(expires())
+        .fix("Check the signer: signatures should be refreshed well before they expire."),
+    }
+}
+
+fn status_findings(domain: &str, r: &DnssecReport) -> Vec<Finding> {
     let new = |id, severity, title: &str| Finding::new(id, D, severity, domain, title);
     match r.status.as_str() {
         "misconfigured" => vec![new(
@@ -148,6 +235,38 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
             .fix("Host at least one nameserver in a separate network (RFC 2182 §3.1), so one routing or provider failure cannot take the zone offline."),
         );
     }
+    if !r.open_zone_transfer.is_empty() {
+        out.push(
+            new(
+                "dns.ns.open-transfer",
+                Severity::Medium,
+                "Nameserver allows zone transfers to anyone",
+            )
+            .evidence(r.open_zone_transfer.join(", "))
+            .fix("Restrict AXFR to your secondary nameservers (by address or TSIG key): an open transfer lists every host in the zone."),
+        );
+    }
+    if !r.open_recursion.is_empty() {
+        out.push(
+            new(
+                "dns.ns.open-recursion",
+                Severity::Medium,
+                "Authoritative nameserver is an open resolver",
+            )
+            .evidence(r.open_recursion.join(", "))
+            .fix("Turn recursion off on the authoritative servers, or limit it to your own networks: open resolvers are used for amplification attacks."),
+        );
+    }
+    if r.ipv6_reachable() == Some(false) {
+        out.push(
+            new(
+                "dns.ns.no-ipv6",
+                Severity::Info,
+                "No nameserver has an IPv6 address",
+            )
+            .fix("Give at least one nameserver an AAAA record, so IPv6-only resolvers can reach the zone (RFC 3901)."),
+        );
+    }
     out
 }
 
@@ -168,6 +287,9 @@ mod tests {
             status: status.into(),
             chain_valid: status == "signed",
             authentication_tier: AuthenticationTier::DigestOnly,
+            nsec3: None,
+            signature: None,
+            weaknesses: vec![],
         }
     }
     fn delegation() -> DelegationReport {
@@ -184,8 +306,16 @@ mod tests {
             warnings: vec![],
             nameserver_addresses: vec![
                 ns_at("ns1.example.com", "192.0.2.53"),
-                ns_at("ns2.example.com", "198.51.100.53"),
+                NsAddresses {
+                    host: "ns2.example.com".into(),
+                    addresses: vec![
+                        "198.51.100.53".parse().unwrap(),
+                        "2001:db8::53".parse().unwrap(),
+                    ],
+                },
             ],
+            open_zone_transfer: vec![],
+            open_recursion: vec![],
         }
     }
     fn ns_at(host: &str, ip: &str) -> NsAddresses {
@@ -200,7 +330,8 @@ mod tests {
         let mut d = delegation();
         d.nameserver_addresses[1] = ns_at("ns2.example.com", "192.0.2.54");
         let f = assess_delegation("example.com", &d);
-        assert_eq!(ids(&f), vec!["dns.ns.same-network"]);
+        // Both are IPv4-only now, which is its own (Info) finding.
+        assert_eq!(ids(&f), vec!["dns.ns.same-network", "dns.ns.no-ipv6"]);
         assert_eq!(f[0].severity, Severity::Low);
         assert_eq!(f[0].evidence.as_deref(), Some("192.0.2.0/24"));
         assert!(IDS.contains(&f[0].id));
@@ -227,6 +358,69 @@ mod tests {
             ids(&assess_dnssec("example.com", &dnssec("partial"))),
             vec!["dns.dnssec.partial"]
         );
+    }
+
+    #[test]
+    fn dnssec_weaknesses_are_findings_beside_the_status() {
+        use crate::dns::{Nsec3Params, SignatureValidity};
+        let mut r = dnssec("signed");
+        r.nsec3 = Some(Nsec3Params {
+            iterations: 20,
+            salt_length: 8,
+        });
+        r.signature = Some(SignatureValidity {
+            inception: jiff::Timestamp::from_second(1_590_000_000).unwrap(),
+            expiration: jiff::Timestamp::from_second(1_600_000_000).unwrap(),
+        });
+        r.weaknesses = vec![
+            DnssecWeakness::DeprecatedAlgorithm,
+            DnssecWeakness::Sha1Digest,
+            DnssecWeakness::Nsec3Iterations,
+            DnssecWeakness::SignatureExpired,
+            DnssecWeakness::SignatureExpiring,
+        ];
+        let f = assess_dnssec("example.com", &r);
+        assert_eq!(
+            ids(&f),
+            vec![
+                "dns.dnssec.weak-algorithm",
+                "dns.dnssec.sha1-digest",
+                "dns.dnssec.nsec3-iterations",
+                "dns.dnssec.signature-expired",
+                "dns.dnssec.signature-expiring",
+            ]
+        );
+        assert_eq!(f[2].evidence.as_deref(), Some("iterations=20"));
+        assert_eq!(f[3].severity, Severity::High);
+        assert_eq!(
+            f[3].evidence.as_deref(),
+            Some("expires 2020-09-13T12:26:40Z")
+        );
+        assert!(f.iter().all(|f| IDS.contains(&f.id)));
+    }
+
+    #[test]
+    fn exposed_and_v4_only_nameservers() {
+        let mut d = delegation();
+        d.open_zone_transfer = vec!["ns1.example.com".into()];
+        d.open_recursion = vec!["ns2.example.com".into()];
+        let f = assess_delegation("example.com", &d);
+        assert_eq!(
+            ids(&f),
+            vec!["dns.ns.open-transfer", "dns.ns.open-recursion"]
+        );
+        assert_eq!(f[0].severity, Severity::Medium);
+        assert_eq!(f[1].evidence.as_deref(), Some("ns2.example.com"));
+
+        // Every nameserver known and IPv4-only: Info. One unknown: no claim.
+        let mut d = delegation();
+        d.nameserver_addresses[1] = ns_at("ns2.example.com", "198.51.100.53");
+        let f = assess_delegation("example.com", &d);
+        assert_eq!(ids(&f), vec!["dns.ns.no-ipv6"]);
+        assert_eq!(f[0].severity, Severity::Info);
+        assert!(IDS.contains(&f[0].id));
+        d.nameserver_addresses.truncate(1);
+        assert!(assess_delegation("example.com", &d).is_empty());
     }
 
     #[test]

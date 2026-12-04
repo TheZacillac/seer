@@ -37,6 +37,7 @@ from .._contract import (
     HEAVY_LIMIT,
     MAX_BULK_DOMAINS,
     MAX_CONCURRENCY,
+    MODERATE_LIMIT,
     NAMESERVER_MAX_LENGTH,
     RECORD_TYPE_MAX_LENGTH,
     RECORD_TYPE_PATTERN,
@@ -251,6 +252,39 @@ def _single(
     return run
 
 
+def _check_list(arguments: dict[str, Any], key: str) -> list[str]:
+    """An optional list of audit check names (validated by seer-core)."""
+    value = arguments.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"'{key}' must be a list of strings")
+    if len(value) > _MAX_AUDIT_CHECKS or any(len(v) > 64 for v in value):
+        raise ValueError(f"'{key}' is too long")
+    return value
+
+
+async def _audit(arguments: dict[str, Any]) -> Any:
+    """``seer.audit`` with its optional check selection and export format."""
+    domain = _require_str(arguments, "domain")
+    third_party = arguments.get("third_party", True)
+    if not isinstance(third_party, bool):
+        raise ValueError("'third_party' must be a boolean")
+    fmt = arguments.get("format", "json")
+    if fmt not in ("json", "sarif", "junit"):
+        raise ValueError("'format' must be json, sarif or junit")
+    return await run_seer(
+        seer.audit,
+        domain,
+        _check_list(arguments, "only"),
+        _check_list(arguments, "skip"),
+        third_party,
+        None if fmt == "json" else fmt,
+    )
+
+
+# More names than the audit has checks and categories together.
+_MAX_AUDIT_CHECKS = 64
+
+
 def _typed(binding: str) -> Handler:
     """``seer.<binding>(domain, record_type)``: one name, one record type."""
 
@@ -388,6 +422,15 @@ def _concurrency(what: str = "Number of concurrent requests", default: int = 10)
         "default": default,
         "minimum": 1,
         "maximum": MAX_CONCURRENCY,
+    }
+
+
+def _check_names(description: str) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {"type": "string", "maxLength": 64},
+        "description": f"{description}: check names from the report's `runs` or categories",
+        "maxItems": _MAX_AUDIT_CHECKS,
     }
 
 
@@ -646,6 +689,52 @@ _TOOLS: dict[str, _Tool] = {
         _DOMAIN_SCHEMA,
         _single("caa"),
     ),
+    "seer_blocklist": _Tool(
+        "Check a domain, its web addresses and its mail (MX) host addresses against DNS "
+        "blocklists (Spamhaus, SpamCop, Barracuda, SURBL, URIBL and others). Returns each "
+        "listing with the list and its return codes; a list that refused the query is "
+        "reported as unavailable, never as clean.",
+        _DOMAIN_SCHEMA,
+        _single("blocklist"),
+        MODERATE_LIMIT,
+    ),
+    "seer_routing": _Tool(
+        "Show who routes a domain: the origin AS, announced prefix and RPKI validity "
+        "(valid, invalid, not-found, unknown) of its web, mail and nameserver addresses.",
+        _DOMAIN_SCHEMA,
+        _single("routing"),
+        MODERATE_LIMIT,
+    ),
+    "seer_abuse": _Tool(
+        "Find who to report a domain to: the registrar's abuse contact and the abuse "
+        "contacts of the networks behind its web address, first nameserver and first mail "
+        "host, each with the roles it holds.",
+        _DOMAIN_SCHEMA,
+        _single("abuse"),
+        MODERATE_LIMIT,
+    ),
+    "seer_parked": _Tool(
+        "Classify what a domain is used for: for-sale, parked, redirect, live, error or "
+        "no-web, with the evidence (parking nameservers, marketplace redirect, page "
+        "wording) behind the verdict.",
+        _DOMAIN_SCHEMA,
+        _single("parked"),
+        MODERATE_LIMIT,
+    ),
+    "seer_stack": _Tool(
+        "Name the providers behind a domain's DNS, mail and web, from its nameserver, MX "
+        "and CNAME host names and the networks announcing its addresses.",
+        _DOMAIN_SCHEMA,
+        _single("stack"),
+        MODERATE_LIMIT,
+    ),
+    "seer_https_service": _Tool(
+        "Read a host's HTTPS (SVCB) records and Alt-Svc header: priority, target, ALPN, "
+        "address hints, and whether HTTP/3 and Encrypted Client Hello are advertised.",
+        _DOMAIN_SCHEMA,
+        _single("https_service"),
+        MODERATE_LIMIT,
+    ),
     "seer_posture": _Tool(
         "Inspect a domain's email/DNS security posture: SPF, DMARC, MTA-STS, TLS-RPT, "
         "BIMI, and DANE (TLSA), with per-mechanism verdicts and advisories, plus MX hosts "
@@ -664,16 +753,38 @@ _TOOLS: dict[str, _Tool] = {
     ),
     "seer_audit": _Tool(
         "Graded security audit of a domain. Runs email (SPF, DMARC, DKIM selector probing, "
-        "MX hosts, MTA-STS, TLS-RPT, DANE, BIMI), web (security headers, cookies, "
-        "HTTP-to-HTTPS redirect, security.txt), TLS (certificate, legacy "
-        "protocol versions, CAA), DNS (DNSSEC, "
-        "delegation, nameserver network diversity), takeover (apex and "
+        "MX hosts, MTA-STS, TLS-RPT, DANE, BIMI, DNS blocklists), web (security headers, "
+        "cookies, HTTP-to-HTTPS redirect, security.txt, HTTPS DNS record), TLS (certificate "
+        "and chain, legacy protocol versions, weak cipher suites, CAA), DNS (DNSSEC and its "
+        "signing hygiene, delegation, nameserver network diversity, open zone transfer and "
+        "recursion, RPKI validity of nameserver routes), takeover (apex and "
         "www) and registration (expiry, registrar locks) checks, and returns findings with "
         "severity, evidence and remediation plus an A+ to F grade per category and overall. "
         "A critical finding caps the overall grade at F, a high one at C. Checks that could "
-        "not run are listed as incomplete, never counted as failures.",
-        _DOMAIN_SCHEMA,
-        _single("audit"),
+        "not run are listed as incomplete, never counted as failures. `only` and `skip` "
+        "choose checks by the names in the report's `runs` (tls.cipher) or by category "
+        "(email); third_party=false leaves out the checks that ask outside services "
+        "(DNS blocklists, RPKI) about the domain's addresses; format=sarif or junit "
+        "returns the report in that format.",
+        _object(
+            "domain",
+            domain=_string("Domain name (e.g., 'example.com')"),
+            only=_check_names("Run only these checks"),
+            skip=_check_names("Leave these checks out"),
+            third_party={
+                "type": "boolean",
+                "description": "Allow checks that query outside reputation and routing "
+                "services (default: true)",
+                "default": True,
+            },
+            format={
+                "type": "string",
+                "enum": ["json", "sarif", "junit"],
+                "description": "Report format (default: json)",
+                "default": "json",
+            },
+        ),
+        _audit,
         HEAVY_LIMIT,
     ),
     "seer_takeover": _Tool(

@@ -7,10 +7,13 @@
 //! spec concurrently under one deadline; a spec still running at the
 //! deadline has each of its checks recorded as incomplete.
 
+mod dependencies;
 mod dkim;
 mod dns;
 mod email;
 mod registration;
+mod reputation;
+mod smtp;
 mod takeover;
 mod tls;
 mod web;
@@ -37,6 +40,9 @@ pub(crate) struct AuditContext<'a> {
 pub(crate) struct CheckOutput {
     pub runs: Vec<CheckRun>,
     pub findings: Vec<Finding>,
+    /// The check each finding came from, index for index with `findings`
+    /// (so a deselected check's findings can be dropped).
+    owners: Vec<&'static str>,
 }
 
 impl CheckOutput {
@@ -47,6 +53,8 @@ impl CheckOutput {
             category,
             status: CheckStatus::Ran,
         });
+        self.owners
+            .extend(std::iter::repeat_n(check, findings.len()));
         self.findings.extend(findings);
     }
 
@@ -82,6 +90,26 @@ impl CheckOutput {
         });
     }
 
+    /// Marks every check `selected` rejects as skipped and drops its
+    /// findings.
+    fn keeping(mut self, selected: impl Fn(&str) -> bool) -> Self {
+        for run in &mut self.runs {
+            if !selected(run.check) {
+                run.status = CheckStatus::NotApplicable {
+                    reason: SKIPPED.into(),
+                };
+            }
+        }
+        let owners = std::mem::take(&mut self.owners);
+        let mut index = 0;
+        self.findings.retain(|_| {
+            let keep = owners.get(index).is_none_or(|check| selected(check));
+            index += 1;
+            keep
+        });
+        self
+    }
+
     /// A source error: incomplete with the sanitized message; full detail
     /// goes to the log only.
     pub fn failed(&mut self, check: &'static str, category: Category, error: &SeerError) {
@@ -98,6 +126,66 @@ pub(crate) type Runner = for<'a> fn(&'a AuditContext<'a>) -> BoxFuture<'a, Check
 pub(crate) struct CheckSpec {
     pub checks: &'static [(&'static str, Category)],
     pub run: Runner,
+    /// True when the check asks a reputation or routing service about the
+    /// domain's addresses (not the domain's own hosts, its DNS or its
+    /// registry), so `third_party = false` can leave it out.
+    pub third_party: bool,
+}
+
+/// The reason recorded for a check the caller left out.
+pub(crate) const SKIPPED: &str = "skipped";
+
+/// Which checks a run includes: `only` (empty = all) minus `skip`, each a
+/// check name as [`CheckRun`] reports it or a category name; third-party
+/// checks only when `third_party`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Selection<'a> {
+    pub only: &'a [String],
+    pub skip: &'a [String],
+    pub third_party: bool,
+}
+
+impl Selection<'_> {
+    /// Everything: what a run with no options includes.
+    #[cfg(test)]
+    pub(crate) const ALL: Selection<'static> = Selection {
+        only: &[],
+        skip: &[],
+        third_party: true,
+    };
+
+    fn includes(&self, spec: &CheckSpec, check: &str, category: Category) -> bool {
+        let named = |names: &[String]| names.iter().any(|n| n == check || n == category.as_str());
+        (self.third_party || !spec.third_party)
+            && (self.only.is_empty() || named(self.only))
+            && !named(self.skip)
+    }
+
+    /// Errors on a selector that names no check and no category.
+    pub(crate) fn validate(&self, specs: &[CheckSpec]) -> crate::error::Result<()> {
+        let known = |name: &str| {
+            Category::ALL.iter().any(|c| c.as_str() == name)
+                || specs
+                    .iter()
+                    .flat_map(|s| s.checks.iter())
+                    .any(|(check, _)| *check == name)
+        };
+        match self.only.iter().chain(self.skip).find(|n| !known(n)) {
+            None => Ok(()),
+            Some(unknown) => {
+                let mut names: Vec<&str> = Category::ALL.iter().map(|c| c.as_str()).collect();
+                for (check, _) in specs.iter().flat_map(|s| s.checks.iter()) {
+                    if !names.contains(check) {
+                        names.push(check);
+                    }
+                }
+                Err(SeerError::InvalidInput(format!(
+                    "unknown audit check \"{unknown}\" (known: {})",
+                    names.join(", ")
+                )))
+            }
+        }
+    }
 }
 
 /// Every adapter the audit runs.
@@ -108,9 +196,14 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     web::HEADERS,
     web::UPGRADE,
     web::SECURITY_TXT,
+    web::HTTPS_RECORD,
     tls::SPEC,
     dns::DNSSEC,
     dns::DELEGATION,
+    dependencies::SPEC,
+    smtp::SPEC,
+    reputation::BLOCKLIST,
+    reputation::RPKI,
     takeover::SPEC,
 ];
 
@@ -119,6 +212,9 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
 pub(crate) fn all_ids() -> Vec<&'static str> {
     let lists: &[&[&str]] = &[
         registration::IDS,
+        dependencies::IDS,
+        smtp::IDS,
+        reputation::IDS,
         email::IDS,
         dkim::IDS,
         web::IDS,
@@ -129,22 +225,37 @@ pub(crate) fn all_ids() -> Vec<&'static str> {
     lists.iter().flat_map(|ids| ids.iter().copied()).collect()
 }
 
-/// Runs `specs` concurrently, all bounded by one `deadline`.
+/// Runs the selected `specs` concurrently, all bounded by one `deadline`.
+/// A spec with no selected check does not run; a deselected check is
+/// recorded as not applicable ([`SKIPPED`]) and its findings are dropped.
 pub(crate) async fn run_specs(
     specs: &[CheckSpec],
     ctx: &AuditContext<'_>,
     deadline: Duration,
+    selection: Selection<'_>,
 ) -> CheckOutput {
     let until = tokio::time::Instant::now() + deadline;
     let outputs = futures::future::join_all(specs.iter().map(|spec| async move {
+        let selected = |check: &str| {
+            spec.checks
+                .iter()
+                .any(|&(c, category)| c == check && selection.includes(spec, c, category))
+        };
+        if !spec.checks.iter().any(|(check, _)| selected(check)) {
+            let mut output = CheckOutput::default();
+            for &(check, category) in spec.checks {
+                output.not_applicable(check, category, SKIPPED);
+            }
+            return output;
+        }
         match tokio::time::timeout_at(until, (spec.run)(ctx)).await {
-            Ok(output) => output,
+            Ok(output) => output.keeping(selected),
             Err(_) => {
                 let mut output = CheckOutput::default();
                 for &(check, category) in spec.checks {
                     output.incomplete(check, category, "deadline exceeded");
                 }
-                output
+                output.keeping(selected)
             }
         }
     }))
@@ -152,6 +263,7 @@ pub(crate) async fn run_specs(
     let mut all = CheckOutput::default();
     for output in outputs {
         all.runs.extend(output.runs);
+        all.owners.extend(output.owners);
         all.findings.extend(output.findings);
     }
     all
@@ -177,10 +289,12 @@ mod tests {
         CheckSpec {
             checks: &[("fast", Category::Dns)],
             run: instant,
+            third_party: false,
         },
         CheckSpec {
             checks: &[("slow.a", Category::Web), ("slow.b", Category::Web)],
             run: never,
+            third_party: false,
         },
     ];
 
@@ -192,7 +306,7 @@ mod tests {
             domain: "example.com",
             host: "example.com",
         };
-        let out = run_specs(SPECS, &ctx, Duration::from_millis(50)).await;
+        let out = run_specs(SPECS, &ctx, Duration::from_millis(50), Selection::ALL).await;
         assert_eq!(out.runs.len(), 3);
         assert_eq!(out.runs[0].status, CheckStatus::Ran);
         for run in &out.runs[1..] {
@@ -203,6 +317,142 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn finds<'a>(_: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
+        Box::pin(async {
+            let finding =
+                |id| Finding::new(id, Category::Tls, crate::audit::Severity::Low, "h", "t");
+            let mut out = CheckOutput::default();
+            out.ran("pair.a", Category::Tls, vec![finding("tls.a.x")]);
+            out.ran("pair.b", Category::Tls, vec![finding("tls.b.x")]);
+            out
+        })
+    }
+
+    const SELECTABLE: &[CheckSpec] = &[
+        CheckSpec {
+            checks: &[("fast", Category::Dns)],
+            run: instant,
+            third_party: true,
+        },
+        CheckSpec {
+            checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
+            run: finds,
+            third_party: false,
+        },
+        // Would hang: proves a spec with nothing selected never runs.
+        CheckSpec {
+            checks: &[("slow.a", Category::Web)],
+            run: never,
+            third_party: false,
+        },
+    ];
+
+    async fn select(only: &[&str], skip: &[&str], third_party: bool) -> CheckOutput {
+        let auditor = Auditor::new();
+        let ctx = AuditContext {
+            auditor: &auditor,
+            domain: "example.com",
+            host: "example.com",
+        };
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (only, skip) = (names(only), names(skip));
+        let selection = Selection {
+            only: &only,
+            skip: &skip,
+            third_party,
+        };
+        run_specs(SELECTABLE, &ctx, Duration::from_secs(5), selection).await
+    }
+
+    fn statuses(out: &CheckOutput) -> Vec<(&str, bool)> {
+        out.runs
+            .iter()
+            .map(|r| (r.check, r.status == CheckStatus::Ran))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_skipped_check_does_not_run_and_reports_no_finding() {
+        // One check of a two-check spec: the other is skipped, and its
+        // finding goes with it.
+        let out = select(&[], &["pair.b", "web"], true).await;
+        assert_eq!(
+            statuses(&out),
+            [
+                ("fast", true),
+                ("pair.a", true),
+                ("pair.b", false),
+                ("slow.a", false)
+            ]
+        );
+        let ids: Vec<&str> = out.findings.iter().map(|f| f.id).collect();
+        assert_eq!(ids, ["tls.a.x"]);
+        assert_eq!(
+            out.runs[2].status,
+            CheckStatus::NotApplicable {
+                reason: SKIPPED.into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn only_selects_by_check_or_category_and_skip_wins() {
+        let out = select(&["tls", "fast"], &["pair.a"], true).await;
+        assert_eq!(
+            statuses(&out),
+            [
+                ("fast", true),
+                ("pair.a", false),
+                ("pair.b", true),
+                ("slow.a", false)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn third_party_checks_can_be_left_out() {
+        let out = select(&["dns", "tls"], &[], false).await;
+        assert_eq!(statuses(&out)[0], ("fast", false));
+        assert!(out.findings.len() == 2);
+    }
+
+    #[test]
+    fn an_unknown_selector_is_an_error_naming_the_known_ones() {
+        let bad = ["tls.cypher".to_string()];
+        let selection = Selection {
+            only: &[],
+            skip: &bad,
+            third_party: true,
+        };
+        let err = selection.validate(CHECKS).unwrap_err().to_string();
+        assert!(
+            err.contains("tls.cypher") && err.contains("tls.cipher"),
+            "{err}"
+        );
+        // Every real check and category validates.
+        let all: Vec<String> = CHECKS
+            .iter()
+            .flat_map(|s| s.checks.iter().map(|(c, _)| c.to_string()))
+            .chain(Category::ALL.iter().map(|c| c.as_str().to_string()))
+            .collect();
+        let selection = Selection {
+            only: &all,
+            skip: &[],
+            third_party: true,
+        };
+        assert!(selection.validate(CHECKS).is_ok());
+    }
+
+    #[test]
+    fn only_the_reputation_checks_are_third_party() {
+        let third: Vec<&str> = CHECKS
+            .iter()
+            .filter(|s| s.third_party)
+            .flat_map(|s| s.checks.iter().map(|(c, _)| *c))
+            .collect();
+        assert_eq!(third, ["email.blocklist", "dns.rpki"]);
     }
 
     #[test]

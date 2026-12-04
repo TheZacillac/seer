@@ -1,0 +1,17 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_sweep (& fixture_sweep())
+---
+## TLD sweep: example
+
+1 registered, 1 available, 1 unknown.
+
+| Domain | State | Registrar | Organization | Expires | Detail |
+| --- | --- | --- | --- | --- | --- |
+| `example.com` | registered | Example Registrar, Inc. | Example Corp | 2031-08-13 | — |
+| `example.dev` | available | — | — | — | — |
+| `example.co.uk` | unknown | — | — | — | likely registered |
+
+### Notes
+
+- example.bad tld is not a valid domain name; skipped.

@@ -1,0 +1,15 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_abuse (& fixture_abuse())
+---
+## Abuse contacts: shop.example.com
+
+| Role | Name | Email | Phone | Found via |
+| --- | --- | --- | --- | --- |
+| registrar | Example Registrar, Inc. | `abuse@registrar.example` | +1.5550100 | — |
+| hosting, mail | EXAMPLE-NET | `abuse@net.example` | — | shop.example.com 192.0.2.10 |
+| dns | DNS\|HOST | — | — | ns1.dns.example 198.51.100.1 |
+
+### Notes
+
+- The network holding 2001:db8::1 could not be looked up (timeout).

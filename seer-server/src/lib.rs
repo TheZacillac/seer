@@ -28,6 +28,7 @@ pub mod core;
 pub mod edge;
 pub mod error;
 pub mod limit;
+pub mod metrics;
 pub mod routes;
 pub mod settings;
 pub mod state;

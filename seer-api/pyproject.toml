@@ -37,6 +37,11 @@ dependencies = [
     # stateless, so seer-api wasn't exposed, but keep the vulnerable range
     # unresolvable). Floored at 2.3.0, the release the suite runs against.
     "mcp>=2.3.0",
+    # Not imported by seer-api: fastapi and mcp both pull it in. 1.46.0 made
+    # `get_logger`'s version and provider keyword-only, and fastapi 0.165.1
+    # still passes them positionally, so every request raises TypeError.
+    # Drop this bound once a fastapi release calls it by keyword.
+    "opentelemetry-api<1.46",
     # The seer Python bindings; distributed on PyPI as `domain-seer`
     # (import name remains `seer`).
     #

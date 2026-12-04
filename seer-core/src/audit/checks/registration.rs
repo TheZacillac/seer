@@ -19,6 +19,7 @@ const CHECK: &str = "registration";
 pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, Category::Registration)],
     run,
+    third_party: false,
 };
 
 #[cfg(test)]

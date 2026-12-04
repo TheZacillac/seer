@@ -101,14 +101,18 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
         FetchReq::Audit(d) => Query::Audit {
             baseline: None,
             record: false,
+            sarif: None,
+            junit: None,
             domain: d,
-            fail_under: None,
+            options: seer_core::AuditOptions::default(),
         },
         // No host list: enumerate via CT logs first, like `seer takeover`.
         FetchReq::Takeover(d) => Query::Takeover {
             domain: d,
             hosts: Vec::new(),
         },
+        FetchReq::Blocklist(d) => Query::Blocklist(d),
+        FetchReq::Routing(d) => Query::Routing(d),
         FetchReq::Watch => return Err(Store::Watch),
         FetchReq::History => return Err(Store::History),
     })

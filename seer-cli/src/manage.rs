@@ -129,16 +129,98 @@ pub enum WatchCheck {
     Report(Box<seer_core::WatchReport>),
 }
 
+/// The optional parts of a check-all `watch`, each also switchable under
+/// `[watch]` in the config file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WatchExtras {
+    /// Audit every domain (`--audit`).
+    pub audit: bool,
+    /// Read the CT logs for every domain (`--certs`).
+    pub certs: bool,
+}
+
+impl WatchExtras {
+    /// Reads the flags of a REPL `watch` line: `Some` when every argument
+    /// is one of them (so it is the check-all form), `None` otherwise.
+    pub fn from_flags(args: &[&str]) -> Option<Self> {
+        let mut extras = Self::default();
+        for arg in args {
+            match *arg {
+                "--audit" => extras.audit = true,
+                "--certs" => extras.certs = true,
+                _ => return None,
+            }
+        }
+        Some(extras)
+    }
+}
+
+/// CT log reads run beside each other in a watch: crt.sh throttles.
+const WATCH_CERT_CONCURRENCY: usize = 2;
+
+/// Audits run beside each other in a watch: each makes dozens of requests.
+const WATCH_AUDIT_CONCURRENCY: usize = 3;
+
 /// The check-all `watch`: every watched domain's expiry and health, with a
-/// spinner while it runs.
-pub async fn watch_check(config: &seer_core::SeerConfig, cmd: &str) -> Result<WatchCheck, String> {
+/// spinner while it runs. With `audit` (or `[watch] audit = true`), each
+/// domain is also audited against the findings its last audited run
+/// recorded in `~/.seer/audit-baselines.json`, which is then updated.
+pub async fn watch_check(
+    config: &seer_core::SeerConfig,
+    cmd: &str,
+    extras: WatchExtras,
+) -> Result<WatchCheck, String> {
+    let WatchExtras { audit, certs } = extras;
     let watchlist = load_watchlist().await?;
     if watchlist.domains.is_empty() {
         return Ok(WatchCheck::Empty(watchlist_listing(&watchlist, cmd)));
     }
     let spinner =
         crate::display::Spinner::new(&format!("Checking {} domains", watchlist.domains.len()));
-    let report = seer_core::check_watchlist_with_config(&watchlist.domains, config).await;
+    let mut report = seer_core::check_watchlist_with_config(&watchlist.domains, config).await;
+    if audit || config.watch.audit {
+        spinner.set_message(&format!("Auditing {} domains", watchlist.domains.len()));
+        // Held across the audits: a second watch must not compare against
+        // the baselines this one is about to replace.
+        let store = STORE_LOCK.lock().await;
+        let mut baselines =
+            state_io("load audit baselines", seer_core::AuditBaselines::load).await?;
+        let auditor = seer_core::Auditor::from_config(config);
+        seer_core::audit_watchlist(
+            &mut report,
+            &auditor,
+            &mut baselines,
+            config.bulk.concurrency.min(WATCH_AUDIT_CONCURRENCY),
+        )
+        .await;
+        state_io("save audit baselines", move || {
+            let _store = store;
+            baselines.save()
+        })
+        .await?;
+    }
+    if certs || config.watch.certs {
+        spinner.set_message(&format!(
+            "Reading certificate logs for {} domains",
+            watchlist.domains.len()
+        ));
+        let store = STORE_LOCK.lock().await;
+        let mut baselines =
+            state_io("load certificate baselines", seer_core::CertBaselines::load).await?;
+        let enumerator = seer_core::SubdomainEnumerator::from_config(config);
+        seer_core::watch_certificates(
+            &mut report,
+            &enumerator,
+            &mut baselines,
+            config.bulk.concurrency.min(WATCH_CERT_CONCURRENCY),
+        )
+        .await;
+        state_io("save certificate baselines", move || {
+            let _store = store;
+            baselines.save()
+        })
+        .await?;
+    }
     spinner.finish();
     Ok(WatchCheck::Report(Box::new(report)))
 }

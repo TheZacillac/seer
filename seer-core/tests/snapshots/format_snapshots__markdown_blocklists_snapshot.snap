@@ -1,0 +1,22 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_blocklists (& fixture_blocklists())
+---
+## Blocklists: example.com
+
+- **Status**: **1 listing(s)**
+- **Checked**: 2 address(es) and the domain, on 9 list(s)
+
+### Listings
+
+| Target | List | Codes |
+| --- | --- | --- |
+| `93.184.216.50` | SpamCop | 127.0.0.2 |
+
+### Not answered
+
+- **URIBL**: query refused (public resolver or rate limit)
+
+### Notes
+
+- 2 more addresses were not checked

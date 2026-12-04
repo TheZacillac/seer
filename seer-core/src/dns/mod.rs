@@ -41,7 +41,10 @@ pub(crate) use delegation::is_local_no_route;
 pub use delegation::{
     DelegationChecker, DelegationReport, DnsNameservers, LameKind, LameNs, NsAddresses,
 };
-pub use dnssec::{AuthenticationTier, DnskeyInfo, DnssecChecker, DnssecReport, DsInfo};
+pub use dnssec::{
+    AuthenticationTier, DnskeyInfo, DnssecChecker, DnssecReport, DnssecWeakness, DsInfo,
+    Nsec3Params, SignatureValidity,
+};
 pub use follow::{
     DnsFollower, FollowConfig, FollowIteration, FollowProgressCallback, FollowResult,
     MAX_FOLLOW_INTERVAL_SECS, MAX_FOLLOW_ITERATIONS,
@@ -62,6 +65,7 @@ pub use trace::{DnsTrace, DnsTracer, TraceHop};
 // Crate-internal: shared with `net.rs` so the SSRF fallback resolver and the
 // main resolver cannot drift apart on option settings.
 pub(crate) use resolver::apply_standard_opts;
+pub(crate) use resolver::to_dns_record;
 
 /// The per-query DNS timeout when no config supplies one — the config
 /// file's `timeouts.dns_secs` default. One definition for every DNS client's

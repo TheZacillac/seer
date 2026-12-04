@@ -28,9 +28,20 @@ import seer
         ("/dnssec/example.com", "dnssec", ("example.com",)),
         ("/delegation/example.com", "delegation", ("example.com",)),
         ("/caa/example.com", "caa", ("example.com",)),
+        ("/blocklist/example.com", "blocklist", ("example.com",)),
+        ("/routing/example.com", "routing", ("example.com",)),
+        ("/abuse/example.com", "abuse", ("example.com",)),
+        ("/parked/example.com", "parked", ("example.com",)),
+        ("/stack/example.com", "stack", ("example.com",)),
+        ("/svcb/example.com", "https_service", ("example.com",)),
         ("/posture/example.com", "posture", ("example.com",)),
         ("/headers/example.com", "headers", ("example.com",)),
-        ("/audit/example.com", "audit", ("example.com",)),
+        ("/audit/example.com", "audit", ("example.com", [], [], True, None)),
+        (
+            "/audit/example.com?only=tls,email&skip=tls.caa&third_party=false&format=sarif",
+            "audit",
+            ("example.com", ["tls", "email"], ["tls.caa"], False, "sarif"),
+        ),
         ("/takeover/example.com", "takeover", ("example.com", 10)),
         ("/confusables/example.com", "confusables", ("example.com", 10)),
         ("/diff/example.com/example.org", "diff", ("example.com", "example.org")),
@@ -213,3 +224,15 @@ def test_ssl_single_rejects_reserved_target(client, monkeypatch):
     resp = client.get("/ssl/127.0.0.1")
     assert resp.status_code == 400
     assert "reserved" in resp.json()["detail"].lower()
+
+
+def test_audit_junit_is_served_as_xml(client, monkeypatch):
+    monkeypatch.setattr(seer, "audit", lambda *_a: "<testsuites/>", raising=False)
+    resp = client.get("/audit/example.com?format=junit")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/xml")
+    assert resp.text == "<testsuites/>"
+
+
+def test_audit_rejects_an_unknown_format(client):
+    assert client.get("/audit/example.com?format=html").status_code == 422

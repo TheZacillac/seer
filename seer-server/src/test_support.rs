@@ -16,6 +16,8 @@ pub struct Reply {
     pub headers: HeaderMap,
     /// The body parsed as JSON, or `Value::Null` when it is not JSON.
     pub json: Value,
+    /// The body as text (lossy), for the routes that do not answer in JSON.
+    pub text: String,
 }
 
 /// Collects a response into a [`Reply`].
@@ -26,6 +28,7 @@ pub async fn reply(response: Response) -> Reply {
         status: parts.status,
         headers: parts.headers,
         json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        text: String::from_utf8_lossy(&bytes).into_owned(),
     }
 }
 

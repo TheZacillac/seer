@@ -1,0 +1,34 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_portfolio (& fixture_portfolio())
+---
+## Portfolio: 3 domains
+
+- **Registered**: 1 (1 unregistered, 1 failed)
+- **Expiry**: 0 expired, 0 within [N] days, 0 within 60, 0 within 90
+- **Transfer lock**: 0 locked, 1 unlocked
+- **DNSSEC**: 0 signed, 1 unsigned
+
+### Registrars
+
+| Name | Domains |
+| --- | --- |
+| Example Registrar, Inc. | 1 |
+
+### DNS providers
+
+| Name | Domains |
+| --- | --- |
+| cloudflare.com | 1 |
+
+### Domains
+
+| Domain | Expires | Days left | Registrar | Locked | DNSSEC | Note |
+| --- | --- | --- | --- | --- | --- | --- |
+| `no-date.example` | — | — | Example Registrar, Inc. | no | no |  |
+| `free.example` | — | — | — | — | — | not registered |
+| `slow.example` | — | — | Example Registrar, Inc. | yes | no | WHOIS timed out |
+
+### Notes
+
+- "not a domain" is not a valid domain name; skipped.

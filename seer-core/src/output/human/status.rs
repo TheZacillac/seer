@@ -154,6 +154,19 @@ impl HumanFormatter {
             };
             rows.kv("Legacy TLS", summary);
         }
+        if let Some(summary) = report.weak_cipher.summary() {
+            let summary = sanitize_line(&summary);
+            let summary = if report.weak_cipher.accepted == Some(true) {
+                self.error(&summary)
+            } else {
+                self.success(&summary)
+            };
+            rows.kv("Weak ciphers", summary);
+        }
+        rows.kv(
+            "OCSP stapling",
+            self.value(if report.ocsp_stapled { "yes" } else { "no" }),
+        );
         if !report.san_names.is_empty() {
             let sans: Vec<String> = report.san_names.iter().map(|s| sanitize_line(s)).collect();
             rows.kv("SANs", self.value(&sans.join(", ")));

@@ -1,0 +1,329 @@
+//! The estate audit: one domain and every live host found under it.
+//!
+//! [`Auditor::audit_estate`] audits the domain in full, enumerates its
+//! subdomains from Certificate Transparency, keeps the ones that resolve,
+//! and audits each of those for what is theirs alone: the `web`, `tls` and
+//! `takeover` categories (registration, mail and DNS belong to the domain
+//! and are graded once, on it). [`EstateReport`] rolls the results up: the
+//! worst grade, each finding with the hosts that have it, and one gate.
+//!
+//! The number of hosts audited is capped ([`EstateOptions::limit`]); a
+//! capped or cut-short enumeration is said in the report, never hidden.
+
+use std::collections::BTreeMap;
+
+use futures::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
+
+use super::{AuditOptions, AuditSummary, Auditor, Severity};
+use crate::dns::RecordType;
+use crate::error::Result;
+use crate::grade::Letter;
+use crate::subdomains::SubdomainEnumerator;
+use crate::validation::normalize_domain;
+
+/// The categories a host under the domain is audited for.
+const HOST_CATEGORIES: [&str; 3] = ["web", "tls", "takeover"];
+
+/// Default cap on the hosts audited beside the domain itself.
+pub const ESTATE_DEFAULT_LIMIT: usize = 25;
+/// Largest accepted cap: each host costs a full web and TLS probe.
+pub const ESTATE_MAX_LIMIT: usize = 200;
+
+/// How an estate audit runs.
+#[derive(Debug, Clone)]
+pub struct EstateOptions {
+    /// Hosts audited beside the domain, at most (clamped to 1–200).
+    pub limit: usize,
+    /// Hosts audited at once.
+    pub concurrency: usize,
+    /// The gate and check selection applied to every audit. `only` narrows
+    /// the domain's audit; hosts are always limited to their categories.
+    pub audit: AuditOptions,
+}
+
+impl Default for EstateOptions {
+    fn default() -> Self {
+        Self {
+            limit: ESTATE_DEFAULT_LIMIT,
+            concurrency: 4,
+            audit: AuditOptions::default(),
+        }
+    }
+}
+
+/// One finding and the hosts that have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstateFinding {
+    pub id: String,
+    pub severity: Severity,
+    pub title: String,
+    /// Sorted.
+    pub hosts: Vec<String>,
+}
+
+/// The rolled-up audit of a domain and its live hosts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstateReport {
+    /// The domain (normalized).
+    pub domain: String,
+    /// The lowest grade among the domain and its hosts; `None` when
+    /// nothing could be graded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worst: Option<Letter>,
+    /// The domain's own, full audit.
+    pub apex: AuditSummary,
+    /// Each live host's audit, worst grade first.
+    pub hosts: Vec<AuditSummary>,
+    /// Subdomains the CT logs named.
+    pub hosts_found: usize,
+    /// Of those, the ones that resolve.
+    pub hosts_live: usize,
+    /// True when live hosts were left out by the cap, or the enumeration
+    /// itself was cut short.
+    pub truncated: bool,
+    /// Every finding above Info with the hosts that have it, severity
+    /// descending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<EstateFinding>,
+    /// False when any audit was incomplete.
+    pub complete: bool,
+    /// Every audit passed its gate.
+    pub passed: bool,
+    /// Advisory notes (hosts that could not be audited, the cap).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+impl Auditor {
+    /// Audits `domain` and the live hosts CT knows under it.
+    ///
+    /// # Errors
+    /// For input that fails normalization or a bad check selection, and
+    /// when the CT logs cannot be read: without the host list there is no
+    /// estate to report.
+    pub async fn audit_estate(
+        &self,
+        enumerator: &SubdomainEnumerator,
+        domain: &str,
+        options: EstateOptions,
+    ) -> Result<EstateReport> {
+        let domain = normalize_domain(domain)?;
+        let limit = options.limit.clamp(1, ESTATE_MAX_LIMIT);
+        let concurrency = options.concurrency.max(1);
+        let (apex, enumerated) = tokio::join!(
+            self.audit(&domain, options.audit.clone()),
+            enumerator.enumerate(&domain)
+        );
+        let apex = apex?;
+        let enumerated = enumerated?;
+
+        // Liveness: a name with no address has nothing to probe.
+        let live: Vec<String> = stream::iter(enumerated.subdomains.iter().cloned())
+            .map(|host| async move {
+                let resolves = matches!(
+                    self.dns.resolve(&host, RecordType::A, None).await,
+                    Ok(records) if !records.is_empty()
+                ) || matches!(
+                    self.dns.resolve(&host, RecordType::AAAA, None).await,
+                    Ok(records) if !records.is_empty()
+                );
+                resolves.then_some(host)
+            })
+            .buffered(concurrency.max(8))
+            .filter_map(|host| async move { host })
+            .collect()
+            .await;
+
+        let mut notes = Vec::new();
+        let hosts_live = live.len();
+        let mut truncated = enumerated.truncated;
+        if truncated {
+            notes.push("The certificate-log enumeration was cut short.".to_string());
+        }
+        if hosts_live > limit {
+            truncated = true;
+            notes.push(format!(
+                "{hosts_live} live hosts; the first {limit} were audited (raise the limit to cover more)."
+            ));
+        }
+        let host_options = AuditOptions {
+            only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
+            ..options.audit.clone()
+        };
+        let audited: Vec<(String, Result<super::AuditReport>)> =
+            stream::iter(live.into_iter().take(limit))
+                .map(|host| {
+                    let options = host_options.clone();
+                    async move {
+                        let outcome = self.audit(&host, options).await;
+                        (host, outcome)
+                    }
+                })
+                .buffered(concurrency)
+                .collect()
+                .await;
+        let mut hosts = Vec::new();
+        for (host, outcome) in audited {
+            match outcome {
+                Ok(report) => hosts.push(AuditSummary {
+                    domain: report.host.clone(),
+                    ..report.summary()
+                }),
+                Err(e) => notes.push(format!(
+                    "{host} could not be audited: {}",
+                    e.sanitized_message()
+                )),
+            }
+        }
+        Ok(roll_up(
+            apex.summary(),
+            hosts,
+            enumerated.subdomains.len(),
+            hosts_live,
+            truncated,
+            notes,
+        ))
+    }
+}
+
+/// Folds the audits into one report. A host that could not be audited is
+/// in `notes` and makes the estate incomplete. Pure.
+fn roll_up(
+    apex: AuditSummary,
+    mut hosts: Vec<AuditSummary>,
+    hosts_found: usize,
+    hosts_live: usize,
+    truncated: bool,
+    notes: Vec<String>,
+) -> EstateReport {
+    let grade = |s: &AuditSummary| s.grade;
+    // Worst first; ungraded hosts last, then by name.
+    hosts.sort_by(|a, b| {
+        let key = |s: &AuditSummary| (grade(s).is_none(), grade(s));
+        key(a).cmp(&key(b)).then_with(|| a.domain.cmp(&b.domain))
+    });
+    let all = || std::iter::once(&apex).chain(hosts.iter());
+    let worst = all().filter_map(grade).min();
+    let mut by_id: BTreeMap<String, EstateFinding> = BTreeMap::new();
+    for summary in all() {
+        for f in summary
+            .findings
+            .iter()
+            .filter(|f| f.severity > Severity::Info)
+        {
+            let entry = by_id.entry(f.id.clone()).or_insert_with(|| EstateFinding {
+                id: f.id.clone(),
+                severity: f.severity,
+                title: f.title.clone(),
+                hosts: Vec::new(),
+            });
+            entry.severity = entry.severity.max(f.severity);
+            entry.hosts.push(summary.domain.clone());
+        }
+    }
+    let mut findings: Vec<EstateFinding> = by_id
+        .into_values()
+        .map(|mut f| {
+            f.hosts.sort();
+            f.hosts.dedup();
+            f
+        })
+        .collect();
+    findings.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.id.cmp(&b.id)));
+    let unaudited = notes.iter().any(|n| n.contains("could not be audited"));
+    EstateReport {
+        domain: apex.domain.clone(),
+        worst,
+        complete: !unaudited && all().all(|s| s.complete),
+        passed: all().all(|s| s.passed),
+        apex,
+        hosts,
+        hosts_found,
+        hosts_live,
+        truncated,
+        findings,
+        notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::SummaryFinding;
+
+    fn summary(host: &str, grade: Option<Letter>, findings: &[(&str, Severity)]) -> AuditSummary {
+        let count = |s: Severity| findings.iter().filter(|(_, f)| *f == s).count();
+        AuditSummary {
+            domain: host.to_string(),
+            grade,
+            score: grade.map(|_| 80),
+            passed: count(Severity::Critical) == 0,
+            complete: true,
+            critical: count(Severity::Critical),
+            high: count(Severity::High),
+            medium: count(Severity::Medium),
+            low: count(Severity::Low),
+            info: count(Severity::Info),
+            findings: findings
+                .iter()
+                .map(|(id, severity)| SummaryFinding {
+                    id: id.to_string(),
+                    severity: *severity,
+                    title: format!("{id} title"),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_estate_takes_the_worst_grade_and_groups_findings_by_host() {
+        let apex = summary(
+            "example.com",
+            Some(Letter::A),
+            &[("web.csp.missing", Severity::Medium)],
+        );
+        let hosts = vec![
+            summary(
+                "www.example.com",
+                Some(Letter::B),
+                &[("web.csp.missing", Severity::Medium)],
+            ),
+            summary(
+                "old.example.com",
+                Some(Letter::F),
+                &[
+                    ("takeover.dangling", Severity::Critical),
+                    ("web.https-record.missing", Severity::Info),
+                ],
+            ),
+            summary("quiet.example.com", None, &[]),
+        ];
+        let report = roll_up(apex, hosts, 9, 3, false, vec![]);
+        assert_eq!(report.worst, Some(Letter::F));
+        assert!(!report.passed, "one failing host fails the estate");
+        assert!(report.complete);
+        // Worst first, the ungraded host last.
+        let order: Vec<&str> = report.hosts.iter().map(|h| h.domain.as_str()).collect();
+        assert_eq!(
+            order,
+            ["old.example.com", "www.example.com", "quiet.example.com"]
+        );
+        // Severity descending; Info is left out; hosts sorted.
+        assert_eq!(report.findings.len(), 2);
+        assert_eq!(report.findings[0].id, "takeover.dangling");
+        assert_eq!(report.findings[1].id, "web.csp.missing");
+        assert_eq!(report.findings[1].hosts, ["example.com", "www.example.com"]);
+        assert_eq!((report.hosts_found, report.hosts_live), (9, 3));
+    }
+
+    #[test]
+    fn a_host_that_could_not_be_audited_leaves_the_estate_incomplete() {
+        let apex = summary("example.com", Some(Letter::A), &[]);
+        let notes = vec!["api.example.com could not be audited: timed out".to_string()];
+        let report = roll_up(apex, vec![], 1, 1, false, notes);
+        assert!(!report.complete);
+        assert!(report.passed);
+        assert_eq!(report.worst, Some(Letter::A));
+    }
+}

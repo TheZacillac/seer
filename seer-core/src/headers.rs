@@ -116,6 +116,41 @@ pub struct HeaderReport {
     pub disclosures: Vec<Disclosure>,
     /// Ranked advisory findings, worst first.
     pub notes: Vec<String>,
+    /// How the HSTS header stands against the browser preload list's
+    /// requirements. `None` when no usable HSTS header was served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hsts_preload: Option<HstsPreload>,
+}
+
+/// The HSTS header measured against what the browser preload list
+/// (hstspreload.org) asks of it: `max-age` of a year or more,
+/// `includeSubDomains` and the `preload` directive.
+///
+/// This reads the header only. Whether the domain is actually on the list
+/// is not checked, and the list has requirements beyond the header (the
+/// registrable domain itself, an HTTP→HTTPS redirect on the same host).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HstsPreload {
+    /// The header carries the `preload` directive.
+    pub requested: bool,
+    /// The header meets every header requirement, `preload` included.
+    pub eligible: bool,
+    /// What the header lacks, in the list's own terms. Empty when eligible.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+impl HstsPreload {
+    /// One line for a report row.
+    pub fn summary(&self) -> String {
+        if self.eligible {
+            "header is preload-ready".to_string()
+        } else if self.requested {
+            format!("requested but not eligible — {}", self.missing.join("; "))
+        } else {
+            "not requested".to_string()
+        }
+    }
 }
 
 /// Default per-audit HTTP timeout, for callers with no configured value of
@@ -184,6 +219,43 @@ fn attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// Parses an HSTS `max-age`. RFC 6797 allows a token or a quoted-string;
+/// the grammar is `1*DIGIT` with no upper bound, so a value past u64 is a
+/// (very long) valid max-age, not a missing one.
+fn hsts_max_age(attrs: &[(String, String)]) -> Option<u64> {
+    attr(attrs, "max-age").and_then(|v| {
+        let digits = v.trim().trim_matches('"');
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse().unwrap_or(u64::MAX))
+    })
+}
+
+/// Measures an HSTS header against the preload list's header requirements.
+/// `None` without a header, or for one served over plain HTTP (ignored by
+/// browsers, so there is nothing to preload).
+fn hsts_preload(value: Option<&str>, over_https: bool) -> Option<HstsPreload> {
+    let value = value.filter(|_| over_https)?;
+    let attrs = parse_attributes(value);
+    let requested = attr(&attrs, "preload").is_some();
+    let mut missing = Vec::new();
+    if hsts_max_age(&attrs).is_none_or(|age| age < HSTS_STRONG_MAX_AGE) {
+        missing.push(format!(
+            "max-age of at least {HSTS_STRONG_MAX_AGE} (1 year)"
+        ));
+    }
+    if attr(&attrs, "includesubdomains").is_none() {
+        missing.push("includeSubDomains".to_string());
+    }
+    if !requested {
+        missing.push("the preload directive".to_string());
+    }
+    Some(HstsPreload {
+        requested,
+        eligible: missing.is_empty(),
+        missing,
+    })
+}
+
 fn grade_hsts(value: Option<&str>, over_https: bool) -> (HeaderVerdict, Option<String>) {
     let Some(value) = value else {
         return (
@@ -200,14 +272,7 @@ fn grade_hsts(value: Option<&str>, over_https: bool) -> (HeaderVerdict, Option<S
         );
     }
     let attrs = parse_attributes(value);
-    // RFC 6797 allows the value as a token or a quoted-string. The grammar is
-    // `1*DIGIT` with no upper bound, so a value past u64 is a (very long)
-    // valid max-age, not a missing one.
-    let max_age: Option<u64> = attr(&attrs, "max-age").and_then(|v| {
-        let digits = v.trim().trim_matches('"');
-        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| digits.parse().unwrap_or(u64::MAX))
-    });
+    let max_age = hsts_max_age(&attrs);
     let include_subdomains = attr(&attrs, "includesubdomains").is_some();
 
     match max_age {
@@ -854,7 +919,16 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
     let disclosures = collect_disclosures(response);
 
     let score = compute_score(&headers, &cookies, &disclosures);
-    let notes = build_notes(&headers, &cookies, &disclosures);
+    let mut notes = build_notes(&headers, &cookies, &disclosures);
+    let hsts_preload = hsts_preload(response.header("strict-transport-security"), over_https);
+    // Asking for preload with a header the list would refuse is a mistake
+    // worth naming; not asking at all is a choice.
+    if let Some(p) = hsts_preload.as_ref().filter(|p| p.requested && !p.eligible) {
+        notes.push(format!(
+            "HSTS asks for preload but the list would refuse it: missing {}.",
+            p.missing.join("; ")
+        ));
+    }
 
     HeaderReport {
         domain,
@@ -867,6 +941,7 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
         cookies,
         disclosures,
         notes,
+        hsts_preload,
     }
 }
 
@@ -1486,5 +1561,28 @@ mod tests {
             .expect("x-frame-options finding");
         assert!(xfo.present);
         assert_eq!(xfo.value.as_deref(), Some("SAMEORIGIN"));
+    }
+
+    #[test]
+    fn hsts_preload_reads_the_header_against_the_list_requirements() {
+        let ready = hsts_preload(Some("max-age=63072000; includeSubDomains; preload"), true)
+            .expect("a header over https");
+        assert!(ready.requested && ready.eligible && ready.missing.is_empty());
+
+        // Asked for, but a short max-age and no includeSubDomains.
+        let refused = hsts_preload(Some("max-age=3600; preload"), true).expect("header");
+        assert!(refused.requested && !refused.eligible);
+        assert_eq!(refused.missing.len(), 2);
+        assert!(refused.summary().starts_with("requested but not eligible"));
+
+        // Strong but never asked: a choice, reported as such.
+        let quiet =
+            hsts_preload(Some("max-age=63072000; includeSubDomains"), true).expect("header");
+        assert!(!quiet.requested && !quiet.eligible);
+        assert_eq!(quiet.summary(), "not requested");
+
+        // No header, or one browsers ignore: nothing to say.
+        assert_eq!(hsts_preload(None, true), None);
+        assert_eq!(hsts_preload(Some("max-age=63072000; preload"), false), None);
     }
 }

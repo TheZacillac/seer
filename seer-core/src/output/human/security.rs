@@ -5,10 +5,12 @@
 use super::{sanitize_line, HumanFormatter};
 use crate::caa::CaaPolicy;
 use crate::confusables::ConfusableReport;
+use crate::dnsbl::BlocklistReport;
 use crate::drift::DriftReport;
 use crate::headers::HeaderReport;
 use crate::output::{subdomain_status_label, takeover_label};
 use crate::posture::{EmailPosture, PostureVerdict};
+use crate::routing::{RoutingReport, RpkiStatus};
 use crate::subdomains::{SubdomainBaselineDiff, SubdomainClassification, SubdomainStatus};
 use crate::takeover::{TakeoverReport, TakeoverVerdict};
 
@@ -136,9 +138,30 @@ impl HumanFormatter {
                 .spf
                 .all_qualifier
                 .as_ref()
-                .map(|q| format!("{q}all"))
+                .map(|q| match posture.spf.dns_lookups {
+                    Some(n) => format!("{q}all ({n}/10 DNS lookups)"),
+                    None => format!("{q}all"),
+                })
                 .as_deref(),
         ));
+        for include in &posture.spf.includes {
+            let cost = match include.lookups {
+                Some(1) => "1 lookup".to_string(),
+                Some(n) => format!("{n} lookups"),
+                None => "not readable".to_string(),
+            };
+            let via = include
+                .via
+                .as_deref()
+                .map(|v| format!(" via {}", sanitize_line(v)))
+                .unwrap_or_default();
+            out.push(format!(
+                "      {} {}{}",
+                self.value(&sanitize_line(&include.name)),
+                self.dim(&cost),
+                self.dim(&via),
+            ));
+        }
         out.push(line(
             "DMARC",
             posture.dmarc.verdict,
@@ -186,6 +209,17 @@ impl HumanFormatter {
         let status = self.dim(&format!("[HTTP {}]", report.status));
         let mut rows = self.rows(&mut out, "");
         rows.kv("Grade", format!("{grade} ({score}/100)"));
+        if let Some(p) = &report.hsts_preload {
+            let summary = p.summary();
+            let summary = if p.eligible {
+                self.success(&summary)
+            } else if p.requested {
+                self.warning(&summary)
+            } else {
+                self.value(&summary)
+            };
+            rows.kv("HSTS preload", summary);
+        }
         rows.kv("URL", format!("{url} {status}"));
         if report.redirects > 0 {
             rows.kv(
@@ -350,6 +384,113 @@ impl HumanFormatter {
             rows.kv("Wildcard", self.warning(&sanitize_line(note)));
         }
         self.push_caa_note_footer(&mut out, policy);
+        out.join("\n")
+    }
+
+    pub(super) fn format_blocklists(&self, report: &BlocklistReport) -> String {
+        let mut out = vec![self.header(&format!("Blocklists: {}", sanitize_line(&report.domain)))];
+        let addresses = report.targets.len().saturating_sub(1);
+        let verdict = if report.listed {
+            self.error(&format!("{} listing(s)", report.listings.len()))
+        } else if report.lists_checked == 0 {
+            self.warning("unknown — no list could be asked")
+        } else {
+            self.success("not listed")
+        };
+        let mut rows = self.rows(&mut out, "  ");
+        rows.kv("Status", verdict);
+        rows.kv(
+            "Checked",
+            self.value(&format!(
+                "{addresses} address(es) and the domain, on {} list(s)",
+                report.lists_checked
+            )),
+        );
+        if !report.listings.is_empty() {
+            let mut listed = rows.section("Listings");
+            for l in &report.listings {
+                let host = report
+                    .targets
+                    .iter()
+                    .find(|t| t.value == l.target)
+                    .and_then(|t| t.host.as_deref().map(|h| (t.role.as_str(), h)));
+                let whose = match host {
+                    Some((role, host)) => format!(" ({role} {})", sanitize_line(host)),
+                    None => String::new(),
+                };
+                listed.push(format!(
+                    "    {}{}  {}  {}",
+                    self.error(&sanitize_line(&l.target)),
+                    self.dim(&whose),
+                    self.value(&sanitize_line(&l.list)),
+                    self.dim(&sanitize_line(&l.codes.join(", "))),
+                ));
+            }
+        }
+        if !report.unavailable.is_empty() {
+            let mut skipped = rows.section("Not answered");
+            for u in &report.unavailable {
+                skipped.push(format!(
+                    "    {}  {}",
+                    self.warning(&sanitize_line(&u.list)),
+                    self.dim(&sanitize_line(&u.reason)),
+                ));
+            }
+        }
+        if !report.notes.is_empty() {
+            let mut notes = rows.section("Notes");
+            for note in &report.notes {
+                notes.push(format!("    {}", self.dim(&sanitize_line(note))));
+            }
+        }
+        out.join("\n")
+    }
+
+    pub(super) fn format_routing(&self, report: &RoutingReport) -> String {
+        let mut out = vec![self.header(&format!("Routing: {}", sanitize_line(&report.domain)))];
+        if report.addresses.is_empty() {
+            out.push(self.warning("No public addresses found"));
+        }
+        for a in &report.addresses {
+            let roles: Vec<&str> = a.roles.iter().map(|r| r.as_str()).collect();
+            let rpki = match a.rpki {
+                RpkiStatus::Valid => self.success("RPKI valid"),
+                RpkiStatus::Invalid => self.error("RPKI invalid"),
+                RpkiStatus::NotFound => self.warning("no ROA"),
+                RpkiStatus::Unknown => self.dim("RPKI unknown"),
+            };
+            let origin = match &a.origin {
+                Some(o) => {
+                    let name = o
+                        .name
+                        .as_deref()
+                        .map(|n| format!(" {}", sanitize_line(n)))
+                        .unwrap_or_default();
+                    format!(
+                        "{}  {}{}",
+                        self.value(&sanitize_line(&o.prefix)),
+                        self.value(&format!("AS{}", o.asn)),
+                        self.dim(&name),
+                    )
+                }
+                None => self.dim("no announcement found"),
+            };
+            out.push(format!(
+                "  {}  [{}]  {}  {}",
+                self.value(&a.address.to_string()),
+                self.dim(&roles.join(", ")),
+                origin,
+                rpki,
+            ));
+            let hosts: Vec<String> = a.hosts.iter().map(|h| sanitize_line(h)).collect();
+            out.push(format!("      {}", self.dim(&hosts.join(", "))));
+        }
+        if !report.notes.is_empty() {
+            out.push(String::new());
+            for note in &report.notes {
+                out.push(format!("  {}", self.dim(&sanitize_line(note))));
+            }
+        }
         out.join("\n")
     }
 

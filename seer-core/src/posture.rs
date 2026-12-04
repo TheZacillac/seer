@@ -77,6 +77,33 @@ pub struct SpfPolicy {
     /// Set when SPF evaluation ends in permerror (the record is then useless).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permerror: Option<SpfPermerror>,
+    /// DNS-querying terms (`include`, `a`, `mx`, `ptr`, `exists`,
+    /// `redirect`) counted through the records it includes: evaluation
+    /// fails past 10 (RFC 7208 §4.6.4). Counting stops once past the
+    /// limit, so a value above 10 is a lower bound. `None` when no single
+    /// record was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_lookups: Option<usize>,
+    /// The records the SPF record includes or redirects to, in the order
+    /// they were read, each with its own DNS-lookup cost: where
+    /// [`dns_lookups`](Self::dns_lookups) is spent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<SpfInclude>,
+}
+
+/// One record reached through `include:` or `redirect=` while counting an
+/// SPF record's DNS lookups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpfInclude {
+    /// The name whose SPF record was read (`_spf.google.com`).
+    pub name: String,
+    /// The record that named it: `None` for the domain's own record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// DNS-querying terms in this record alone (its own includes are
+    /// separate entries). `None` when the record could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookups: Option<usize>,
 }
 
 /// Why SPF evaluation ends in `permerror` (RFC 7208 §2.6.7): receivers get no
@@ -142,7 +169,26 @@ pub struct DmarcPolicy {
     /// The `pct=` percentage of mail the policy applies to (defaults to 100).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
+    /// Report destinations (`rua=`, `ruf=`) outside the record's own
+    /// organizational domain, and whether each has authorized the reports
+    /// (RFC 7489 §7.1). Empty when every destination is in-house.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_reports: Vec<ExternalReportDestination>,
     pub verdict: PostureVerdict,
+}
+
+/// A DMARC report destination in another organizational domain.
+///
+/// A receiver sends reports there only when the destination publishes
+/// `v=DMARC1` at `<policy domain>._report._dmarc.<destination>` (RFC 7489
+/// §7.1); without it the reports are silently dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalReportDestination {
+    /// The destination's mail domain (lowercase).
+    pub domain: String,
+    /// `Some(true)` = authorization published, `Some(false)` = not
+    /// published, `None` = the lookup failed, so it is not known.
+    pub authorized: Option<bool>,
 }
 
 /// MTA-STS posture (DNS signal only; enforcement mode lives in the HTTPS
@@ -300,6 +346,9 @@ pub struct EmailPosture {
 /// seer fetches — each one counts toward it. Every fetch is one DNS TXT
 /// query — no outbound connection, so no SSRF surface.
 const MAX_SPF_LOOKUPS: usize = 10;
+
+/// A record this close to the limit is one provider change from permerror.
+pub(crate) const SPF_LOOKUPS_NEAR_LIMIT: usize = 9;
 
 /// Maximum parent names tried when looking for an inherited DMARC record
 /// (the walk also never leaves the organizational domain).
@@ -529,6 +578,8 @@ struct SpfFollowUp {
     /// DNS-querying terms counted across the record and the records it
     /// includes or redirects to (stops once past [`MAX_SPF_LOOKUPS`]).
     lookups: usize,
+    /// The included and redirected records behind that count.
+    includes: Vec<SpfInclude>,
 }
 
 fn spf_verdict_note(verdict: PostureVerdict) -> Option<String> {
@@ -552,6 +603,8 @@ fn unknown_spf(reason: &str) -> Assessed<SpfPolicy> {
             all_qualifier: None,
             verdict: PostureVerdict::Unknown,
             permerror: None,
+            dns_lookups: None,
+            includes: Vec::new(),
         },
         notes: vec![format!(
             "SPF lookup failed ({reason}) — SPF posture is unknown, not absent."
@@ -571,6 +624,8 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                     all_qualifier: None,
                     verdict: PostureVerdict::Absent,
                     permerror: None,
+                    dns_lookups: None,
+                    includes: Vec::new(),
                 },
                 notes: vec!["No SPF record — sending sources are undeclared.".to_string()],
             };
@@ -583,6 +638,8 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                     all_qualifier: None,
                     verdict: PostureVerdict::Weak,
                     permerror: Some(SpfPermerror::MultipleRecords),
+                    dns_lookups: None,
+                    includes: Vec::new(),
                 },
                 notes: vec![format!(
                     "{count} SPF records are published — SPF evaluation fails with permerror \
@@ -602,6 +659,8 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
                 all_qualifier: None,
                 verdict,
                 permerror,
+                dns_lookups: Some(follow_up.lookups),
+                includes: follow_up.includes.clone(),
             },
             notes: vec![note],
         };
@@ -661,6 +720,13 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
     };
     let verdict = spf_verdict(all_qualifier.as_deref());
     notes.extend(spf_verdict_note(verdict));
+    if follow_up.lookups >= SPF_LOOKUPS_NEAR_LIMIT {
+        notes.push(format!(
+            "SPF uses {} of its {MAX_SPF_LOOKUPS} DNS lookups — one more include, or a \
+             provider adding one to theirs, breaks it.",
+            follow_up.lookups
+        ));
+    }
     Assessed {
         policy: SpfPolicy {
             present: true,
@@ -668,6 +734,8 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
             all_qualifier,
             record: Some(record.to_string()),
             permerror: None,
+            dns_lookups: Some(follow_up.lookups),
+            includes: follow_up.includes.clone(),
         },
         notes,
     }
@@ -707,6 +775,7 @@ fn absent_dmarc() -> DmarcPolicy {
         effective_policy: None,
         aggregate_reports: Vec::new(),
         percent: None,
+        external_reports: Vec::new(),
         verdict: PostureVerdict::Absent,
     }
 }
@@ -825,6 +894,7 @@ fn build_dmarc(domain: &str, discovery: &DmarcDiscovery) -> Assessed<DmarcPolicy
             subdomain_policy,
             effective_policy,
             percent,
+            external_reports: Vec::new(),
             aggregate_reports,
             policy,
             record: Some(record.to_string()),
@@ -1096,6 +1166,70 @@ fn build_notes(
 
 // --- Network steps (each bounded; DNS only) ------------------------------
 
+/// How many external DMARC report destinations are checked for
+/// authorization (one TXT lookup each).
+const MAX_REPORT_DESTINATIONS: usize = 5;
+
+/// The mail domain of one DMARC report URI (`mailto:a@host!10m` → `host`),
+/// lowercased. `None` for a URI that is not a `mailto:` with a host.
+fn report_uri_domain(uri: &str) -> Option<String> {
+    let uri = uri.trim();
+    let address = uri
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+        .and_then(|_| uri.get(7..))?;
+    // `!<size>` is DMARC's own suffix; `?…` is a mailto header field.
+    let address = address.split(['!', '?']).next()?;
+    let (_, host) = address.rsplit_once('@')?;
+    normalize_host(host).ok()
+}
+
+/// The distinct `rua=`/`ruf=` mail domains of `record` that lie outside the
+/// organizational domain of `policy_domain`, in record order.
+fn external_report_domains(policy_domain: &str, record: &str) -> Vec<String> {
+    let org = |name: &str| {
+        crate::psl::registrable_domain(name)
+            .unwrap_or(name)
+            .to_string()
+    };
+    let own = org(policy_domain);
+    let tags = parse_tag_value(record);
+    let mut out: Vec<String> = Vec::new();
+    for tag in ["rua", "ruf"] {
+        let Some(value) = tags.get(tag) else { continue };
+        for domain in value.split(',').filter_map(report_uri_domain) {
+            if org(&domain) != own && !out.contains(&domain) {
+                out.push(domain);
+            }
+        }
+    }
+    out
+}
+
+/// Asks each external report destination of the DMARC record at
+/// `_dmarc.<policy_domain>` whether it accepts the reports (RFC 7489 §7.1):
+/// a `v=DMARC1` TXT record at `<policy_domain>._report._dmarc.<destination>`.
+/// The first [`MAX_REPORT_DESTINATIONS`] are checked, concurrently.
+async fn external_report_destinations(
+    dns: Dns<'_>,
+    policy_domain: &str,
+    record: &str,
+) -> Vec<ExternalReportDestination> {
+    let checks = external_report_domains(policy_domain, record)
+        .into_iter()
+        .take(MAX_REPORT_DESTINATIONS)
+        .map(|domain| async move {
+            let name = format!("{policy_domain}._report._dmarc.{domain}");
+            let authorized = dns
+                .txt(&name)
+                .await
+                .ok()
+                .map(|txts| txts.iter().any(|t| has_version_tag(t, "v=DMARC1", true)));
+            ExternalReportDestination { domain, authorized }
+        });
+    futures::future::join_all(checks).await
+}
+
 /// The resolver plus the caller's nameserver (`None` = the default
 /// upstream), so every posture query goes to the same server.
 #[derive(Clone, Copy)]
@@ -1220,22 +1354,29 @@ async fn follow_spf_redirect(dns: Dns<'_>, first_target: String) -> RedirectOutc
 /// N. Every target was counted as a term when it was found, so a record
 /// within the limit fetches each of its targets either way, and the verdict
 /// (count above the limit or not) is the one a target-by-target walk gives.
-async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> usize {
-    let (mut count, mut level) = spf_lookup_terms(record);
+async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> (usize, Vec<SpfInclude>) {
+    let (mut count, targets) = spf_lookup_terms(record);
+    let mut level: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t, None)).collect();
+    let mut includes = Vec::new();
     let mut fetched = 0;
     while !level.is_empty() && count <= MAX_SPF_LOOKUPS && fetched < MAX_SPF_LOOKUPS {
         level.truncate(MAX_SPF_LOOKUPS - fetched);
         fetched += level.len();
         let records =
-            futures::future::join_all(level.iter().map(|target| dns.spf_record(target))).await;
-        level = Vec::new();
-        for included in records.into_iter().flatten() {
-            let (terms, targets) = spf_lookup_terms(&included);
-            count += terms;
-            level.extend(targets);
+            futures::future::join_all(level.iter().map(|(target, _)| dns.spf_record(target))).await;
+        let mut next = Vec::new();
+        for ((name, via), included) in level.into_iter().zip(records) {
+            let lookups = included.map(|included| {
+                let (terms, targets) = spf_lookup_terms(&included);
+                count += terms;
+                next.extend(targets.into_iter().map(|t| (t, Some(name.clone()))));
+                terms
+            });
+            includes.push(SpfInclude { name, via, lookups });
         }
+        level = next;
     }
-    count
+    (count, includes)
 }
 
 /// SPF for the apex TXT lookup: follows `redirect=` when the record has no
@@ -1255,8 +1396,13 @@ async fn assess_spf(dns: Dns<'_>, apex_txt: &TxtLookup) -> Assessed<SpfPolicy> {
                 _ => None,
             }
         };
-        (follow_up.redirect, follow_up.lookups) =
+        let (redirect, (lookups, includes)) =
             tokio::join!(redirect, count_spf_lookups(dns, record));
+        follow_up = SpfFollowUp {
+            redirect,
+            lookups,
+            includes,
+        };
     }
     build_spf(apex_txt, &follow_up)
 }
@@ -1553,7 +1699,24 @@ pub async fn lookup_email_posture(
         Err(_) => tlsa.lookup_failed = true,
     }
 
-    let dmarc = build_dmarc(&domain, &dmarc_discovery);
+    let mut dmarc = build_dmarc(&domain, &dmarc_discovery);
+    if let (DmarcDiscovery::Found(source), Some(record)) = (&dmarc_discovery, &dmarc.policy.record)
+    {
+        let external = external_report_destinations(dns, &source.at, record).await;
+        dmarc.notes.extend(
+            external
+                .iter()
+                .filter(|d| d.authorized == Some(false))
+                .map(|d| {
+                    format!(
+                        "DMARC reports to {} are not authorized — it publishes no \
+                         {}._report._dmarc.{} record, so receivers drop them (RFC 7489 §7.1).",
+                        d.domain, source.at, d.domain
+                    )
+                }),
+        );
+        dmarc.policy.external_reports = external;
+    }
     let mta_sts = build_mta_sts(&mta_sts);
     let tls_rpt = build_tls_rpt(&tls_rpt);
     let bimi = build_bimi(&bimi);
@@ -2086,6 +2249,70 @@ mod tests {
         assert!(!posture.notes.iter().any(|n| n.contains("TLS-RPT")));
     }
 
+    #[test]
+    fn report_uri_domains_are_parsed() {
+        assert_eq!(
+            report_uri_domain("mailto:a@Reports.Example.NET!10m").as_deref(),
+            Some("reports.example.net")
+        );
+        assert_eq!(
+            report_uri_domain(" MAILTO:a@example.org?subject=x").as_deref(),
+            Some("example.org")
+        );
+        assert_eq!(report_uri_domain("https://example.org/report"), None);
+        assert_eq!(report_uri_domain("mailto:nobody"), None);
+        // Same organizational domain is in-house; duplicates collapse.
+        assert_eq!(
+            external_report_domains(
+                "example.com",
+                "v=DMARC1; p=reject; rua=mailto:a@example.com,mailto:b@mail.example.com,\
+                 mailto:c@agg.example.net; ruf=mailto:d@agg.example.net,mailto:e@other.org"
+            ),
+            strings(&["agg.example.net", "other.org"])
+        );
+    }
+
+    /// RFC 7489 §7.1: a report destination in another organization must
+    /// publish `<policy domain>._report._dmarc.<destination>`. Each of the
+    /// three states is told apart, and the in-house address is not asked.
+    #[tokio::test]
+    async fn external_dmarc_report_destinations_are_verified() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("_dmarc.corp.test", WireType::TXT) => txt(
+                "v=DMARC1; p=reject; rua=mailto:a@corp.test,mailto:a@yes.example,\
+                 mailto:a@no.example!5m; ruf=mailto:a@flaky.example",
+            ),
+            ("corp.test._report._dmarc.yes.example", WireType::TXT) => txt("v=DMARC1;"),
+            ("corp.test._report._dmarc.flaky.example", WireType::TXT) => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+        let posture = lookup_email_posture(&mock_dns_resolver_default(port), "corp.test", None)
+            .await
+            .unwrap();
+        let dest = |domain: &str, authorized| ExternalReportDestination {
+            domain: domain.into(),
+            authorized,
+        };
+        assert_eq!(
+            posture.dmarc.external_reports,
+            vec![
+                dest("yes.example", Some(true)),
+                dest("no.example", Some(false)),
+                dest("flaky.example", None),
+            ]
+        );
+        let notes: Vec<_> = posture
+            .notes
+            .iter()
+            .filter(|n| n.contains("not authorized"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", posture.notes);
+        assert!(notes[0].contains("corp.test._report._dmarc.no.example"));
+    }
+
     /// MTA-STS without TLS-RPT draws the advisory; a failed TLS-RPT lookup
     /// is unknown, not absent.
     #[tokio::test]
@@ -2234,14 +2461,29 @@ mod tests {
         let at_limit = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS,
+            includes: Vec::new(),
         };
-        assert_eq!(
-            build_spf(&record, &at_limit).policy.verdict,
-            PostureVerdict::Strict
+        let limit = build_spf(&record, &at_limit);
+        assert_eq!(limit.policy.verdict, PostureVerdict::Strict);
+        // Still valid, but the count is reported and the margin noted.
+        assert_eq!(limit.policy.dns_lookups, Some(MAX_SPF_LOOKUPS));
+        assert!(
+            limit.notes.iter().any(|n| n.contains("10 of its 10")),
+            "{:?}",
+            limit.notes
         );
+        let roomy = SpfFollowUp {
+            redirect: None,
+            lookups: 3,
+            includes: Vec::new(),
+        };
+        let roomy = build_spf(&record, &roomy);
+        assert_eq!(roomy.policy.dns_lookups, Some(3));
+        assert!(roomy.notes.is_empty(), "{:?}", roomy.notes);
         let over = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS + 1,
+            includes: Vec::new(),
         };
         let spf = build_spf(&record, &over);
         assert_eq!(spf.policy.verdict, PostureVerdict::Weak);
@@ -2327,7 +2569,15 @@ mod tests {
         let record = "v=spf1 include:_a.wide.test include:_b.wide.test include:_c.wide.test -all";
 
         // 3 includes, 2 nested includes, and an `a` in each nested record.
-        assert_eq!(count_spf_lookups(dns, record).await, 7);
+        let (count, includes) = count_spf_lookups(dns, record).await;
+        assert_eq!(count, 7);
+        // The tree: each record with the record that named it and its own cost.
+        let entry = |name: &str| includes.iter().find(|i| i.name == name).unwrap();
+        assert_eq!(includes.len(), 5);
+        assert_eq!(entry("_a.wide.test").via, None);
+        assert_eq!(entry("_a.wide.test").lookups, Some(1));
+        assert_eq!(entry("_c.wide.test").lookups, Some(0));
+        assert_eq!(entry("_a2.wide.test").via.as_deref(), Some("_a.wide.test"));
         let asked = asked.lock().unwrap();
         let position = |name: &str| asked.iter().position(|q| q == name).unwrap();
         let last_first = ["_a.wide.test", "_b.wide.test", "_c.wide.test"]

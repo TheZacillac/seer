@@ -24,10 +24,11 @@ use std::time::Duration;
 
 use seer_core::dns::DelegationReport;
 use seer_core::{
-    AuditOptions, AuditReport, AvailabilityResult, CaaPolicy, ConfusableReport, DnsComparison,
-    DnsQueryResult, DnsTrace, DnssecReport, DomainDiff, EmailPosture, HeaderReport, LookupResult,
-    PropagationResult, RdapResponse, RecordType, SslReport, StatusResponse,
-    SubdomainClassification, SubdomainResult, TakeoverReport, TldInfo, WhoisResponse,
+    AuditOptions, AuditReport, AvailabilityResult, BlocklistReport, CaaPolicy, ConfusableReport,
+    DnsComparison, DnsQueryResult, DnsTrace, DnssecReport, DomainDiff, EmailPosture, HeaderReport,
+    LookupResult, PropagationResult, RdapResponse, RecordType, RoutingReport, SslReport,
+    StatusResponse, SubdomainClassification, SubdomainResult, TakeoverReport, TldInfo,
+    WhoisResponse,
 };
 
 use crate::state::Clients;
@@ -99,6 +100,10 @@ pub trait Core: Send + Sync {
     fn diff<'a>(&'a self, domain_a: &'a str, domain_b: &'a str) -> Work<'a, DomainDiff>;
     /// CAA policy.
     fn caa<'a>(&'a self, domain: &'a str) -> Work<'a, CaaPolicy>;
+    /// DNS blocklist check.
+    fn blocklist<'a>(&'a self, domain: &'a str) -> Work<'a, BlocklistReport>;
+    /// Origin AS and RPKI validity of the domain's addresses.
+    fn routing<'a>(&'a self, domain: &'a str) -> Work<'a, RoutingReport>;
     /// Email posture (SPF, DMARC, MTA-STS, BIMI, DANE).
     fn posture<'a>(&'a self, domain: &'a str) -> Work<'a, EmailPosture>;
     /// HTTP security headers.
@@ -222,6 +227,14 @@ impl Core for Clients {
 
     fn caa<'a>(&'a self, domain: &'a str) -> Work<'a, CaaPolicy> {
         Box::pin(seer_core::caa::lookup_caa(&self.dns, domain, None))
+    }
+
+    fn blocklist<'a>(&'a self, domain: &'a str) -> Work<'a, BlocklistReport> {
+        Box::pin(seer_core::check_blocklists(&self.dns, domain, None))
+    }
+
+    fn routing<'a>(&'a self, domain: &'a str) -> Work<'a, RoutingReport> {
+        Box::pin(self.routing.check(domain))
     }
 
     fn posture<'a>(&'a self, domain: &'a str) -> Work<'a, EmailPosture> {
@@ -401,6 +414,14 @@ pub(crate) mod recording {
 
         fn caa<'a>(&'a self, domain: &'a str) -> Work<'a, CaaPolicy> {
             self.record(format!("caa {domain}"))
+        }
+
+        fn blocklist<'a>(&'a self, domain: &'a str) -> Work<'a, BlocklistReport> {
+            self.record(format!("blocklist {domain}"))
+        }
+
+        fn routing<'a>(&'a self, domain: &'a str) -> Work<'a, RoutingReport> {
+            self.record(format!("routing {domain}"))
         }
 
         fn posture<'a>(&'a self, domain: &'a str) -> Work<'a, EmailPosture> {

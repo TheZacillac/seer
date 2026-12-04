@@ -108,6 +108,8 @@ pub enum FetchReq {
     Headers(String),
     Audit(String),
     Takeover(String),
+    Blocklist(String),
+    Routing(String),
 }
 
 impl FetchReq {
@@ -134,6 +136,8 @@ impl FetchReq {
             FetchReq::Headers(_) => LensKey::Headers,
             FetchReq::Audit(_) => LensKey::Audit,
             FetchReq::Takeover(_) => LensKey::Takeover,
+            FetchReq::Blocklist(_) => LensKey::Blocklist,
+            FetchReq::Routing(_) => LensKey::Routing,
         }
     }
 
@@ -154,7 +158,9 @@ impl FetchReq {
             | FetchReq::Subdomains(d)
             | FetchReq::Headers(d)
             | FetchReq::Audit(d)
-            | FetchReq::Takeover(d) => d.clone(),
+            | FetchReq::Takeover(d)
+            | FetchReq::Blocklist(d)
+            | FetchReq::Routing(d) => d.clone(),
             FetchReq::RdapAsn(n) => format!("AS{n}"),
             FetchReq::Dns { domain, .. }
             | FetchReq::Compare { domain, .. }
@@ -313,6 +319,8 @@ mod tests {
         assert_eq!(FetchReq::Audit("x".into()).lens_key(), "audit");
         assert_eq!(FetchReq::Audit("x".into()).target(), "x");
         assert_eq!(FetchReq::Takeover("x".into()).lens_key(), "takeover");
+        assert_eq!(FetchReq::Blocklist("x".into()).lens_key(), "blocklist");
+        assert_eq!(FetchReq::Routing("x".into()).lens_key(), "routing");
         assert_eq!(FetchReq::Dnssec("x".into()).lens_key(), "dnssec");
         assert_eq!(FetchReq::RdapAsn(15169).target(), "AS15169");
     }

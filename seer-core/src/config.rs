@@ -34,6 +34,8 @@ pub struct SeerConfig {
     pub bulk: BulkConfig,
     /// Watchlist settings (`seer watch`)
     pub watch: WatchConfig,
+    /// Audit settings (`seer audit`)
+    pub audit: AuditConfig,
     /// TUI settings (`seer tui`)
     pub tui: TuiConfig,
     /// REPL settings (bare `seer`)
@@ -78,6 +80,37 @@ pub struct WatchConfig {
     /// `None` (the default) disables delivery; the CLI `--webhook` flag
     /// overrides this value.
     pub webhook_url: Option<String>,
+    /// Also run the security audit on every watched domain and report the
+    /// findings that are new since its last audited run (`seer watch
+    /// --audit` turns it on for one run). Off by default: an audit makes
+    /// dozens of requests per domain.
+    pub audit: bool,
+    /// Also read the Certificate Transparency logs for every watched domain
+    /// and report certificates issued since the last run that looked
+    /// (`seer watch --certs` turns it on for one run). Off by default: it
+    /// sends each watched domain to crt.sh.
+    pub certs: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditConfig {
+    /// Checks every audit leaves out: check names as the report's `runs`
+    /// list them (`email.blocklist`) or category names (`takeover`).
+    pub skip: Vec<String>,
+    /// Whether the audit may ask reputation and routing services about the
+    /// domain's addresses (DNS blocklists, Team Cymru, RIPEstat). On by
+    /// default; `seer audit --no-third-party` turns it off for one run.
+    pub third_party: bool,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            skip: Vec::new(),
+            third_party: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +183,10 @@ pub struct ServerConfig {
     /// Connections open at once. Past it, new ones wait in the listen
     /// queue until one closes.
     pub max_connections: usize,
+    /// Serve request counters at `/metrics` in the Prometheus text format,
+    /// to callers with the API key only. Off by default; needs
+    /// `SEER_API_KEY`.
+    pub metrics: bool,
 }
 
 impl Default for ServerConfig {
@@ -166,6 +203,7 @@ impl Default for ServerConfig {
             cache_ttl_secs: 60,
             header_timeout_secs: 10,
             max_connections: 1024,
+            metrics: false,
         }
     }
 }
@@ -194,6 +232,7 @@ impl Default for SeerConfig {
             timeouts: TimeoutConfig::default(),
             bulk: BulkConfig::default(),
             watch: WatchConfig::default(),
+            audit: AuditConfig::default(),
             tui: TuiConfig::default(),
             repl: ReplConfig::default(),
             server: ServerConfig::default(),
@@ -342,6 +381,7 @@ impl SeerConfig {
             nameserver: Some(String::new()),
             watch: WatchConfig {
                 webhook_url: Some(String::new()),
+                ..WatchConfig::default()
             },
             ..Self::default()
         };
@@ -767,6 +807,21 @@ concurrency = 20
 
         let config = SeerConfig::default();
         assert_eq!(config.watch.webhook_url, None);
+        assert!(!config.watch.audit);
+        // [audit]: third-party checks are on unless turned off.
+        assert!(config.audit.third_party && config.audit.skip.is_empty());
+        let audit: SeerConfig =
+            toml::from_str("[audit]\nthird_party = false\nskip = [\"takeover\"]\n").unwrap();
+        assert!(!audit.audit.third_party);
+        assert_eq!(audit.audit.skip, ["takeover"]);
+        assert!(SeerConfig::unknown_keys("[audit]\nskip = []\nthird_party = true\n").is_empty());
+        let config: SeerConfig = toml::from_str("[watch]\naudit = true\n").unwrap();
+        assert!(config.watch.audit);
+        assert!(SeerConfig::unknown_keys("[watch]\naudit = true\n").is_empty());
+        assert!(!SeerConfig::default().watch.certs);
+        let config: SeerConfig = toml::from_str("[watch]\ncerts = true\n").unwrap();
+        assert!(config.watch.certs);
+        assert!(SeerConfig::unknown_keys("[watch]\ncerts = true\n").is_empty());
     }
 
     #[test]

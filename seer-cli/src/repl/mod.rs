@@ -399,6 +399,10 @@ impl Repl {
 
     async fn execute_watch(&mut self, args: &[&str]) -> CommandResult {
         let format = self.context.output_format;
+        // `watch --audit --certs` is the check-all form with those parts on.
+        let extras = crate::manage::WatchExtras::from_flags(args);
+        let args = if extras.is_some() { &[][..] } else { args };
+        let extras = extras.unwrap_or_default();
         if let Some((action, domains)) = args.split_first() {
             let domains: Vec<String> = domains.iter().map(|d| d.to_string()).collect();
             return match crate::manage::watch_edit(action, &domains, "watch").await {
@@ -409,7 +413,7 @@ impl Repl {
                 Err(e) => CommandResult::Error(e),
             };
         }
-        match crate::manage::watch_check(&self.context.config, "watch").await {
+        match crate::manage::watch_check(&self.context.config, "watch", extras).await {
             Ok(crate::manage::WatchCheck::Empty(listing)) => {
                 println!("{}", listing.render(format));
                 CommandResult::Continue
@@ -675,6 +679,8 @@ mod copy_tests {
                 lame: vec![],
                 warnings: vec![],
                 nameserver_addresses: vec![],
+                open_zone_transfer: vec![],
+                open_recursion: vec![],
             },
         )));
         let (text, msg) = repl.render_copy(&["json"]).expect("copyable");

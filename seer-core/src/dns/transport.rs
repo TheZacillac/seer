@@ -132,6 +132,20 @@ impl Transport {
         DnsRequest::from_query(Query::query(name, record_type), options)
     }
 
+    /// A recursive query for `name`/`record_type` that asks for the DNSSEC
+    /// records too: the DO bit (RFC 3225), so RRSIGs come with the answer,
+    /// and the CD bit (RFC 4035 §3.2.2), so a validating upstream returns
+    /// the records even when it could not validate them.
+    pub(crate) fn dnssec_request(&self, name: Name, record_type: HickoryRecordType) -> DnsRequest {
+        let mut request = self.request(name, record_type, true);
+        request.options_mut().edns_set_dnssec_ok = true;
+        if let Some(edns) = request.edns.as_mut() {
+            edns.set_dnssec_ok(true);
+        }
+        request.metadata.checking_disabled = true;
+        request
+    }
+
     /// Sends `request` to `ip` over `connection` and returns the response the
     /// server sent, whatever its response code. A truncated UDP reply is
     /// repeated over TCP to the same address and port — for a UDP-only
@@ -366,8 +380,13 @@ mod tests {
         assert_eq!(edns.max_payload(), ResolverOpts::default().edns_payload_len);
         assert!(
             !edns.flags().dnssec_ok,
-            "seer does not ask for DNSSEC records"
+            "an ordinary query does not ask for DNSSEC records"
         );
+
+        // The DNSSEC checker's signature read asks for them, unvalidated.
+        let signed = transport.dnssec_request(fq_name("seer.test"), HickoryRecordType::DNSKEY);
+        assert!(signed.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok));
+        assert!(signed.metadata.checking_disabled && signed.metadata.recursion_desired);
 
         // A trace hop asks with recursion off.
         let hop = transport.request(fq_name("seer.test"), HickoryRecordType::NS, false);

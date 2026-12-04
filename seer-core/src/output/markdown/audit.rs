@@ -1,10 +1,86 @@
 //! Markdown renderer for the security audit.
 
 use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
-use crate::audit::{AuditReport, CategoryState, CheckStatus};
+use crate::audit::{AuditReport, AuditSummary, CategoryState, CheckStatus, EstateReport};
 use crate::output::audit_gate;
 
 impl MarkdownFormatter {
+    pub(super) fn format_estate(&self, report: &EstateReport) -> String {
+        let mut out = heading(format!("## Estate audit: {}", MdSafe(&report.domain)));
+        let mut b = Bullets(&mut out);
+        match report.worst {
+            Some(l) => b.raw("Worst grade", format_args!("**{}**", l.as_str())),
+            None => b.raw("Worst grade", "not graded"),
+        }
+        b.raw("Gate", if report.passed { "passed" } else { "failed" });
+        b.raw(
+            "Hosts",
+            format_args!(
+                "{} audited beside the domain ({} live of {} in the certificate logs)",
+                report.hosts.len(),
+                report.hosts_live,
+                report.hosts_found
+            ),
+        );
+        if !report.complete {
+            b.raw(
+                "Completeness",
+                "incomplete — some checks or hosts did not finish",
+            );
+        }
+        if report.truncated {
+            b.raw("Coverage", "partial — see notes");
+        }
+
+        out.push(String::new());
+        table_header(
+            &mut out,
+            &[
+                "Host", "Grade", "Critical", "High", "Medium", "Low", "Complete",
+            ],
+        );
+        let row = |s: &AuditSummary| {
+            let grade = match (s.grade, s.score) {
+                (Some(letter), Some(score)) => format!("{} ({score})", letter.as_str()),
+                _ => "—".to_string(),
+            };
+            format!(
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                MdSafe(&s.domain),
+                grade,
+                s.critical,
+                s.high,
+                s.medium,
+                s.low,
+                if s.complete { "yes" } else { "no" }
+            )
+        };
+        out.push(row(&report.apex));
+        out.extend(report.hosts.iter().map(row));
+
+        if !report.findings.is_empty() {
+            out.extend([String::new(), "### Findings".to_string(), String::new()]);
+            table_header(&mut out, &["Severity", "Finding", "Id", "Hosts"]);
+            for f in &report.findings {
+                let hosts: Vec<String> = f.hosts.iter().map(|h| MdSafe(h).to_string()).collect();
+                out.push(format!(
+                    "| {} | {} | {} | {} |",
+                    f.severity.as_str(),
+                    MdSafe(&f.title),
+                    MdCodeCell(&f.id),
+                    hosts.join(", ")
+                ));
+            }
+        }
+        if !report.notes.is_empty() {
+            out.push(String::new());
+            for note in &report.notes {
+                out.push(format!("- {}", MdSafe(note)));
+            }
+        }
+        out.join("\n")
+    }
+
     pub(super) fn format_audit(&self, report: &AuditReport) -> String {
         let mut out = heading(format!("## Security audit: {}", MdSafe(&report.host)));
         let mut b = Bullets(&mut out);

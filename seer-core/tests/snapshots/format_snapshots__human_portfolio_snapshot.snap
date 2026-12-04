@@ -1,0 +1,23 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_portfolio (& fixture_portfolio())
+---
+
+[1;95mPortfolio: 3 domains[0m
+[37m────────────────────[0m
+  [1;96mRegistered[0m: [97m1[0m ([97m1[0m unregistered, [97m1[0m failed)
+  [1;96mExpiry[0m: [97m0[0m expired, [97m0[0m within [N] days, [97m0[0m within 60, [97m0[0m within 90
+  [1;96mTransfer lock[0m: [97m0[0m locked, [97m1[0m unlocked
+  [1;96mDNSSEC[0m: [97m0[0m signed, [97m1[0m unsigned
+
+  [1;96mRegistrars[0m:
+       1  [97mExample Registrar, Inc.[0m
+
+  [1;96mDNS providers[0m:
+       1  [97mcloudflare.com[0m
+
+  no-date.example  [90mno expiry date published[0m  [90mExample Registrar, Inc.[0m
+  free.example     [90mnot registered[0m  [90m[0m
+  slow.example     [1;93mWHOIS timed out[0m  [90mExample Registrar, Inc.[0m
+
+  [90m"not a domain" is not a valid domain name; skipped.[0m

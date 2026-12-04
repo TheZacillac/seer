@@ -1,0 +1,27 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_estate (& fixture_estate())
+---
+## Estate audit: example.com
+
+- **Worst grade**: **D**
+- **Gate**: failed
+- **Hosts**: 3 audited beside the domain (30 live of 41 in the certificate logs)
+- **Completeness**: incomplete — some checks or hosts did not finish
+- **Coverage**: partial — see notes
+
+| Host | Grade | Critical | High | Medium | Low | Complete |
+| --- | --- | --- | --- | --- | --- | --- |
+| example.com | A (93) | 0 | 0 | 1 | 0 | yes |
+| old.example.com | D (61) | 0 | 1 | 1 | 0 | yes |
+| www.example.com | B (84) | 0 | 0 | 1 | 0 | no |
+| quiet.example.com | — | 0 | 0 | 1 | 0 | no |
+
+### Findings
+
+| Severity | Finding | Id | Hosts |
+| --- | --- | --- | --- |
+| high | Certificate has expired | tls.cert.expired | old.example.com |
+| medium | No Content-Security-Policy | web.csp.missing | example.com, www.example.com |
+
+- 30 live hosts; the first 3 were audited (raise the limit to cover more).

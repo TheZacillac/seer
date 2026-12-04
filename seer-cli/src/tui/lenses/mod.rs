@@ -1,4 +1,4 @@
-//! Registry of the 22 lenses shown in the Function list, grouped LOOKUP / DNS /
+//! Registry of the 24 lenses shown in the Function list, grouped LOOKUP / DNS /
 //! SECURITY / POWER. Each `LENSES` entry also carries the lens's behaviour
 //! flags — `interactive` (↵ focuses it without rows), `filter` (`/` filters
 //! its rows), `heavy` (an active scan, run only on request) and `options` (its
@@ -8,6 +8,7 @@
 
 pub mod audit;
 pub mod avail;
+pub mod blocklist;
 pub mod bulk;
 pub mod compare;
 pub mod diff;
@@ -20,6 +21,7 @@ pub mod overview;
 pub mod propagation;
 pub mod rdap;
 pub mod reverse;
+pub mod routing;
 pub mod ssl;
 pub mod status;
 pub mod subdomains;
@@ -58,6 +60,8 @@ pub enum LensKey {
     Headers,
     Audit,
     Takeover,
+    Blocklist,
+    Routing,
     Diff,
     Bulk,
     Watch,
@@ -86,6 +90,8 @@ impl LensKey {
             LensKey::Headers => "headers",
             LensKey::Audit => "audit",
             LensKey::Takeover => "takeover",
+            LensKey::Blocklist => "blocklist",
+            LensKey::Routing => "routing",
             LensKey::Diff => "diff",
             LensKey::Bulk => "bulk",
             LensKey::Watch => "watch",
@@ -260,6 +266,9 @@ static LENSES: &[Lens] = &[
     lens(LensKey::Takeover, "Takeover", "⚑", "SECURITY")
         .filter()
         .heavy(),
+    // Both ask third parties (the lists; RIPEstat), so they wait for ↵.
+    lens(LensKey::Blocklist, "Blocklists", "⊘", "SECURITY").heavy(),
+    lens(LensKey::Routing, "Routing", "⇝", "SECURITY").heavy(),
     lens(LensKey::Diff, "Diff", "⇄", "POWER").options(options::DIFF),
     lens(LensKey::Bulk, "Bulk", "⧉", "POWER")
         .interactive()
@@ -377,6 +386,8 @@ pub fn page(
         LensKey::Headers => headers::page(theme, data, focused, sel),
         LensKey::Audit => audit::page(theme, data, focused, sel),
         LensKey::Takeover => takeover::page(theme, data, focused, sel),
+        LensKey::Blocklist => blocklist::page(theme, data),
+        LensKey::Routing => routing::page(theme, data),
         LensKey::Dns => dns::page(theme, data, filter, focused, sel),
         LensKey::Dnssec => dnssec::page(theme, data),
         LensKey::Compare => compare::page(theme, data),
@@ -438,9 +449,9 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_twenty_two_lenses_in_four_groups() {
+    fn registry_has_twenty_four_lenses_in_four_groups() {
         let ls = lenses();
-        assert_eq!(ls.len(), 22);
+        assert_eq!(ls.len(), 24);
         let dns: Vec<&str> = ls
             .iter()
             .filter(|l| l.group == "DNS")
@@ -494,6 +505,8 @@ mod tests {
                 "headers",
                 "audit",
                 "takeover",
+                "blocklist",
+                "routing",
                 "diff",
                 "bulk",
                 "watch",
@@ -525,7 +538,10 @@ mod tests {
                 .map(|l| l.key.as_str())
                 .collect()
         };
-        assert_eq!(flagged(|l| l.heavy), ["subdomains", "audit", "takeover"]);
+        assert_eq!(
+            flagged(|l| l.heavy),
+            ["subdomains", "audit", "takeover", "blocklist", "routing"]
+        );
         assert_eq!(
             flagged(|l| l.interactive),
             ["tld", "follow", "bulk", "watch"]

@@ -1,0 +1,632 @@
+//! DNS blocklist (DNSBL) lookups: is a domain, or an address it serves mail
+//! or web from, listed for abuse?
+//!
+//! A DNSBL answers one DNS question per listing (RFC 5782): an A query for
+//! the reversed IPv4 address (or the domain) under the list's zone returns
+//! an address in `127.0.0.0/8` when listed and NXDOMAIN when not.
+//! [`check_blocklists`] asks every list in [`BLOCKLISTS`] about:
+//!
+//! - the domain's own IPv4 addresses (its A records),
+//! - the IPv4 addresses of its first `MAX_MX_HOSTS` MX hosts, and
+//! - the registrable domain itself, on the domain lists.
+//!
+//! **Refusals are not listings.** Several lists refuse queries that arrive
+//! through a large public resolver — seer's default upstream is one — and
+//! say so with a reserved answer (Spamhaus `127.255.255.x`, SURBL and URIBL
+//! `127.0.0.1`). Those, a failed lookup and any answer outside `127.0.0.0/8`
+//! (a parked or hijacked list zone) put the list in
+//! [`BlocklistReport::unavailable`] with the reason; they are never read as
+//! "listed" or as "clean". Pass a nameserver that the lists accept (your own
+//! recursive resolver) to query them all.
+//!
+//! IPv6 addresses are not checked: most lists publish IPv4 data only.
+//!
+//! **Bounds:** DNS only — nothing connects to the addresses. At most
+//! `MAX_ADDRESSES` addresses are checked, `CONCURRENCY` queries at a
+//! time, each under the resolver's per-query timeout. Single attempt per
+//! query, like every probe.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+use futures::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
+
+use crate::dns::{DnsResolver, RecordData, RecordType};
+use crate::error::Result;
+use crate::validation::normalize_domain;
+
+/// What a blocklist lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlocklistKind {
+    /// IPv4 addresses, queried reversed (`4.3.2.1.<zone>`).
+    Address,
+    /// Domain names, queried as written (`example.com.<zone>`).
+    Domain,
+}
+
+/// One blocklist: its display name, DNS zone and what it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Blocklist {
+    pub name: &'static str,
+    pub zone: &'static str,
+    pub kind: BlocklistKind,
+}
+
+/// Every list [`check_blocklists`] asks. Extend this table; never fork it.
+///
+/// Spamhaus is asked through `sbl-xbl`, not `zen`: `zen` also carries the
+/// PBL, a list of address ranges that should not send mail directly — a
+/// policy listing, not a reputation one, and true of most web hosts.
+pub const BLOCKLISTS: &[Blocklist] = &[
+    Blocklist {
+        name: "Spamhaus SBL+XBL",
+        zone: "sbl-xbl.spamhaus.org",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "SpamCop",
+        zone: "bl.spamcop.net",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "Barracuda",
+        zone: "b.barracudacentral.org",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "PSBL",
+        zone: "psbl.surriel.com",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "Mailspike",
+        zone: "bl.mailspike.net",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "UCEPROTECT Level 1",
+        zone: "dnsbl-1.uceprotect.net",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "DroneBL",
+        zone: "dnsbl.dronebl.org",
+        kind: BlocklistKind::Address,
+    },
+    Blocklist {
+        name: "Spamhaus DBL",
+        zone: "dbl.spamhaus.org",
+        kind: BlocklistKind::Domain,
+    },
+    Blocklist {
+        name: "SURBL",
+        zone: "multi.surbl.org",
+        kind: BlocklistKind::Domain,
+    },
+    Blocklist {
+        name: "URIBL",
+        zone: "multi.uribl.com",
+        kind: BlocklistKind::Domain,
+    },
+];
+
+/// MX hosts whose addresses are checked, in preference order.
+const MAX_MX_HOSTS: usize = 5;
+/// Addresses checked in all (web first, then MX).
+const MAX_ADDRESSES: usize = 8;
+/// Blocklist queries in flight at once.
+const CONCURRENCY: usize = 10;
+
+/// Why an address or name was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetRole {
+    /// An address of the domain itself (its A records).
+    Web,
+    /// An address of one of its MX hosts.
+    Mx,
+    /// The domain name, on the domain lists.
+    Domain,
+}
+
+impl TargetRole {
+    /// The serde name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TargetRole::Web => "web",
+            TargetRole::Mx => "mx",
+            TargetRole::Domain => "domain",
+        }
+    }
+}
+
+/// One thing that was looked up on the lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlocklistTarget {
+    /// The IPv4 address or domain name.
+    pub value: String,
+    pub role: TargetRole,
+    /// The host the address belongs to (the MX host, or the domain).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+/// One listing: `target` is on `list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlocklistListing {
+    /// The listed address or domain.
+    pub target: String,
+    /// The list's display name.
+    pub list: String,
+    /// The list's DNS zone.
+    pub zone: String,
+    /// The return codes (`127.0.0.x`), which say why on most lists.
+    pub codes: Vec<String>,
+}
+
+/// A list that could not be asked, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnavailableBlocklist {
+    pub list: String,
+    pub zone: String,
+    pub reason: String,
+}
+
+/// The blocklist check of one domain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlocklistReport {
+    /// The checked domain (normalized).
+    pub domain: String,
+    /// What was looked up.
+    pub targets: Vec<BlocklistTarget>,
+    /// Every listing found, in target then list order.
+    pub listings: Vec<BlocklistListing>,
+    /// How many lists gave a usable answer for every target.
+    pub lists_checked: usize,
+    /// Lists that refused or failed a query: their verdict is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<UnavailableBlocklist>,
+    /// True when `listings` is non-empty.
+    pub listed: bool,
+    /// Advisory notes (targets skipped, lookups that failed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// What one list said about one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    Listed(Vec<String>),
+    Clean,
+    /// Refused, failed, or an answer that is not a DNSBL return code.
+    Unavailable(String),
+}
+
+/// Reads a list's A answer. Pure.
+///
+/// Listed means an address in `127.0.0.0/8`. The reserved refusals are
+/// told apart first: `127.255.255.x` (Spamhaus: the query came through a
+/// public resolver or over the free-use limit) and, on the domain lists, a
+/// bare `127.0.0.1` (SURBL and URIBL: query refused). Any other address is
+/// not a blocklist answer at all.
+fn read_answer(list: &Blocklist, addresses: &[Ipv4Addr]) -> Verdict {
+    if addresses.is_empty() {
+        return Verdict::Clean;
+    }
+    let refused = |ip: &Ipv4Addr| {
+        let [a, b, c, d] = ip.octets();
+        (a, b, c) == (127, 255, 255)
+            || (list.kind == BlocklistKind::Domain && (a, b, c, d) == (127, 0, 0, 1))
+    };
+    if addresses.iter().any(refused) {
+        return Verdict::Unavailable(
+            "refused the query (it arrived through a public resolver, or over the list's \
+             free-use limit)"
+                .to_string(),
+        );
+    }
+    if addresses.iter().any(|ip| ip.octets()[0] != 127) {
+        return Verdict::Unavailable("gave an answer that is not a blocklist code".to_string());
+    }
+    let mut codes: Vec<String> = addresses.iter().map(Ipv4Addr::to_string).collect();
+    codes.sort();
+    codes.dedup();
+    Verdict::Listed(codes)
+}
+
+/// The name to query for `target` on `list`.
+fn query_name(list: &Blocklist, target: &BlocklistTarget) -> Option<String> {
+    match (list.kind, target.role) {
+        (BlocklistKind::Domain, TargetRole::Domain) => {
+            Some(format!("{}.{}", target.value, list.zone))
+        }
+        (BlocklistKind::Address, TargetRole::Web | TargetRole::Mx) => {
+            let [a, b, c, d] = target.value.parse::<Ipv4Addr>().ok()?.octets();
+            Some(format!("{d}.{c}.{b}.{a}.{}", list.zone))
+        }
+        _ => None,
+    }
+}
+
+/// The IPv4 addresses in an A answer.
+fn ipv4_addresses(records: &[crate::dns::DnsRecord]) -> Vec<Ipv4Addr> {
+    records
+        .iter()
+        .filter_map(|record| match &record.data {
+            RecordData::A { address } => address.parse().ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Collects what to check: the domain's addresses, its MX hosts' addresses
+/// and the domain name. A failed lookup is a note; nothing is guessed.
+async fn collect_targets(
+    resolver: &DnsResolver,
+    domain: &str,
+    nameserver: Option<&str>,
+) -> (Vec<BlocklistTarget>, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut targets: Vec<BlocklistTarget> = Vec::new();
+    let push = |targets: &mut Vec<BlocklistTarget>, ip: Ipv4Addr, role, host: &str| {
+        let value = ip.to_string();
+        // Public addresses only: a reserved one is on no list, and asking
+        // would hand an internal address to a third party.
+        if crate::validation::describe_reserved_ip(&ip.into()).is_some()
+            || targets.iter().any(|t| t.value == value)
+        {
+            return;
+        }
+        targets.push(BlocklistTarget {
+            value,
+            role,
+            host: Some(host.to_string()),
+        });
+    };
+
+    let (web, mx) = tokio::join!(
+        resolver.resolve(domain, RecordType::A, nameserver),
+        resolver.resolve(domain, RecordType::MX, nameserver),
+    );
+    match web {
+        Ok(records) => {
+            for ip in ipv4_addresses(&records) {
+                push(&mut targets, ip, TargetRole::Web, domain);
+            }
+        }
+        Err(e) => notes.push(format!(
+            "The domain's addresses could not be looked up ({}), so they were not checked.",
+            e.sanitized_message()
+        )),
+    }
+    match mx {
+        Ok(records) => {
+            let mut hosts: Vec<(u16, String)> = records
+                .iter()
+                .filter_map(|record| match &record.data {
+                    RecordData::MX {
+                        preference,
+                        exchange,
+                    } => Some((
+                        *preference,
+                        exchange.trim_end_matches('.').to_ascii_lowercase(),
+                    )),
+                    _ => None,
+                })
+                .filter(|(_, host)| !host.is_empty())
+                .collect();
+            hosts.sort();
+            hosts.dedup_by(|a, b| a.1 == b.1);
+            let lookups = hosts.iter().take(MAX_MX_HOSTS).map(|(_, host)| async move {
+                (
+                    host,
+                    resolver.resolve(host, RecordType::A, nameserver).await,
+                )
+            });
+            for (host, answer) in futures::future::join_all(lookups).await {
+                match answer {
+                    Ok(records) => {
+                        for ip in ipv4_addresses(&records) {
+                            push(&mut targets, ip, TargetRole::Mx, host);
+                        }
+                    }
+                    Err(e) => notes.push(format!(
+                        "MX host {host} could not be looked up ({}), so it was not checked.",
+                        e.sanitized_message()
+                    )),
+                }
+            }
+        }
+        Err(e) => notes.push(format!(
+            "The MX records could not be looked up ({}), so the mail hosts were not checked.",
+            e.sanitized_message()
+        )),
+    }
+    if targets.len() > MAX_ADDRESSES {
+        notes.push(format!(
+            "Checked the first {MAX_ADDRESSES} of {} addresses.",
+            targets.len()
+        ));
+        targets.truncate(MAX_ADDRESSES);
+    }
+    // The domain lists key on the registrable domain.
+    let registrable = crate::psl::registrable_domain(domain).unwrap_or(domain);
+    targets.push(BlocklistTarget {
+        value: registrable.to_string(),
+        role: TargetRole::Domain,
+        host: None,
+    });
+    (targets, notes)
+}
+
+/// Checks `domain`, its web addresses and its mail hosts against every list
+/// in [`BLOCKLISTS`], querying `nameserver` (a nameserver spec as for
+/// [`DnsResolver::resolve`]; `None` = the resolver's default upstream).
+///
+/// # Errors
+/// Only for a domain that fails normalization. A list that refuses or fails
+/// is reported in [`BlocklistReport::unavailable`].
+pub async fn check_blocklists(
+    resolver: &DnsResolver,
+    domain: &str,
+    nameserver: Option<&str>,
+) -> Result<BlocklistReport> {
+    let domain = normalize_domain(domain)?;
+    let (targets, notes) = collect_targets(resolver, &domain, nameserver).await;
+
+    let queries: Vec<(usize, usize, String)> = targets
+        .iter()
+        .enumerate()
+        .flat_map(|(t, target)| {
+            BLOCKLISTS
+                .iter()
+                .enumerate()
+                .filter_map(move |(l, list)| Some((t, l, query_name(list, target)?)))
+        })
+        .collect();
+    let answers: Vec<(usize, usize, Verdict)> = stream::iter(queries)
+        .map(|(t, l, name)| async move {
+            let verdict = match resolver.resolve(&name, RecordType::A, nameserver).await {
+                Ok(records) => read_answer(&BLOCKLISTS[l], &ipv4_addresses(&records)),
+                Err(e) => {
+                    Verdict::Unavailable(format!("lookup failed ({})", e.sanitized_message()))
+                }
+            };
+            (t, l, verdict)
+        })
+        .buffer_unordered(CONCURRENCY)
+        .collect()
+        .await;
+
+    Ok(assemble(domain, targets, answers, notes))
+}
+
+/// Builds the report from the per-query verdicts. Pure.
+fn assemble(
+    domain: String,
+    targets: Vec<BlocklistTarget>,
+    mut answers: Vec<(usize, usize, Verdict)>,
+    notes: Vec<String>,
+) -> BlocklistReport {
+    answers.sort_by_key(|(t, l, _)| (*t, *l));
+    let mut listings = Vec::new();
+    // list index -> first reason it could not answer.
+    let mut unavailable: BTreeMap<usize, String> = BTreeMap::new();
+    let mut asked: Vec<usize> = Vec::new();
+    for (t, l, verdict) in answers {
+        if !asked.contains(&l) {
+            asked.push(l);
+        }
+        match verdict {
+            Verdict::Listed(codes) => listings.push(BlocklistListing {
+                target: targets[t].value.clone(),
+                list: BLOCKLISTS[l].name.to_string(),
+                zone: BLOCKLISTS[l].zone.to_string(),
+                codes,
+            }),
+            Verdict::Clean => {}
+            Verdict::Unavailable(reason) => {
+                unavailable.entry(l).or_insert(reason);
+            }
+        }
+    }
+    let lists_checked = asked
+        .iter()
+        .filter(|l| !unavailable.contains_key(l))
+        .count();
+    BlocklistReport {
+        domain,
+        targets,
+        listed: !listings.is_empty(),
+        listings,
+        lists_checked,
+        unavailable: unavailable
+            .into_iter()
+            .map(|(l, reason)| UnavailableBlocklist {
+                list: BLOCKLISTS[l].name.to_string(),
+                zone: BLOCKLISTS[l].zone.to_string(),
+                reason,
+            })
+            .collect(),
+        notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dns::test_support::{
+        a_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+    };
+    use hickory_resolver::proto::op::ResponseCode;
+    use hickory_resolver::proto::rr::rdata::MX;
+    use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
+
+    fn list(zone: &str) -> &'static Blocklist {
+        BLOCKLISTS.iter().find(|l| l.zone == zone).unwrap()
+    }
+
+    fn ips(values: &[&str]) -> Vec<Ipv4Addr> {
+        values.iter().map(|v| v.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn the_table_is_well_formed() {
+        let mut zones: Vec<_> = BLOCKLISTS.iter().map(|l| l.zone).collect();
+        zones.sort_unstable();
+        zones.dedup();
+        assert_eq!(zones.len(), BLOCKLISTS.len(), "duplicate zone");
+        for l in BLOCKLISTS {
+            assert!(
+                crate::validation::normalize_host(l.zone).is_ok(),
+                "{}",
+                l.zone
+            );
+            assert!(!l.name.is_empty());
+        }
+        for kind in [BlocklistKind::Address, BlocklistKind::Domain] {
+            assert!(BLOCKLISTS.iter().any(|l| l.kind == kind));
+        }
+    }
+
+    #[test]
+    fn answers_are_read_as_listed_clean_or_unavailable() {
+        let spamcop = list("bl.spamcop.net");
+        assert_eq!(read_answer(spamcop, &[]), Verdict::Clean);
+        assert_eq!(
+            read_answer(spamcop, &ips(&["127.0.0.4", "127.0.0.2", "127.0.0.2"])),
+            Verdict::Listed(vec!["127.0.0.2".into(), "127.0.0.4".into()])
+        );
+        // 127.0.0.1 is an ordinary code on an address list…
+        assert!(matches!(
+            read_answer(spamcop, &ips(&["127.0.0.1"])),
+            Verdict::Listed(_)
+        ));
+        // …and "query refused" on the domain lists.
+        assert!(matches!(
+            read_answer(list("multi.uribl.com"), &ips(&["127.0.0.1"])),
+            Verdict::Unavailable(_)
+        ));
+        // Spamhaus's error codes, on either kind of list.
+        for zone in ["sbl-xbl.spamhaus.org", "dbl.spamhaus.org"] {
+            assert!(matches!(
+                read_answer(list(zone), &ips(&["127.255.255.254"])),
+                Verdict::Unavailable(_)
+            ));
+        }
+        // A list zone that resolves to a real address has been parked.
+        assert!(matches!(
+            read_answer(spamcop, &ips(&["203.0.113.9"])),
+            Verdict::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn query_names_reverse_addresses_and_keep_domains() {
+        let target = |value: &str, role| BlocklistTarget {
+            value: value.into(),
+            role,
+            host: None,
+        };
+        let address = target("192.0.2.25", TargetRole::Mx);
+        let domain = target("example.com", TargetRole::Domain);
+        assert_eq!(
+            query_name(list("bl.spamcop.net"), &address).as_deref(),
+            Some("25.2.0.192.bl.spamcop.net")
+        );
+        assert_eq!(
+            query_name(list("dbl.spamhaus.org"), &domain).as_deref(),
+            Some("example.com.dbl.spamhaus.org")
+        );
+        // Each kind of list is asked only about its own kind of target.
+        assert_eq!(query_name(list("bl.spamcop.net"), &domain), None);
+        assert_eq!(query_name(list("dbl.spamhaus.org"), &address), None);
+    }
+
+    fn mx(preference: u16, exchange: &str) -> RData {
+        RData::MX(MX::new(preference, Name::from_ascii(exchange).unwrap()))
+    }
+
+    /// End to end against a scripted resolver (public addresses: the
+    /// documentation ranges are reserved, and so never sent to a list): the web and MX addresses are
+    /// found, a listing is reported with its codes, a refusing list and a
+    /// failing one are unavailable, and the rest count as checked.
+    #[tokio::test]
+    async fn listings_refusals_and_failures_are_told_apart() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            ("shop.example", WireType::MX) => MockReply::Answer(vec![mx(10, "mail.shop.example.")]),
+            ("mail.shop.example", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([93, 184, 216, 25])])
+            }
+            ("25.216.184.93.bl.spamcop.net", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([127, 0, 0, 2])])
+            }
+            ("shop.example.dbl.spamhaus.org", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([127, 255, 255, 254])])
+            }
+            (name, WireType::A) if name.ends_with(".psbl.surriel.com") => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report = check_blocklists(&mock_dns_resolver_default(port), "www.shop.example", None)
+            .await
+            .unwrap();
+
+        assert_eq!(report.domain, "shop.example");
+        let targets: Vec<(&str, TargetRole)> = report
+            .targets
+            .iter()
+            .map(|t| (t.value.as_str(), t.role))
+            .collect();
+        assert_eq!(
+            targets,
+            vec![
+                ("93.184.216.7", TargetRole::Web),
+                ("93.184.216.25", TargetRole::Mx),
+                ("shop.example", TargetRole::Domain),
+            ]
+        );
+        assert_eq!(report.targets[1].host.as_deref(), Some("mail.shop.example"));
+        assert!(report.listed);
+        assert_eq!(
+            report.listings,
+            vec![BlocklistListing {
+                target: "93.184.216.25".into(),
+                list: "SpamCop".into(),
+                zone: "bl.spamcop.net".into(),
+                codes: vec!["127.0.0.2".into()],
+            }]
+        );
+        let unavailable: Vec<&str> = report.unavailable.iter().map(|u| u.zone.as_str()).collect();
+        assert_eq!(unavailable, vec!["psbl.surriel.com", "dbl.spamhaus.org"]);
+        assert!(report.unavailable[0].reason.contains("lookup failed"));
+        assert!(report.unavailable[1].reason.contains("refused"));
+        assert_eq!(report.lists_checked, BLOCKLISTS.len() - 2);
+    }
+
+    /// A reserved address is never sent to a list, and a domain with no
+    /// addresses still has its name checked.
+    #[tokio::test]
+    async fn reserved_addresses_are_not_sent_to_the_lists() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("intranet.example", WireType::A) => MockReply::Answer(vec![a_rdata([10, 0, 0, 5])]),
+            (name, _) if name.contains(".0.0.10.") => {
+                panic!("a private address was sent to a blocklist: {name}")
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report = check_blocklists(&mock_dns_resolver_default(port), "intranet.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.targets.len(), 1);
+        assert_eq!(report.targets[0].role, TargetRole::Domain);
+        assert!(!report.listed);
+        assert!(report.unavailable.is_empty());
+    }
+}

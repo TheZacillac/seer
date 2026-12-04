@@ -114,6 +114,8 @@ mod tests {
                 registrar: Some("NameCheap".into()),
                 http_status: Some(200),
                 issues: vec![],
+                audit: None,
+                certificates: None,
             }],
             total: 1,
             warnings: 0,

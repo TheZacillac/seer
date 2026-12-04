@@ -661,6 +661,8 @@ impl App {
             LensKey::Headers => FetchReq::Headers(d),
             LensKey::Audit => FetchReq::Audit(d),
             LensKey::Takeover => FetchReq::Takeover(d),
+            LensKey::Blocklist => FetchReq::Blocklist(d),
+            LensKey::Routing => FetchReq::Routing(d),
             LensKey::Follow | LensKey::Bulk => return None, // streaming — started explicitly
         })
     }
@@ -2090,7 +2092,7 @@ mod tests {
 
     #[test]
     fn heavy_lenses_stage_on_navigation_and_run_on_enter() {
-        for lens in ["subdomains", "audit", "takeover"] {
+        for lens in ["subdomains", "audit", "takeover", "blocklist", "routing"] {
             let mut app = app_on_lens(Some("example.com"), lens);
             assert!(app.current_lens().heavy);
             // Staging rule: a non-explicit fetch (domain commit, option
@@ -2512,6 +2514,7 @@ mod tests {
             cookies: vec![],
             disclosures: vec![],
             notes: vec![],
+            hsts_preload: None,
         };
         app.states.insert(
             LensKey::Headers,
@@ -2690,6 +2693,8 @@ mod tests {
                 registrar: None,
                 http_status: None,
                 issues: vec![],
+                audit: None,
+                certificates: None,
             }],
             total: 1,
             warnings: 0,

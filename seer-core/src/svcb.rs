@@ -1,0 +1,285 @@
+//! How a host advertises its HTTPS service: the `HTTPS` (SVCB) record of
+//! RFC 9460 and the `Alt-Svc` response header.
+//!
+//! [`ServiceChecker::check`] reads the host's `HTTPS` RRset into
+//! [`ServiceBinding`]s — priority, target, ALPN list, port, address hints
+//! and whether an Encrypted Client Hello configuration is published — and
+//! makes one guarded GET to read `Alt-Svc`. From the two it reports
+//! whether HTTP/3 is advertised and by which means: a browser that reads
+//! the DNS record can start on HTTP/3; one that only sees `Alt-Svc`
+//! switches after its first HTTP/2 response.
+//!
+//! Advertised is not verified: Seer does not open a QUIC connection.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::SeerConfig;
+use crate::dns::{DnsRecord, DnsResolver, RecordData, RecordType};
+use crate::error::Result;
+use crate::http::GuardedFetcher;
+use crate::validation::normalize_host;
+
+/// One `HTTPS` record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceBinding {
+    /// 0 is AliasMode: the record only points at `target`.
+    pub priority: u16,
+    /// The target name; `.` means the owner itself.
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// An Encrypted Client Hello configuration is published.
+    pub ech: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4_hints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv6_hints: Vec<String>,
+}
+
+impl ServiceBinding {
+    /// True for an AliasMode record (priority 0).
+    pub fn is_alias(&self) -> bool {
+        self.priority == 0
+    }
+}
+
+/// A host's HTTPS service advertisement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceReport {
+    pub domain: String,
+    /// The `HTTPS` records, lowest priority first.
+    pub bindings: Vec<ServiceBinding>,
+    /// The `Alt-Svc` header of the HTTPS response, when one was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_svc: Option<String>,
+    /// HTTP/3 is in an `HTTPS` record's ALPN list.
+    pub http3_in_dns: bool,
+    /// HTTP/3 is in the `Alt-Svc` header.
+    pub http3_in_alt_svc: bool,
+    /// Any record publishes an ECH configuration.
+    pub ech: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+impl ServiceReport {
+    /// HTTP/3 is advertised by either means.
+    pub fn http3(&self) -> bool {
+        self.http3_in_dns || self.http3_in_alt_svc
+    }
+}
+
+/// Reads a host's `HTTPS` records and `Alt-Svc` header.
+#[derive(Debug, Clone)]
+pub struct ServiceChecker {
+    dns: DnsResolver,
+    timeout: Duration,
+}
+
+impl Default for ServiceChecker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServiceChecker {
+    /// A checker with default settings.
+    pub fn new() -> Self {
+        Self::from_config(&SeerConfig::default())
+    }
+
+    /// A checker using the configured resolver and HTTP timeout.
+    pub fn from_config(config: &SeerConfig) -> Self {
+        Self {
+            dns: DnsResolver::from_config(config),
+            timeout: config.http_timeout(),
+        }
+    }
+
+    /// The HTTPS service advertisement of `domain`.
+    ///
+    /// # Errors
+    /// For a domain that fails normalization, or when the `HTTPS` lookup
+    /// itself fails. A failed GET is a note.
+    pub async fn check(&self, domain: &str) -> Result<ServiceReport> {
+        let host = normalize_host(domain)?;
+        let fetcher = GuardedFetcher::new().with_timeout(self.timeout);
+        let url = format!("https://{host}/");
+        let (records, response) = tokio::join!(
+            self.dns.resolve(&host, RecordType::HTTPS, None),
+            fetcher.get(&url),
+        );
+        let mut notes = Vec::new();
+        let alt_svc = match response {
+            Ok(response) => response.head.header("alt-svc").map(str::to_string),
+            Err(e) => {
+                notes.push(format!(
+                    "The Alt-Svc header could not be read ({}).",
+                    e.sanitized_message()
+                ));
+                None
+            }
+        };
+        Ok(report(host, &records?, alt_svc, notes))
+    }
+}
+
+/// The comma-separated items of an SvcParam list value.
+fn list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `HTTPS` records in `records`, lowest priority first.
+fn bindings(records: &[DnsRecord]) -> Vec<ServiceBinding> {
+    let mut out: Vec<ServiceBinding> = records
+        .iter()
+        .filter_map(|record| match &record.data {
+            RecordData::HTTPS {
+                priority,
+                target,
+                params,
+            } => {
+                let param = |key: &str| params.iter().find(|p| p.key == key);
+                Some(ServiceBinding {
+                    priority: *priority,
+                    target: target.clone(),
+                    alpn: param("alpn").map(|p| list(&p.value)).unwrap_or_default(),
+                    port: param("port").and_then(|p| p.value.parse().ok()),
+                    ech: param("ech").is_some(),
+                    ipv4_hints: param("ipv4hint")
+                        .map(|p| list(&p.value))
+                        .unwrap_or_default(),
+                    ipv6_hints: param("ipv6hint")
+                        .map(|p| list(&p.value))
+                        .unwrap_or_default(),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by_key(|b| b.priority);
+    out
+}
+
+/// True when an `Alt-Svc` value offers HTTP/3 (`h3` or a draft `h3-NN`).
+fn alt_svc_offers_h3(value: &str) -> bool {
+    value.split(',').any(|entry| {
+        let protocol = entry.trim().split('=').next().unwrap_or_default().trim();
+        protocol == "h3" || protocol.starts_with("h3-")
+    })
+}
+
+/// Assembles the report. Pure.
+fn report(
+    domain: String,
+    records: &[DnsRecord],
+    alt_svc: Option<String>,
+    mut notes: Vec<String>,
+) -> ServiceReport {
+    let bindings = bindings(records);
+    if bindings.is_empty() {
+        notes.push(
+            "No HTTPS record is published: clients learn about HTTP/3 only from Alt-Svc, after \
+             a first connection."
+                .to_string(),
+        );
+    }
+    let http3_in_dns = bindings
+        .iter()
+        .any(|b| b.alpn.iter().any(|a| a == "h3" || a.starts_with("h3-")));
+    ServiceReport {
+        http3_in_dns,
+        http3_in_alt_svc: alt_svc.as_deref().is_some_and(alt_svc_offers_h3),
+        ech: bindings.iter().any(|b| b.ech),
+        domain,
+        bindings,
+        alt_svc,
+        notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dns::SvcParam;
+
+    fn https(priority: u16, target: &str, params: &[(&str, &str)]) -> DnsRecord {
+        DnsRecord {
+            name: "example.test".into(),
+            record_type: RecordType::HTTPS,
+            ttl: 300,
+            data: RecordData::HTTPS {
+                priority,
+                target: target.into(),
+                params: params
+                    .iter()
+                    .map(|(key, value)| SvcParam {
+                        key: key.to_string(),
+                        value: value.to_string(),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_service_record_is_read_into_its_parts() {
+        let records = [
+            https(2, "backup.example.test.", &[("alpn", "h2")]),
+            https(
+                1,
+                ".",
+                &[
+                    ("alpn", "h3,h2"),
+                    ("port", "8443"),
+                    ("ipv4hint", "192.0.2.1,192.0.2.2"),
+                    ("ech", "AEX+DQBB"),
+                ],
+            ),
+        ];
+        let r = report("example.test".into(), &records, None, vec![]);
+        assert_eq!(r.bindings[0].priority, 1, "lowest priority first");
+        assert_eq!(r.bindings[0].alpn, vec!["h3", "h2"]);
+        assert_eq!(r.bindings[0].port, Some(8443));
+        assert_eq!(r.bindings[0].ipv4_hints.len(), 2);
+        assert!(r.bindings[0].ech && r.ech);
+        assert!(r.http3_in_dns && r.http3());
+        assert!(!r.http3_in_alt_svc);
+        assert!(r.notes.is_empty());
+    }
+
+    #[test]
+    fn an_alias_record_advertises_nothing_itself() {
+        let r = report(
+            "example.test".into(),
+            &[https(0, "cdn.example.net.", &[])],
+            None,
+            vec![],
+        );
+        assert!(r.bindings[0].is_alias());
+        assert!(!r.http3());
+    }
+
+    #[test]
+    fn alt_svc_alone_is_noted_as_the_slower_path() {
+        let r = report(
+            "example.test".into(),
+            &[],
+            Some("h3=\":443\"; ma=86400, h3-29=\":443\"".into()),
+            vec![],
+        );
+        assert!(r.http3_in_alt_svc && !r.http3_in_dns);
+        assert_eq!(r.notes.len(), 1);
+        assert!(!alt_svc_offers_h3("h2=\":443\""));
+        assert!(!alt_svc_offers_h3("clear"));
+    }
+}

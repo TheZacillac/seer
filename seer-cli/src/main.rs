@@ -347,6 +347,20 @@ enum Commands {
         /// check's exit code.
         #[arg(long, value_name = "URL")]
         webhook: Option<String>,
+        /// Also run the security audit on every watched domain and report
+        /// findings that are new since its last audited run (kept in
+        /// ~/.seer/audit-baselines.json). A new high or critical finding is
+        /// critical, a lower one a warning; the first run only records.
+        /// `audit = true` under `[watch]` in the config file does the same.
+        #[arg(long)]
+        audit: bool,
+        /// Also read the Certificate Transparency logs for every watched
+        /// domain and report certificates issued since the last run that
+        /// looked (kept in ~/.seer/cert-baselines.json). A new certificate
+        /// is a warning; the first run only records. Sends each domain to
+        /// crt.sh. `certs = true` under `[watch]` does the same.
+        #[arg(long)]
+        certs: bool,
     },
     /// Show lookup history for a domain
     History {
@@ -368,6 +382,20 @@ enum Commands {
         /// updates the baseline); a failed save fails the command
         #[arg(long)]
         record: bool,
+    },
+    /// Check the domain, its web addresses and its mail hosts against DNS
+    /// blocklists (exit 1 when listed)
+    #[command(alias = "dnsbl")]
+    Blocklist {
+        /// Domain to check
+        domain: String,
+    },
+    /// Show who routes the domain: origin AS and RPKI validity of its web,
+    /// mail and nameserver addresses
+    #[command(alias = "asn")]
+    Routing {
+        /// Domain to look up
+        domain: String,
     },
     /// Look up the CAA (Certification Authority Authorization) policy
     Caa {
@@ -412,6 +440,36 @@ enum Commands {
         /// (creates it on the first run)
         #[arg(long, requires = "baseline")]
         record: bool,
+        /// Run only these checks: names from the report's `runs`
+        /// (tls.cipher) or categories (email), comma-separated or repeated
+        #[arg(long, value_name = "CHECK", value_delimiter = ',')]
+        only: Vec<String>,
+        /// Leave these checks out (same names as --only), in addition to
+        /// `skip` under `[audit]` in the config file
+        #[arg(long, value_name = "CHECK", value_delimiter = ',')]
+        skip: Vec<String>,
+        /// Leave out the checks that ask outside reputation and routing
+        /// services about the domain's addresses (DNS blocklists, RPKI).
+        /// `third_party = false` under `[audit]` does the same
+        #[arg(long)]
+        no_third_party: bool,
+        /// Also write the report as SARIF 2.1.0 to this file (for code
+        /// scanning); the normal output still goes to stdout
+        #[arg(long, value_name = "FILE")]
+        sarif: Option<std::path::PathBuf>,
+        /// Also write the report as JUnit XML to this file (for CI test
+        /// reports)
+        #[arg(long, value_name = "FILE")]
+        junit: Option<std::path::PathBuf>,
+        /// Audit the whole estate: the domain in full, plus the web, TLS
+        /// and takeover checks on every live subdomain the certificate logs
+        /// name, rolled up into one report with one gate
+        #[arg(long, conflicts_with_all = ["baseline", "sarif", "junit"])]
+        estate: bool,
+        /// With --estate: audit at most this many subdomains (1-200)
+        #[arg(long, value_name = "N", requires = "estate",
+              default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT)]
+        estate_limit: usize,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
     ///
@@ -448,6 +506,77 @@ enum Commands {
     /// delegated server answers lamely, 0 when the delegation is healthy.
     Delegation {
         /// Domain to check (e.g. example.com)
+        domain: String,
+    },
+    /// Find who to report a domain to: the registrar's abuse contact and
+    /// the networks behind its web, DNS and mail
+    Abuse {
+        /// Domain, host or URL
+        target: String,
+    },
+    /// Classify a domain as parked, for sale, redirecting or live
+    Parked {
+        /// Domain to classify
+        domain: String,
+    },
+    /// Name the providers behind a domain's DNS, mail and web
+    #[command(alias = "providers")]
+    Stack {
+        /// Domain to look up
+        domain: String,
+    },
+    /// Look one label up across many TLDs: where it is registered, by
+    /// whom, and where it is free
+    Sweep {
+        /// Label to sweep (`example`, or a domain whose first label is used)
+        label: String,
+        /// TLDs to sweep, comma-separated (default: a built-in list of 40)
+        #[arg(long, value_delimiter = ',')]
+        tlds: Vec<String>,
+    },
+    /// Roll up a list of domains: expiry calendar, registrar and DNS
+    /// provider spread, lock and DNSSEC coverage (exit 1 when a domain has
+    /// expired or expires within 30 days)
+    Portfolio {
+        /// File with one domain per line (default: the watchlist)
+        file: Option<std::path::PathBuf>,
+    },
+    /// Capture a timestamped, hashed record of a domain: registration,
+    /// DNS, certificate and HTTP response
+    Evidence {
+        /// Domain to capture, or with --verify a saved bundle file
+        target: String,
+        /// Also write the bundle as JSON to this file
+        #[arg(short, long, conflicts_with = "verify")]
+        output: Option<std::path::PathBuf>,
+        /// Check a saved bundle's digest instead of capturing (exit 1 when
+        /// it does not match)
+        #[arg(long)]
+        verify: bool,
+    },
+    /// Lint a zone file and compare it with what a nameserver serves
+    /// (exit 1 on any difference)
+    Zone {
+        /// Zone file (RFC 1035 master format)
+        file: std::path::PathBuf,
+        /// Zone name, when the file has no $ORIGIN
+        #[arg(long)]
+        origin: Option<String>,
+        /// Nameserver to ask (default: the configured resolver)
+        #[arg(long = "ns")]
+        nameserver: Option<String>,
+    },
+    /// Summarize DMARC aggregate (XML) and SMTP TLS (JSON) report files,
+    /// plain or gzipped (exit 1 when a file cannot be read)
+    Report {
+        /// Report files
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
+    /// Show a host's HTTPS record and whether HTTP/3 and ECH are advertised
+    #[command(alias = "https-rr")]
+    Svcb {
+        /// Host to look up
         domain: String,
     },
     /// Generate man pages for seer and all subcommands into a directory
@@ -769,6 +898,8 @@ async fn execute_command(
         Commands::Diff { domain_a, domain_b } => Query::Diff(domain_a, domain_b),
         Commands::Drift { domain, record } => Query::Drift { domain, record },
         Commands::Caa { domain } => Query::Caa(domain),
+        Commands::Blocklist { domain } => Query::Blocklist(domain),
+        Commands::Routing { domain } => Query::Routing(domain),
         Commands::Posture { domain } => Query::Posture(domain),
         Commands::Headers { domain } => Query::Headers(domain),
         Commands::Audit {
@@ -776,16 +907,66 @@ async fn execute_command(
             fail_under,
             baseline,
             record,
-        } => Query::Audit {
-            domain,
-            fail_under,
-            baseline,
-            record,
-        },
+            only,
+            skip,
+            no_third_party,
+            sarif,
+            junit,
+            estate,
+            estate_limit,
+        } => {
+            let options = seer_core::AuditOptions {
+                fail_under,
+                only,
+                skip,
+                no_third_party,
+            };
+            if estate {
+                Query::Estate {
+                    domain,
+                    options,
+                    limit: estate_limit,
+                }
+            } else {
+                Query::Audit {
+                    domain,
+                    options,
+                    baseline,
+                    record,
+                    sarif,
+                    junit,
+                }
+            }
+        }
         Commands::Takeover { domain, hosts } => Query::Takeover { domain, hosts },
         Commands::Confusables { domain } => Query::Confusables(domain),
         Commands::Doctor => Query::Doctor,
         Commands::Delegation { domain } => Query::Delegation(domain),
+        Commands::Abuse { target } => Query::Abuse(target),
+        Commands::Parked { domain } => Query::Parked(domain),
+        Commands::Stack { domain } => Query::Stack(domain),
+        Commands::Sweep { label, tlds } => Query::Sweep { label, tlds },
+        Commands::Portfolio { file } => Query::Portfolio(file),
+        Commands::Evidence {
+            target,
+            output,
+            verify,
+        } => Query::Evidence {
+            target,
+            output,
+            verify,
+        },
+        Commands::Zone {
+            file,
+            origin,
+            nameserver,
+        } => Query::Zone {
+            file,
+            origin,
+            nameserver,
+        },
+        Commands::Report { files } => Query::MailReports(files),
+        Commands::Svcb { domain } => Query::Service(domain),
         Commands::Bulk {
             operation,
             file,
@@ -826,7 +1007,12 @@ async fn execute_command(
             domains,
             fail_on,
             webhook,
-        } => return watch_command(action, &domains, fail_on, webhook, output, config).await,
+            audit,
+            certs,
+        } => {
+            let extras = manage::WatchExtras { audit, certs };
+            return watch_command(action, &domains, fail_on, webhook, extras, output, config).await;
+        }
         Commands::History { domain, clear } => {
             output.show_listing(&manage::history(domain.as_deref(), clear, "seer lookup").await?);
             return Ok(0);
@@ -895,14 +1081,22 @@ async fn watch_command(
     domains: &[String],
     fail_on: FailOn,
     webhook: Option<String>,
+    extras: manage::WatchExtras,
     output: &Output,
     config: &seer_core::SeerConfig,
 ) -> Result<i32, Failure> {
     if let Some(action) = action {
+        if extras.audit || extras.certs {
+            return Err(
+                "--audit and --certs apply to the check-all form: seer watch --audit --certs"
+                    .to_string()
+                    .into(),
+            );
+        }
         output.show_listing(&manage::watch_edit(&action, domains, "seer watch").await?);
         return Ok(0);
     }
-    let report = match manage::watch_check(config, "seer watch").await? {
+    let report = match manage::watch_check(config, "seer watch", extras).await? {
         manage::WatchCheck::Empty(listing) => {
             output.show_listing(&listing);
             return Ok(0);
@@ -944,6 +1138,16 @@ fn cli_spinner(query: &Query) -> bool {
             | Query::Audit { .. }
             | Query::Takeover { .. }
             | Query::Confusables(_)
+            | Query::Blocklist(_)
+            | Query::Routing(_)
+            | Query::Abuse(_)
+            | Query::Parked(_)
+            | Query::Stack(_)
+            | Query::Sweep { .. }
+            | Query::Portfolio(_)
+            | Query::Evidence { .. }
+            | Query::Zone { .. }
+            | Query::Service(_)
             | Query::Diff(..)
             | Query::Doctor
             | Query::Delegation(_)
@@ -1025,6 +1229,8 @@ fn exit_code(payload: &Payload) -> i32 {
         Payload::Drift(d) => d.has_drift(),
         // Any confirmed or potential takeover is actionable.
         Payload::Takeover(t) => t.has_findings(),
+        // A list that refused the query is unknown, not a listing.
+        Payload::Blocklist(b) => b.listed,
         // Only ADDED names are material; removals and a first run pass.
         Payload::SubdomainBaselineDiff(d) => d.has_new_names(),
         // Only FAIL is fatal; WARN (degraded but usable) exits 0.
@@ -1034,6 +1240,16 @@ fn exit_code(payload: &Payload) -> i32 {
         Payload::Delegation(d) => !d.in_sync || !d.lame.is_empty(),
         // Core computes the gate: graded, no Critical, and >= --fail-under.
         Payload::Audit(a) => !a.passed,
+        // One gate over the domain and every host audited.
+        Payload::Estate(e) => !e.passed,
+        // Something to act on this month: expired, or within 30 days.
+        Payload::Portfolio(p) => p.needs_attention(),
+        // A bundle whose digest no longer matches its content.
+        Payload::Evidence(b) => !b.verify(),
+        // Any RRset that is missing, different or could not be asked.
+        Payload::ZoneCheck(z) => !z.matches(),
+        // A file that could not be read as either report format.
+        Payload::MailReports(m) => m.has_errors(),
         // Not check-style, like dig: an answered query is a result whatever
         // its status (NXDOMAIN, SERVFAIL), and a trace reports where it
         // stopped. Failed queries are errors, which exit 1 on their own.
@@ -1415,6 +1631,131 @@ mod feature_suite_cli_tests {
     }
 
     #[test]
+    fn audit_estate_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--estate",
+            "--estate-limit",
+            "5",
+        ])
+        .unwrap();
+        let Some(Commands::Audit {
+            estate,
+            estate_limit,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected Audit");
+        };
+        assert!(estate);
+        assert_eq!(estate_limit, 5);
+        // The limit means nothing without --estate, and an estate has no
+        // single report to export or compare.
+        assert!(
+            Cli::try_parse_from(["seer", "audit", "example.com", "--estate-limit", "5"]).is_err()
+        );
+        assert!(Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--estate",
+            "--sarif",
+            "out.sarif"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn watch_certs_flag_parses_and_defaults_to_off() {
+        let cli = Cli::try_parse_from(["seer", "watch", "--certs", "--audit"]).unwrap();
+        let Some(Commands::Watch { audit, certs, .. }) = cli.command else {
+            panic!("expected Watch");
+        };
+        assert!(audit && certs);
+        let cli = Cli::try_parse_from(["seer", "watch"]).unwrap();
+        let Some(Commands::Watch { certs, .. }) = cli.command else {
+            panic!("expected Watch");
+        };
+        assert!(!certs);
+        // The REPL reads the same flags, in any order, and nothing else.
+        use crate::manage::WatchExtras;
+        assert_eq!(
+            WatchExtras::from_flags(&["--certs", "--audit"]),
+            Some(WatchExtras {
+                audit: true,
+                certs: true
+            })
+        );
+        assert_eq!(WatchExtras::from_flags(&[]), Some(WatchExtras::default()));
+        assert_eq!(WatchExtras::from_flags(&["add", "example.com"]), None);
+    }
+
+    #[test]
+    fn watch_audit_flag_parses_and_defaults_to_off() {
+        let cli = Cli::try_parse_from(["seer", "watch", "--audit"]).unwrap();
+        let Some(Commands::Watch { audit, action, .. }) = cli.command else {
+            panic!("expected Watch command");
+        };
+        assert!(audit);
+        assert_eq!(action, None);
+        let cli = Cli::try_parse_from(["seer", "watch"]).unwrap();
+        let Some(Commands::Watch { audit, .. }) = cli.command else {
+            panic!("expected Watch command");
+        };
+        assert!(!audit);
+    }
+
+    #[test]
+    fn audit_check_selection_flags_parse() {
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--only",
+            "tls,email",
+            "--skip",
+            "email.blocklist",
+            "--skip",
+            "tls.caa",
+            "--no-third-party",
+        ])
+        .unwrap();
+        let Some(Commands::Audit {
+            only,
+            skip,
+            no_third_party,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected Audit command");
+        };
+        assert_eq!(only, ["tls", "email"]);
+        assert_eq!(skip, ["email.blocklist", "tls.caa"]);
+        assert!(no_third_party);
+    }
+
+    #[test]
+    fn audit_takes_sarif_and_junit_export_paths() {
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--sarif",
+            "audit.sarif",
+            "--junit",
+            "audit.xml",
+        ])
+        .unwrap();
+        let Some(Commands::Audit { sarif, junit, .. }) = cli.command else {
+            panic!("expected Audit command");
+        };
+        assert_eq!(sarif, Some(std::path::PathBuf::from("audit.sarif")));
+        assert_eq!(junit, Some(std::path::PathBuf::from("audit.xml")));
+    }
+
+    #[test]
     fn headers_requires_a_domain() {
         assert!(Cli::try_parse_from(["seer", "headers"]).is_err());
         let cli =
@@ -1651,6 +1992,9 @@ mod exit_code_tests {
             status: status.into(),
             chain_valid: status == "signed",
             authentication_tier: seer_core::dns::AuthenticationTier::DigestOnly,
+            nsec3: None,
+            signature: None,
+            weaknesses: vec![],
         }))
     }
 
@@ -1757,6 +2101,126 @@ mod exit_code_tests {
         assert_eq!(exit_code(&takeover(0, 0)), 0);
         assert_eq!(exit_code(&takeover(1, 0)), 1);
         assert_eq!(exit_code(&takeover(0, 1)), 1);
+
+        let blocklist = |listed| {
+            Payload::Blocklist(Box::new(seer_core::BlocklistReport {
+                domain: "example.com".into(),
+                targets: vec![],
+                listings: vec![],
+                lists_checked: 9,
+                unavailable: vec![],
+                listed,
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&blocklist(false)), 0);
+        assert_eq!(exit_code(&blocklist(true)), 1);
+    }
+
+    #[test]
+    fn portfolio_evidence_zone_and_mail_reports_gate_on_their_own_verdicts() {
+        let portfolio = |expired, expiring_30| {
+            Payload::Portfolio(Box::new(seer_core::PortfolioReport {
+                summary: seer_core::PortfolioSummary {
+                    total: 3,
+                    registered: 3,
+                    expired,
+                    expiring_30,
+                    expiring_60: 1,
+                    ..Default::default()
+                },
+                domains: vec![],
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&portfolio(0, 0)), 0, "60 days out is not urgent");
+        assert_eq!(exit_code(&portfolio(1, 0)), 1);
+        assert_eq!(exit_code(&portfolio(0, 1)), 1);
+
+        let bundle = seer_core::EvidenceBundle {
+            domain: "example.com".into(),
+            registrable_domain: "example.com".into(),
+            captured_at: "2026-03-01T12:00:00Z".parse().unwrap(),
+            seer_version: "1.0.0".into(),
+            registration: None,
+            dns: vec![],
+            certificate: None,
+            http: None,
+            errors: vec![],
+            sha256: String::new(),
+        }
+        .seal()
+        .unwrap();
+        assert_eq!(exit_code(&Payload::Evidence(Box::new(bundle.clone()))), 0);
+        let edited = seer_core::EvidenceBundle {
+            domain: "other.example.com".into(),
+            ..bundle
+        };
+        assert_eq!(exit_code(&Payload::Evidence(Box::new(edited))), 1);
+
+        let zone = |differences| {
+            Payload::ZoneCheck(Box::new(seer_core::ZoneCheckReport {
+                origin: "example.com".into(),
+                nameserver: None,
+                rrsets: 2,
+                matching: 1,
+                differences,
+                // Lint alone never fails the command.
+                lint: vec!["example.com has no SOA record.".into()],
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&zone(vec![])), 0);
+        assert_eq!(
+            exit_code(&zone(vec![seer_core::ZoneDifference {
+                name: "www.example.com".into(),
+                record_type: seer_core::RecordType::A,
+                kind: seer_core::ZoneDiffKind::Failed,
+                expected: vec!["192.0.2.1".into()],
+                live: vec![],
+                detail: Some("timed out".into()),
+            }])),
+            1
+        );
+
+        let reports = |error: Option<&str>| {
+            Payload::MailReports(Box::new(seer_core::mailreport::summarize(vec![
+                seer_core::MailReportFile {
+                    file: "a.xml".into(),
+                    report: None,
+                    error: error.map(String::from),
+                },
+            ])))
+        };
+        assert_eq!(exit_code(&reports(None)), 0);
+        assert_eq!(exit_code(&reports(Some("not a report"))), 1);
+    }
+
+    #[test]
+    fn the_file_and_list_commands_parse_their_flags() {
+        use crate::{Cli, Commands};
+        use clap::Parser as _;
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.command);
+        assert!(matches!(
+            parse(&["seer", "sweep", "example", "--tlds", "com,net", "--tlds", "org"]),
+            Ok(Some(Commands::Sweep { tlds, .. })) if tlds == ["com", "net", "org"]
+        ));
+        assert!(matches!(
+            parse(&["seer", "zone", "db.example", "--ns", "ns1.example.net"]),
+            Ok(Some(Commands::Zone { nameserver: Some(ns), origin: None, .. }))
+                if ns == "ns1.example.net"
+        ));
+        assert!(matches!(
+            parse(&["seer", "portfolio"]),
+            Ok(Some(Commands::Portfolio { file: None }))
+        ));
+        assert!(matches!(
+            parse(&["seer", "https-rr", "example.com"]),
+            Ok(Some(Commands::Svcb { .. }))
+        ));
+        // A capture is written, a verification is not.
+        assert!(parse(&["seer", "evidence", "b.json", "--verify", "-o", "x.json"]).is_err());
+        assert!(parse(&["seer", "report"]).is_err(), "at least one file");
     }
 
     #[test]
@@ -1805,6 +2269,8 @@ mod exit_code_tests {
                 lame,
                 warnings: vec![],
                 nameserver_addresses: vec![],
+                open_zone_transfer: vec![],
+                open_recursion: vec![],
             }))
         };
         let lame = || {
@@ -1839,6 +2305,37 @@ mod exit_code_tests {
     fn audit_exits_on_its_gate() {
         assert_eq!(exit_code(&audit(true)), 0);
         assert_eq!(exit_code(&audit(false)), 1);
+        // The estate has one gate over every host.
+        let estate = |passed: bool| {
+            let summary = seer_core::AuditSummary {
+                domain: "example.com".into(),
+                grade: None,
+                score: None,
+                passed,
+                complete: true,
+                critical: 0,
+                high: 0,
+                medium: 0,
+                low: 0,
+                info: 0,
+                findings: vec![],
+            };
+            Payload::Estate(Box::new(seer_core::EstateReport {
+                domain: "example.com".into(),
+                worst: None,
+                apex: summary,
+                hosts: vec![],
+                hosts_found: 0,
+                hosts_live: 0,
+                truncated: false,
+                findings: vec![],
+                complete: true,
+                passed,
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&estate(true)), 0);
+        assert_eq!(exit_code(&estate(false)), 1);
     }
 
     #[test]
