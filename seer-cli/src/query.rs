@@ -76,6 +76,8 @@ pub enum Query {
         record: bool,
     },
     Caa(String),
+    Blocklist(String),
+    Routing(String),
     Posture(String),
     Headers(String),
     Audit {
@@ -179,6 +181,7 @@ pub struct Clients {
     status: seer_core::StatusClient,
     avail: seer_core::AvailabilityChecker,
     ssl: seer_core::SslChecker,
+    routing: seer_core::RoutingChecker,
 }
 
 impl Clients {
@@ -192,6 +195,7 @@ impl Clients {
             status: seer_core::StatusClient::from_config(config),
             avail: seer_core::AvailabilityChecker::from_config(config),
             ssl: seer_core::SslChecker::from_config(config),
+            routing: seer_core::RoutingChecker::from_config(config),
         }
     }
 }
@@ -442,6 +446,21 @@ async fn run_query(
                     .then(|| crate::ops::no_baseline_note(&domain, record)),
                 ..Outcome::new(report)
             });
+        }
+        Query::Blocklist(domain) => {
+            let _spinner = spinner(format!("Checking blocklists for {}", domain));
+            Payload::Blocklist(Box::new(
+                seer_core::dnsbl::check_blocklists(
+                    &clients.dns,
+                    &domain,
+                    config.nameserver.as_deref(),
+                )
+                .await?,
+            ))
+        }
+        Query::Routing(domain) => {
+            let _spinner = spinner(format!("Looking up routing for {}", domain));
+            Payload::Routing(Box::new(clients.routing.check(&domain).await?))
         }
         Query::Caa(domain) => {
             let _spinner = spinner(format!("Looking up CAA policy for {}", domain));

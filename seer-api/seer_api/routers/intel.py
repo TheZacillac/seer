@@ -163,6 +163,32 @@ async def caa(request: Request, domain: Domain):
     return await as_http(run_seer(seer.caa, domain), "CAA lookup failed")
 
 
+# --- blocklist -----------------------------------------------------------
+
+blocklist_router = APIRouter()
+
+
+@blocklist_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def blocklist(request: Request, domain: Domain):
+    """DNS blocklist check for the domain, its web addresses and its mail
+    hosts. A list that refused the query is reported as unavailable."""
+    return await as_http(run_seer(seer.blocklist, domain), "Blocklist check failed")
+
+
+# --- routing -------------------------------------------------------------
+
+routing_router = APIRouter()
+
+
+@routing_router.get("/{domain}")
+@limiter.limit(MODERATE_LIMIT)
+async def routing(request: Request, domain: Domain):
+    """Origin AS, announced prefix and RPKI validity for the domain's web,
+    mail and nameserver addresses."""
+    return await as_http(run_seer(seer.routing, domain), "Routing lookup failed")
+
+
 # --- posture -------------------------------------------------------------
 
 posture_router = APIRouter()

@@ -129,6 +129,8 @@ _REST_TWINS = {
     "seer_delegation": (intel.delegation,),
     "seer_diff": (intel.diff,),
     "seer_caa": (intel.caa,),
+    "seer_blocklist": (intel.blocklist,),
+    "seer_routing": (intel.routing,),
     "seer_posture": (intel.posture,),
     "seer_headers": (intel.headers,),
     "seer_audit": (intel.audit,),

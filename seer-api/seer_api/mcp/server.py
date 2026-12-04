@@ -37,6 +37,7 @@ from .._contract import (
     HEAVY_LIMIT,
     MAX_BULK_DOMAINS,
     MAX_CONCURRENCY,
+    MODERATE_LIMIT,
     NAMESERVER_MAX_LENGTH,
     RECORD_TYPE_MAX_LENGTH,
     RECORD_TYPE_PATTERN,
@@ -645,6 +646,22 @@ _TOOLS: dict[str, _Tool] = {
         "including iodef incident contacts and a wildcard-vs-base consistency analysis.",
         _DOMAIN_SCHEMA,
         _single("caa"),
+    ),
+    "seer_blocklist": _Tool(
+        "Check a domain, its web addresses and its mail (MX) host addresses against DNS "
+        "blocklists (Spamhaus, SpamCop, Barracuda, SURBL, URIBL and others). Returns each "
+        "listing with the list and its return codes; a list that refused the query is "
+        "reported as unavailable, never as clean.",
+        _DOMAIN_SCHEMA,
+        _single("blocklist"),
+        MODERATE_LIMIT,
+    ),
+    "seer_routing": _Tool(
+        "Show who routes a domain: the origin AS, announced prefix and RPKI validity "
+        "(valid, invalid, not-found, unknown) of its web, mail and nameserver addresses.",
+        _DOMAIN_SCHEMA,
+        _single("routing"),
+        MODERATE_LIMIT,
     ),
     "seer_posture": _Tool(
         "Inspect a domain's email/DNS security posture: SPF, DMARC, MTA-STS, TLS-RPT, "

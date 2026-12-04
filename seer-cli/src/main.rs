@@ -369,6 +369,20 @@ enum Commands {
         #[arg(long)]
         record: bool,
     },
+    /// Check the domain, its web addresses and its mail hosts against DNS
+    /// blocklists (exit 1 when listed)
+    #[command(alias = "dnsbl")]
+    Blocklist {
+        /// Domain to check
+        domain: String,
+    },
+    /// Show who routes the domain: origin AS and RPKI validity of its web,
+    /// mail and nameserver addresses
+    #[command(alias = "asn")]
+    Routing {
+        /// Domain to look up
+        domain: String,
+    },
     /// Look up the CAA (Certification Authority Authorization) policy
     Caa {
         /// Domain to look up
@@ -769,6 +783,8 @@ async fn execute_command(
         Commands::Diff { domain_a, domain_b } => Query::Diff(domain_a, domain_b),
         Commands::Drift { domain, record } => Query::Drift { domain, record },
         Commands::Caa { domain } => Query::Caa(domain),
+        Commands::Blocklist { domain } => Query::Blocklist(domain),
+        Commands::Routing { domain } => Query::Routing(domain),
         Commands::Posture { domain } => Query::Posture(domain),
         Commands::Headers { domain } => Query::Headers(domain),
         Commands::Audit {
@@ -943,6 +959,8 @@ fn cli_spinner(query: &Query) -> bool {
             | Query::Audit { .. }
             | Query::Takeover { .. }
             | Query::Confusables(_)
+            | Query::Blocklist(_)
+            | Query::Routing(_)
             | Query::Diff(..)
             | Query::Doctor
             | Query::Delegation(_)
@@ -1024,6 +1042,8 @@ fn exit_code(payload: &Payload) -> i32 {
         Payload::Drift(d) => d.has_drift(),
         // Any confirmed or potential takeover is actionable.
         Payload::Takeover(t) => t.has_findings(),
+        // A list that refused the query is unknown, not a listing.
+        Payload::Blocklist(b) => b.listed,
         // Only ADDED names are material; removals and a first run pass.
         Payload::SubdomainBaselineDiff(d) => d.has_new_names(),
         // Only FAIL is fatal; WARN (degraded but usable) exits 0.
@@ -1759,6 +1779,20 @@ mod exit_code_tests {
         assert_eq!(exit_code(&takeover(0, 0)), 0);
         assert_eq!(exit_code(&takeover(1, 0)), 1);
         assert_eq!(exit_code(&takeover(0, 1)), 1);
+
+        let blocklist = |listed| {
+            Payload::Blocklist(Box::new(seer_core::BlocklistReport {
+                domain: "example.com".into(),
+                targets: vec![],
+                listings: vec![],
+                lists_checked: 9,
+                unavailable: vec![],
+                listed,
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&blocklist(false)), 0);
+        assert_eq!(exit_code(&blocklist(true)), 1);
     }
 
     #[test]

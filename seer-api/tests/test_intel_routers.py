@@ -28,6 +28,8 @@ import seer
         ("/dnssec/example.com", "dnssec", ("example.com",)),
         ("/delegation/example.com", "delegation", ("example.com",)),
         ("/caa/example.com", "caa", ("example.com",)),
+        ("/blocklist/example.com", "blocklist", ("example.com",)),
+        ("/routing/example.com", "routing", ("example.com",)),
         ("/posture/example.com", "posture", ("example.com",)),
         ("/headers/example.com", "headers", ("example.com",)),
         ("/audit/example.com", "audit", ("example.com",)),

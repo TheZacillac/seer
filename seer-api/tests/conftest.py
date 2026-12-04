@@ -62,6 +62,8 @@ def _install_seer_stub() -> None:
         "dnssec",
         "delegation",
         "caa",
+        "blocklist",
+        "routing",
         "posture",
         "headers",
         "audit",

@@ -178,6 +178,8 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
             Query::Drift { domain, record }
         }
         "caa" => Query::Caa(arg()?),
+        "blocklist" | "dnsbl" => Query::Blocklist(arg()?),
+        "routing" | "asn" => Query::Routing(arg()?),
         "posture" => Query::Posture(arg()?),
         "headers" => Query::Headers(arg()?),
         "audit" => Query::Audit {

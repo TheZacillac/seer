@@ -1431,7 +1431,10 @@ mod tests {
         );
         // SHA-1 only when no stronger digest is published beside it.
         let sha1 = ds(1, 13, 1, true, true);
-        assert_eq!(find(std::slice::from_ref(&sha1), &[], None, None), vec![Sha1Digest]);
+        assert_eq!(
+            find(std::slice::from_ref(&sha1), &[], None, None),
+            vec![Sha1Digest]
+        );
         assert!(find(&[sha1, ds(1, 13, 2, true, true)], &[], None, None).is_empty());
         assert_eq!(find(&sound, &[], nsec3(10), None), vec![Nsec3Iterations]);
 

@@ -783,6 +783,8 @@ def test_mcp_ssrf_guard_rejects_reserved():
         ("seer_availability", {"domain": "example.com"}, "availability"),
         ("seer_dnssec", {"domain": "example.com"}, "dnssec"),
         ("seer_caa", {"domain": "example.com"}, "caa"),
+        ("seer_blocklist", {"domain": "example.com"}, "blocklist"),
+        ("seer_routing", {"domain": "example.com"}, "routing"),
         ("seer_posture", {"domain": "example.com"}, "posture"),
         ("seer_headers", {"domain": "example.com"}, "headers"),
         ("seer_audit", {"domain": "example.com"}, "audit"),
@@ -1085,7 +1087,7 @@ def test_non_loopback_binds_still_refused_without_auth(monkeypatch, host):
 MOUNTED_PREFIXES = [
     "/lookup", "/whois", "/rdap", "/dns", "/propagation", "/status", "/ssl",
     "/availability", "/info", "/subdomains", "/dnssec", "/delegation",
-    "/diff", "/caa", "/posture", "/headers", "/audit", "/takeover",
+    "/diff", "/caa", "/blocklist", "/routing", "/posture", "/headers", "/audit", "/takeover",
     "/confusables", "/tld",
 ]
 

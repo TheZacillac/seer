@@ -317,6 +317,8 @@ static DNS_COMPARATOR: LazyLock<DnsComparator> = LazyLock::new(DnsComparator::ne
 static DNS_FOLLOWER: LazyLock<DnsFollower> = LazyLock::new(DnsFollower::new);
 static DOMAIN_DIFFER: LazyLock<DomainDiffer> = LazyLock::new(DomainDiffer::new);
 static AUDITOR: LazyLock<Auditor> = LazyLock::new(Auditor::new);
+static ROUTING_CHECKER: LazyLock<seer_core::RoutingChecker> =
+    LazyLock::new(seer_core::RoutingChecker::new);
 
 /// Validate that a host is safe to connect to (not a reserved/loopback/private IP).
 ///
@@ -440,6 +442,14 @@ call_fn! {
     /// registration. Returns the report as a dict; `passed` is the gate
     /// (graded, no critical finding).
     audit(domain: String) => AUDITOR.audit(&domain, seer_core::AuditOptions::default());
+    /// Check a domain, its web addresses and its mail hosts against DNS
+    /// blocklists. Returns the report as a dict; `listed` is true when any
+    /// list answered with a listing, and lists that refused the query are
+    /// in `unavailable`.
+    blocklist(domain: String) => seer_core::check_blocklists(&DNS_RESOLVER, &domain, None);
+    /// Origin AS, announced prefix and RPKI validity for a domain's web,
+    /// mail and nameserver addresses. Returns the report as a dict.
+    routing(domain: String) => ROUTING_CHECKER.check(&domain);
 }
 
 /// Look up RDAP data for an Autonomous System Number (0 to 4294967295).
@@ -1267,11 +1277,11 @@ mod _seer {
     #[pymodule_export]
     use super::{
         _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, all_tlds, audit,
-        availability, bulk_availability, bulk_dig, bulk_info, bulk_lookup, bulk_propagation,
+        availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup, bulk_propagation,
         bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message, confusables,
         contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
         error_status_table, headers, info, lookup, nameserver_target, normalize_host, posture,
-        propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip, record_types, ssl, status,
+        propagation, rdap_asn, routing, rdap_auto, rdap_domain, rdap_ip, record_types, ssl, status,
         subdomains, subdomains_classify, takeover, tld_info, validate_public_host, whois,
     };
 

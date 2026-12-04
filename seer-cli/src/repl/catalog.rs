@@ -114,6 +114,16 @@ pub const SECTIONS: &[Section] = &[
         commands: &[
             cmd("caa", "<domain>", "Look up CAA (cert authority) policy"),
             cmd(
+                "blocklist",
+                "<domain>",
+                "Check the domain and its mail hosts against DNS blocklists",
+            ),
+            cmd(
+                "routing",
+                "<domain>",
+                "Origin AS and RPKI validity of web, mail and NS addresses",
+            ),
+            cmd(
                 "posture",
                 "<domain>",
                 "Email/DNS posture (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE)",
