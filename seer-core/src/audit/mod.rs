@@ -20,6 +20,7 @@
 
 pub mod baseline;
 pub(crate) mod checks;
+mod export;
 pub mod finding;
 pub mod score;
 

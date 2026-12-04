@@ -101,6 +101,8 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
         FetchReq::Audit(d) => Query::Audit {
             baseline: None,
             record: false,
+            sarif: None,
+            junit: None,
             domain: d,
             fail_under: None,
         },

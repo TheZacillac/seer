@@ -187,6 +187,8 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
             fail_under: None,
             baseline: None,
             record: false,
+            sarif: None,
+            junit: None,
         },
         "takeover" => {
             let TakeoverArgs { domain, hosts } = parse_takeover_args(args)?;

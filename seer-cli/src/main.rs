@@ -426,6 +426,14 @@ enum Commands {
         /// (creates it on the first run)
         #[arg(long, requires = "baseline")]
         record: bool,
+        /// Also write the report as SARIF 2.1.0 to this file (for code
+        /// scanning); the normal output still goes to stdout
+        #[arg(long, value_name = "FILE")]
+        sarif: Option<std::path::PathBuf>,
+        /// Also write the report as JUnit XML to this file (for CI test
+        /// reports)
+        #[arg(long, value_name = "FILE")]
+        junit: Option<std::path::PathBuf>,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
     ///
@@ -792,11 +800,15 @@ async fn execute_command(
             fail_under,
             baseline,
             record,
+            sarif,
+            junit,
         } => Query::Audit {
             domain,
             fail_under,
             baseline,
             record,
+            sarif,
+            junit,
         },
         Commands::Takeover { domain, hosts } => Query::Takeover { domain, hosts },
         Commands::Confusables { domain } => Query::Confusables(domain),
@@ -1431,6 +1443,25 @@ mod feature_suite_cli_tests {
         };
         assert_eq!(baseline, Some(std::path::PathBuf::from("audit.json")));
         assert!(record);
+    }
+
+    #[test]
+    fn audit_takes_sarif_and_junit_export_paths() {
+        let cli = Cli::try_parse_from([
+            "seer",
+            "audit",
+            "example.com",
+            "--sarif",
+            "audit.sarif",
+            "--junit",
+            "audit.xml",
+        ])
+        .unwrap();
+        let Some(Commands::Audit { sarif, junit, .. }) = cli.command else {
+            panic!("expected Audit command");
+        };
+        assert_eq!(sarif, Some(std::path::PathBuf::from("audit.sarif")));
+        assert_eq!(junit, Some(std::path::PathBuf::from("audit.xml")));
     }
 
     #[test]

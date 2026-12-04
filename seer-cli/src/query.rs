@@ -87,6 +87,10 @@ pub enum Query {
         baseline: Option<std::path::PathBuf>,
         /// Write the fresh findings to `baseline` after reporting.
         record: bool,
+        /// Also write the report as SARIF to this file.
+        sarif: Option<std::path::PathBuf>,
+        /// Also write the report as JUnit XML to this file.
+        junit: Option<std::path::PathBuf>,
     },
     /// Non-empty `hosts` skips CT enumeration.
     Takeover {
@@ -209,6 +213,18 @@ where
     tokio::task::spawn_blocking(io).await.map_err(|e| {
         seer_core::SeerError::ConfigError(format!("audit baseline task failed: {e}"))
     })?
+}
+
+/// Writes an audit export (`--sarif`, `--junit`) off the async runtime. A
+/// file that cannot be written fails the command: CI would otherwise upload
+/// a stale or missing report.
+async fn write_export(path: std::path::PathBuf, text: String) -> seer_core::Result<()> {
+    baseline_io(move || {
+        std::fs::write(&path, text).map_err(|e| {
+            seer_core::SeerError::InvalidInput(format!("audit export {}: {e}", path.display()))
+        })
+    })
+    .await
 }
 
 /// Compares `report` with the baseline file at `path` and, with `record`,
@@ -489,6 +505,8 @@ async fn run_query(
             fail_under,
             baseline,
             record,
+            sarif,
+            junit,
         } => {
             let _spinner = spinner(format!("Auditing security posture of {}", domain));
             let mut report = seer_core::Auditor::from_config(config)
@@ -496,6 +514,15 @@ async fn run_query(
                 .await?;
             if let Some(path) = baseline {
                 report = apply_baseline(report, path, record).await?;
+            }
+            // After the baseline, so both files agree with the gate.
+            if let Some(path) = sarif {
+                let mut text = format!("{:#}", report.to_sarif());
+                text.push('\n');
+                write_export(path, text).await?;
+            }
+            if let Some(path) = junit {
+                write_export(path, report.to_junit()).await?;
             }
             Payload::Audit(Box::new(report))
         }
