@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-04
+
 ### Added
 - **`seer abuse <domain|url>`** lists who to report a domain to: the
   registrar's abuse contact and the abuse contacts of the networks behind
@@ -2806,7 +2808,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.61.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.62.0...HEAD
+[0.62.0]: https://github.com/TheZacillac/seer/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/TheZacillac/seer/compare/v0.60.0...v0.61.0
 [0.60.0]: https://github.com/TheZacillac/seer/compare/v0.59.0...v0.60.0
 [0.59.0]: https://github.com/TheZacillac/seer/compare/v0.58.0...v0.59.0
