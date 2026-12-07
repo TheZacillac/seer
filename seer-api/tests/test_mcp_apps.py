@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 
 import pytest
 from fastapi.testclient import TestClient
@@ -87,6 +88,12 @@ def test_resources_read_refuses_unknown_uris(uri):
     assert exc.value.code == INVALID_PARAMS
 
 
+def test_resource_templates_list_is_empty():
+    # Advertising `resources` invites `resources/templates/list` too; the
+    # views are fixed URIs, so the answer is an empty list, not -32601.
+    assert asyncio.run(server.list_ui_resource_templates()) == []
+
+
 def test_server_advertises_the_apps_extension():
     caps = server.mcp.get_capabilities()
     assert caps.extensions == {"io.modelcontextprotocol/ui": {}}
@@ -118,6 +125,31 @@ def test_view_never_parses_remote_text_as_html(audit_html, sink):
     # Every finding, evidence and reason string came from a registry, DNS
     # answer or web server: the view builds nodes and sets textContent only.
     assert sink not in audit_html
+
+
+def test_view_source_has_no_invisible_characters(audit_html):
+    # Bidi overrides, zero-width and other format characters are written as
+    # \u escapes: raw, they reorder the source in editors and can be
+    # stripped by tools without anyone noticing.
+    hidden = sorted(
+        {f"U+{ord(c):04X}" for c in audit_html if unicodedata.category(c) in ("Cf", "Zl", "Zp")}
+    )
+    assert hidden == []
+
+
+def test_view_strips_every_bidi_and_invisible_format_character(audit_html):
+    # The UNSAFE class must cover the bidi marks, embeddings, overrides and
+    # isolates, and the zero-width and invisible-operator characters.
+    unsafe = re.search(r"const UNSAFE = /\[(.*?)\]/g;", audit_html).group(1)
+    for needed in (
+        r"\u061c",
+        r"\u200b-\u200f",
+        r"\u202a-\u202e",
+        r"\u2060-\u2064",
+        r"\u2066-\u2069",
+        r"\ufeff",
+    ):
+        assert needed in unsafe, needed
 
 
 def test_view_loads_nothing_from_outside(audit_html):
@@ -191,6 +223,9 @@ def test_view_is_served_over_http(client):
     assert read["mimeType"] == "text/html;profile=mcp-app"
     assert read["_meta"] == {"ui": {"prefersBorder": True}}
     assert read["text"].lstrip().lower().startswith("<!doctype html>")
+
+    templates = rpc("resources/templates/list")
+    assert templates["result"]["resourceTemplates"] == []
 
     missing = rpc("resources/read", {"uri": "ui://seer/nope.html"})
     assert missing["error"]["code"] == INVALID_PARAMS

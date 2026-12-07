@@ -28,11 +28,13 @@ from mcp.types import (
     CallToolRequestParams,
     CallToolResult,
     ListResourcesResult,
+    ListResourceTemplatesResult,
     ListToolsResult,
     PaginatedRequestParams,
     ReadResourceRequestParams,
     ReadResourceResult,
     Resource,
+    ResourceTemplate,
     TextContent,
     TextResourceContents,
     Tool,
@@ -517,6 +519,13 @@ async def list_ui_resources() -> list[Resource]:
         )
         for uri, view in _UI_RESOURCES.items()
     ]
+
+
+async def list_ui_resource_templates() -> list[ResourceTemplate]:
+    """No templates: every view is a fixed URI. Answered anyway, because a
+    server that advertises `resources` is asked `resources/templates/list`
+    too, and "method not found" reads as a broken server."""
+    return []
 
 
 async def read_ui_resource(uri: str) -> ReadResourceResult:
@@ -1158,6 +1167,12 @@ async def _handle_list_resources(
     return ListResourcesResult(resources=await list_ui_resources())
 
 
+async def _handle_list_resource_templates(
+    _ctx: ServerRequestContext[Any], _params: PaginatedRequestParams | None
+) -> ListResourceTemplatesResult:
+    return ListResourceTemplatesResult(resource_templates=await list_ui_resource_templates())
+
+
 async def _handle_read_resource(
     _ctx: ServerRequestContext[Any], params: ReadResourceRequestParams
 ) -> ReadResourceResult:
@@ -1167,6 +1182,9 @@ async def _handle_read_resource(
 mcp.add_request_handler("tools/list", PaginatedRequestParams, _handle_list_tools)
 mcp.add_request_handler("tools/call", CallToolRequestParams, _handle_call_tool)
 mcp.add_request_handler("resources/list", PaginatedRequestParams, _handle_list_resources)
+mcp.add_request_handler(
+    "resources/templates/list", PaginatedRequestParams, _handle_list_resource_templates
+)
 mcp.add_request_handler("resources/read", ReadResourceRequestParams, _handle_read_resource)
 # Advertised under `capabilities.extensions` (SEP-2133), with no settings: the
 # views are found through the tools' `_meta`.

@@ -260,9 +260,12 @@ const SEVERITY_TONE = {
 
 // --- Safe text ---------------------------------------------------------------
 
-// C0/C1 controls (keeping tab and newline) and the bidi and zero-width
-// formatting characters that can reorder or hide text.
-const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g;
+// C0/C1 controls (keeping tab and newline) and the formatting characters
+// that can reorder or hide text: the Arabic letter mark, zero-width space,
+// joiners and LRM/RLM, the bidi embeddings and overrides, word joiner and
+// invisible operators, the bidi isolates, and the BOM. Written as escapes:
+// raw, they would reorder this source in an editor.
+const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 
 /** One line of remote text: no controls, no line breaks. */
 function line(value) {
@@ -301,10 +304,22 @@ function post(message) {
   window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
 }
 
-function request(method, params) {
+// How long the host gets to answer ui/initialize before the view gives up.
+const INITIALIZE_TIMEOUT_MS = 10000;
+
+/** Send a request; `timeoutMs` (optional) rejects it if the host never answers. */
+function request(method, params, timeoutMs) {
   const id = nextId++;
   post({ id, method, params });
-  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    if (timeoutMs) {
+      setTimeout(() => {
+        if (!pending.delete(id)) return;
+        reject(new Error("the host did not answer."));
+      }, timeoutMs);
+    }
+  });
 }
 
 function notify(method, params) {
@@ -397,7 +412,7 @@ async function connect() {
       appInfo: { name: "seer-audit", version: "1" },
       appCapabilities: {},
       protocolVersion: "2026-01-26",
-    });
+    }, INITIALIZE_TIMEOUT_MS);
     applyHostContext(result && result.hostContext);
     notify("ui/notifications/initialized", {});
   } catch (err) {
@@ -451,7 +466,10 @@ function show(outcome) {
 }
 
 async function runAgain() {
-  const args = { ...(state.args || {}), domain: state.report ? state.report.domain : state.args && state.args.domain };
+  // Without the original arguments a re-run would use the defaults, which can
+  // widen it (only/skip dropped, third_party back on): the button is disabled.
+  if (!state.args) return;
+  const args = { ...state.args, domain: state.report ? state.report.domain : state.args.domain };
   if (!args.domain) return;
   args.format = "json";
   state.running = true;
@@ -542,7 +560,8 @@ function renderHeader(report) {
         incomplete ? el("span", { class: "alert" }, ` ${plural(incomplete, "check", "checks")} could not run.`) : null)),
     el("button", {
       class: "action",
-      disabled: state.running,
+      disabled: state.running || !state.args,
+      title: state.args ? undefined : "The host did not pass this audit's options, so it cannot be re-run here.",
       on: { click: runAgain },
     }, state.running ? el("span", { class: "spin" }, "Running…") : "Run again"));
 }
@@ -618,7 +637,8 @@ function renderFindings(report) {
   return el("section", { class: "findings" },
     el("div", { class: "bar" },
       el("h2", {}, `${heading} (${shown.length})`),
-      SEVERITIES.filter((s) => counts[s] > 0).map((s) => el("button", {
+      // The selected chip stays even at 0, so a filter is never active unseen.
+      SEVERITIES.filter((s) => counts[s] > 0 || state.severity === s).map((s) => el("button", {
         class: `chip ${SEVERITY_TONE[s]}`,
         "aria-pressed": state.severity === s ? "true" : "false",
         on: { click: () => { state.severity = state.severity === s ? null : s; render(); } },

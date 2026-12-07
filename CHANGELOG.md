@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every grade on Seer's letter bands, findings filterable by category and
   severity with their evidence and fixes, an "Ask about this" button that
   puts a question in the chat, and "Run again". The MCP server now answers
-  `resources/list` and `resources/read`. Other hosts still get the same text
-  result.
+  `resources/list`, `resources/templates/list` (empty) and `resources/read`.
+  Other hosts still get the same text result.
 
 ### Fixed
 - **`seer-mcp` answers every request a stdio client sent before closing
