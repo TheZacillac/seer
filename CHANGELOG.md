@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Interactive audit report in MCP Apps hosts.** `seer_audit` now names an
+  MCP Apps view (`ui://seer/audit.html`). Hosts that support the
+  `io.modelcontextprotocol/ui` extension show the audit as a report card:
+  every grade on Seer's letter bands, findings filterable by category and
+  severity with their evidence and fixes, an "Ask about this" button that
+  puts a question in the chat, and "Run again". The MCP server now answers
+  `resources/list` and `resources/read`. Other hosts still get the same text
+  result.
+
 ## [0.62.0] - 2026-12-04
 
 ### Added

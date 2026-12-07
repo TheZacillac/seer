@@ -1,8 +1,10 @@
 """MCP server implementation for Seer domain utilities.
 
 Each tool is one entry in the ``_TOOLS`` registry: the description and input
-schema ``tools/list`` serves, the handler ``tools/call`` dispatches to, and
-its optional per-tool rate limit.
+schema ``tools/list`` serves, the handler ``tools/call`` dispatches to, its
+optional per-tool rate limit, and the MCP Apps view (if any) a host renders
+its result in. The views are the ``_UI_RESOURCES`` table, served by
+``resources/list`` and ``resources/read``; their HTML lives in ``ui/``.
 """
 
 import asyncio
@@ -11,19 +13,28 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from importlib.resources import files
 from typing import Any
 
 from limits import parse as _parse_rate_limit
 from limits.storage import storage_from_string as _rate_storage_from_string
 from limits.strategies import MovingWindowRateLimiter
 from mcp.server import Server, ServerRequestContext
+from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID
 from mcp.server.stdio import stdio_server
+from mcp.shared.exceptions import MCPError
 from mcp.types import (
+    INVALID_PARAMS,
     CallToolRequestParams,
     CallToolResult,
+    ListResourcesResult,
     ListToolsResult,
     PaginatedRequestParams,
+    ReadResourceRequestParams,
+    ReadResourceResult,
+    Resource,
     TextContent,
+    TextResourceContents,
     Tool,
     ToolAnnotations,
 )
@@ -440,6 +451,88 @@ _RECORD_TYPE = {"type": "string", "description": _RECORD_TYPE_DESC, "default": "
 _DOMAIN_SCHEMA = _object("domain", domain=_string("Domain name (e.g., 'example.com')"))
 
 
+# --- MCP Apps views -------------------------------------------------------------
+# MCP Apps (the `io.modelcontextprotocol/ui` extension) lets a host render a
+# tool's result in an interactive view: the tool names a `ui://` resource in
+# `_meta.ui.resourceUri`, the host reads it with `resources/read` and shows
+# the HTML in a sandboxed iframe, then hands it the tool's arguments and
+# result over postMessage. The view can call tools back through the host.
+#
+# A host without Apps support ignores the `_meta` and shows the text result,
+# which is unchanged: the view reads that same text (untrusted-data marker,
+# then compact JSON). No `structuredContent` is sent. Over the stateless /mcp
+# transport the server cannot see which clients negotiated Apps, and a client
+# that showed the model `structuredContent` in place of the text would drop
+# the untrusted-data marker.
+#
+# Each view is one self-contained HTML file under `ui/`: no outside scripts,
+# styles, fonts or connections, so the spec's default CSP (no `csp` key) is
+# all it needs. Remote text reaches the page as textContent only; the view
+# never parses it as HTML.
+
+
+@dataclass(frozen=True)
+class _UiResource:
+    name: str
+    description: str
+    # File name under seer_api/mcp/ui/.
+    file: str
+
+
+_AUDIT_VIEW = "ui://seer/audit.html"
+
+# One row per view. A tool binds one with `_Tool.ui`; tests check that every
+# binding names a row here and every row is bound.
+_UI_RESOURCES: dict[str, _UiResource] = {
+    _AUDIT_VIEW: _UiResource(
+        "Seer audit report",
+        "Interactive report card for seer_audit: overall and per-category grades, "
+        "findings filterable by category and severity with evidence and fixes, "
+        "incomplete checks, and a re-run button.",
+        "audit.html",
+    ),
+}
+
+# Read once at import: a view missing from the installed package fails the
+# server at startup, not at the first `resources/read`.
+_UI_HTML: dict[str, str] = {
+    uri: files(__package__).joinpath("ui", view.file).read_text(encoding="utf-8")
+    for uri, view in _UI_RESOURCES.items()
+}
+
+# `_meta.ui` of every view's `resources/read` contents. `prefersBorder`: the
+# host draws the frame; the view draws no outer border of its own.
+_UI_RESOURCE_META = {"ui": {"prefersBorder": True}}
+
+
+async def list_ui_resources() -> list[Resource]:
+    """The `ui://` views, for `resources/list`."""
+    return [
+        Resource(
+            uri=uri,
+            name=view.name,
+            description=view.description,
+            mime_type=APP_MIME_TYPE,
+        )
+        for uri, view in _UI_RESOURCES.items()
+    ]
+
+
+async def read_ui_resource(uri: str) -> ReadResourceResult:
+    """One view's HTML, for `resources/read`. Only the URIs in
+    ``_UI_RESOURCES`` are served; anything else is INVALID_PARAMS."""
+    html = _UI_HTML.get(uri)
+    if html is None:
+        raise MCPError(code=INVALID_PARAMS, message="Unknown resource", data={"uri": uri})
+    return ReadResourceResult(
+        contents=[
+            TextResourceContents(
+                uri=uri, mime_type=APP_MIME_TYPE, text=html, meta=_UI_RESOURCE_META
+            )
+        ]
+    )
+
+
 # --- Registry -----------------------------------------------------------------
 
 
@@ -467,6 +560,9 @@ class _Tool:
     rate_limit: str | None = None
     # False for a tool answered from embedded data (sent as `_LOCAL`).
     open_world: bool = True
+    # The `ui://` view (a `_UI_RESOURCES` key) an MCP Apps host renders the
+    # result in; None = text only.
+    ui: str | None = None
 
 
 _TOOLS: dict[str, _Tool] = {
@@ -786,6 +882,7 @@ _TOOLS: dict[str, _Tool] = {
         ),
         _audit,
         HEAVY_LIMIT,
+        ui=_AUDIT_VIEW,
     ),
     "seer_takeover": _Tool(
         "Scan a domain's subdomains for takeover exposure. Enumerates via Certificate "
@@ -859,6 +956,15 @@ _TOOLS: dict[str, _Tool] = {
 }
 
 
+def _tool_meta(tool: _Tool) -> dict[str, Any] | None:
+    """A tool's `_meta`: its view, when it has one. The flat `ui/resourceUri`
+    key is the spec's deprecated spelling, sent alongside (as the reference
+    SDK does) for hosts that read only that one."""
+    if tool.ui is None:
+        return None
+    return {"ui": {"resourceUri": tool.ui}, "ui/resourceUri": tool.ui}
+
+
 async def list_tools() -> list[Tool]:
     """List available Seer tools."""
     return [
@@ -867,6 +973,7 @@ async def list_tools() -> list[Tool]:
             description=tool.description,
             inputSchema=tool.input_schema,
             annotations=_REMOTE if tool.open_world else _LOCAL,
+            meta=_tool_meta(tool),
         )
         for name, tool in _TOOLS.items()
     ]
@@ -1044,8 +1151,25 @@ async def _handle_call_tool(
     return CallToolResult(content=result)
 
 
+async def _handle_list_resources(
+    _ctx: ServerRequestContext[Any], _params: PaginatedRequestParams | None
+) -> ListResourcesResult:
+    return ListResourcesResult(resources=await list_ui_resources())
+
+
+async def _handle_read_resource(
+    _ctx: ServerRequestContext[Any], params: ReadResourceRequestParams
+) -> ReadResourceResult:
+    return await read_ui_resource(str(params.uri))
+
+
 mcp.add_request_handler("tools/list", PaginatedRequestParams, _handle_list_tools)
 mcp.add_request_handler("tools/call", CallToolRequestParams, _handle_call_tool)
+mcp.add_request_handler("resources/list", PaginatedRequestParams, _handle_list_resources)
+mcp.add_request_handler("resources/read", ReadResourceRequestParams, _handle_read_resource)
+# Advertised under `capabilities.extensions` (SEP-2133), with no settings: the
+# views are found through the tools' `_meta`.
+mcp.extensions[EXTENSION_ID] = {}
 
 
 async def main():
