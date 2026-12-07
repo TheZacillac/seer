@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "seer-cli"
-version = "0.62.0"
+version = "0.63.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "seer-core"
-version = "0.62.0"
+version = "0.63.0"
 dependencies = [
  "base64 0.23.1",
  "colored",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "seer-py"
-version = "0.62.0"
+version = "0.63.0"
 dependencies = [
  "pyo3",
  "pyo3-log",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "seer-server"
-version = "0.62.0"
+version = "0.63.0"
 dependencies = [
  "axum",
  "getrandom 0.4.3",
