@@ -35,3 +35,13 @@ def test_env_int_non_integer_raises_clear_runtime_error(monkeypatch):
 def test_env_int_clamps_below_min_value(monkeypatch):
     monkeypatch.setenv("SEER_TEST_INT", "0")
     assert env_int("SEER_TEST_INT", 7, min_value=1) == 1
+
+
+def test_env_int_clamps_above_max_value(monkeypatch):
+    monkeypatch.setenv("SEER_TEST_INT", "1000")
+    assert env_int("SEER_TEST_INT", 7, max_value=300) == 300
+
+
+def test_env_int_keeps_values_inside_both_bounds(monkeypatch):
+    monkeypatch.setenv("SEER_TEST_INT", "42")
+    assert env_int("SEER_TEST_INT", 7, min_value=0, max_value=300) == 42
