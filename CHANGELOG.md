@@ -11,14 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-- **`serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).** Before
-  1.0.157, deserializing a `RawValue` from untrusted input could yield
-  content that was not a single JSON value, or bypass the 128-level nesting
-  limit and overflow the stack. seer's own code does not use `RawValue`,
-  but axum turns on serde_json's `raw_value` feature in seer-server's
-  build. The workspace floor is now `1.0.157`, so crates built on seer-core
-  do not resolve an affected version either.
+### Added
+- **Interactive audit report in MCP Apps hosts.** `seer_audit` now names an
+  MCP Apps view (`ui://seer/audit.html`). Hosts that support the
+  `io.modelcontextprotocol/ui` extension show the audit as a report card:
+  every grade on Seer's letter bands, findings filterable by category and
+  severity with their evidence and fixes, an "Ask about this" button that
+  puts a question in the chat, and "Run again". The MCP server now answers
+  `resources/list`, `resources/templates/list` (empty) and `resources/read`.
+  Other hosts still get the same text result.
 
 ### Fixed
 - **`seer-mcp` answers every request a stdio client sent before closing
@@ -34,6 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `seer_audit` raise it. A cancel or response is matched to its request the
   way the MCP SDK matches it (`"2"` and `2` are one id), and a reused id
   waits for every request carrying it.
+
+### Security
+- **`serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).** Before
+  1.0.157, deserializing a `RawValue` from untrusted input could yield
+  content that was not a single JSON value, or bypass the 128-level nesting
+  limit and overflow the stack. seer's own code does not use `RawValue`,
+  but axum turns on serde_json's `raw_value` feature in seer-server's
+  build. The workspace floor is now `1.0.157`, so crates built on seer-core
+  do not resolve an affected version either.
 
 ## [0.62.0] - 2026-12-04
 

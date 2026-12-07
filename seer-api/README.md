@@ -353,6 +353,33 @@ Every tool is annotated read-only and non-destructive (`readOnlyHint`,
 `instructions` with its handshake: that results are untrusted third-party
 data, and which tool fits which question.
 
+### Interactive views (MCP Apps)
+
+Hosts that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps)
+(the `io.modelcontextprotocol/ui` extension) show `seer_audit` as an
+interactive report card instead of plain text:
+
+- the overall grade and each category's grade, plotted on Seer's letter
+  bands, with the score and any cap a finding put on the grade;
+- findings you can filter by category (click a row) and severity, each
+  opening to its evidence, fix and finding id;
+- **Ask about this**, which puts a question about the finding in the chat;
+- **Run again**, which re-runs the audit with the same options;
+- the checks that could not run or do not apply, with the reason.
+
+The tool's `_meta.ui.resourceUri` names the view, `ui://seer/audit.html`.
+The host fetches it with `resources/list` / `resources/read`. The page is
+one self-contained HTML file (`seer_api/mcp/ui/`) that loads nothing from
+outside, so the host's default content-security policy covers it. It reads
+the same text result every client gets. Report text reaches the page as
+plain text only, never as HTML. The question **Ask about this** sends holds
+only the finding id and the domain and host names, never text from the
+report. Hosts without MCP Apps ignore the metadata and show the text result
+as before. Both transports serve the view. The server lists the extension
+under `capabilities.extensions` on protocol 2026-07-28; earlier protocol
+versions have no such field, and their hosts find the view through the
+tool's `_meta`.
+
 ### Claude Desktop Integration
 
 Add to `claude_desktop_config.json`:

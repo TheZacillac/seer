@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer audit</title>
+<!--
+  MCP Apps view for seer_audit (ui://seer/audit.html).
+
+  The host renders this page in a sandboxed iframe and talks to it over
+  postMessage (JSON-RPC 2.0, the io.modelcontextprotocol/ui protocol). The
+  page reads the tool's text result (the untrusted-data marker line, then
+  the report as JSON) and draws it. Every string in the report came from a
+  registry, a DNS answer or a web server: it reaches the page through
+  textContent only, after control and bidi characters are stripped.
+
+  Self-contained on purpose: no outside scripts, styles, fonts or
+  connections, so the host's default CSP is all it needs.
+-->
+<style>
+:root {
+  color-scheme: light dark;
+  --color-background-primary: light-dark(#ffffff, #1c1e22);
+  --color-background-secondary: light-dark(#f3f4f6, #26292e);
+  --color-text-primary: light-dark(#17191c, #eceef1);
+  --color-text-secondary: light-dark(#596069, #a4abb5);
+  --color-text-tertiary: light-dark(#80868f, #7c838d);
+  --color-border-primary: light-dark(#d5d8dd, #3a3e45);
+  --color-border-secondary: light-dark(#e6e8eb, #2f3238);
+  --color-text-danger: light-dark(#b42318, #f97066);
+  --color-text-warning: light-dark(#a15c07, #fdb022);
+  --color-text-success: light-dark(#067647, #47cd89);
+  --color-text-info: light-dark(#175cd3, #84adff);
+  --color-ring-primary: light-dark(#175cd3, #84adff);
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-text-sm-size: 13px;
+  --font-text-md-size: 14px;
+  --border-radius-sm: 6px;
+  --border-radius-md: 8px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--color-background-primary);
+  color: var(--color-text-primary);
+  font: var(--font-text-md-size)/1.5 var(--font-sans);
+  padding: 18px 20px 20px;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--color-ring-primary);
+  outline-offset: 2px;
+}
+button:disabled { cursor: default; opacity: 0.6; }
+.danger { --tone: var(--color-text-danger); }
+.warning { --tone: var(--color-text-warning); }
+.success { --tone: var(--color-text-success); }
+.info { --tone: var(--color-text-info); }
+.muted { --tone: var(--color-text-tertiary); }
+
+/* Header: the overall letter is the heading's anchor. */
+.head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 4px 16px;
+  align-items: center;
+}
+.letter {
+  font-size: 56px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  color: var(--tone);
+  min-width: 1.1em;
+  text-align: center;
+}
+.letter.none { font-size: 22px; font-weight: 600; color: var(--color-text-secondary); }
+h1 {
+  font-size: 18px;
+  font-weight: 650;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.summary { margin: 2px 0 0; color: var(--color-text-secondary); }
+.summary .alert { color: var(--color-text-warning); }
+.action {
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-background-primary);
+  border-radius: var(--border-radius-sm);
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+.action:hover:not(:disabled) { background: var(--color-background-secondary); }
+
+/* The grade ladder: every score on one axis of Seer's letter bands. */
+.ladder { margin: 22px 0 6px; }
+.row {
+  display: grid;
+  grid-template-columns: 7.5em 1fr 2.6em;
+  align-items: center;
+  gap: 12px;
+  min-height: 26px;
+  width: 100%;
+  border: 0;
+  background: none;
+  padding: 0;
+  text-align: left;
+  border-radius: var(--border-radius-sm);
+}
+button.row:hover .track { background: var(--color-background-secondary); }
+.row.picked .name { font-weight: 650; }
+.row.picked .track { box-shadow: inset 0 0 0 1px var(--color-border-primary); }
+.name { color: var(--color-text-secondary); }
+.row.overall .name { color: var(--color-text-primary); font-weight: 650; }
+.track {
+  position: relative;
+  height: 14px;
+  border-radius: 7px;
+}
+.bands {
+  display: flex;
+  height: 100%;
+  border-radius: 7px;
+  overflow: hidden;
+}
+.bands span { height: 100%; background: color-mix(in srgb, var(--tone) 14%, transparent); }
+.bands span + span { border-left: 1px solid var(--color-background-primary); }
+.dot {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--tone);
+  border: 2px solid var(--color-background-primary);
+}
+.row.overall .dot { width: 16px; height: 16px; margin: -8px 0 0 -8px; }
+.state { color: var(--color-text-tertiary); font-size: var(--font-text-sm-size); padding-left: 2px; }
+.grade { font-weight: 700; color: var(--tone); text-align: right; }
+.scale {
+  display: grid;
+  grid-template-columns: 7.5em 1fr 2.6em;
+  gap: 12px;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+}
+.scale div { display: flex; }
+.scale span { text-align: center; }
+
+/* Findings */
+.findings { margin-top: 18px; border-top: 1px solid var(--color-border-secondary); padding-top: 14px; }
+.bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+h2 { font-size: 15px; font-weight: 650; margin: 0 6px 0 0; }
+.chip {
+  border: 1px solid var(--color-border-secondary);
+  background: none;
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: var(--font-text-sm-size);
+  color: var(--color-text-secondary);
+}
+.chip[aria-pressed="true"] {
+  border-color: var(--tone, var(--color-text-primary));
+  color: var(--tone, var(--color-text-primary));
+  font-weight: 600;
+}
+.clear { border: 0; background: none; padding: 1px 4px; color: var(--color-text-info); font-size: var(--font-text-sm-size); }
+ul { list-style: none; margin: 10px 0 0; padding: 0; }
+li + li { border-top: 1px solid var(--color-border-secondary); }
+.findings summary {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 4.6em 1fr auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 2px;
+  cursor: pointer;
+}
+.findings summary::-webkit-details-marker { display: none; }
+.sev {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--tone);
+}
+.title { overflow-wrap: anywhere; }
+.where { color: var(--color-text-tertiary); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.body { padding: 0 2px 12px calc(4.6em + 12px); }
+.body p { margin: 0 0 8px; }
+.body .label { color: var(--color-text-secondary); }
+pre {
+  margin: 4px 0 10px;
+  padding: 8px 10px;
+  background: var(--color-background-secondary);
+  border-radius: var(--border-radius-sm);
+  font: 12px/1.45 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 14em;
+  overflow: auto;
+}
+.id { font: 12px var(--font-mono); color: var(--color-text-tertiary); }
+.ask { margin-top: 2px; }
+.empty { color: var(--color-text-secondary); padding: 10px 2px; margin: 0; }
+.skipped { margin-top: 14px; color: var(--color-text-secondary); }
+.skipped summary { cursor: pointer; padding: 4px 0; }
+.skipped li { padding: 4px 0; display: grid; grid-template-columns: minmax(9em, auto) 1fr; gap: 10px; }
+.skipped li + li { border: 0; }
+.notice {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--border-radius-sm);
+  background: color-mix(in srgb, var(--color-text-danger) 10%, transparent);
+  color: var(--color-text-danger);
+}
+.waiting { color: var(--color-text-secondary); margin: 0; }
+.spin { display: inline-block; animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+@media (max-width: 480px) {
+  body { padding: 14px; }
+  .row, .scale { grid-template-columns: 6em 1fr 2.4em; gap: 8px; }
+  .letter { font-size: 44px; }
+  .head { grid-template-columns: auto 1fr; }
+  .head .action { grid-column: 1 / -1; justify-self: start; }
+  .findings summary { grid-template-columns: 4.6em 1fr; }
+  .where { grid-column: 2; text-align: left; }
+  .body { padding-left: 2px; }
+}
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"><p class="waiting">Waiting for the audit…</p></main>
+<script>
+"use strict";
+
+// --- Constants ---------------------------------------------------------------
+
+const TOOL = "seer_audit";
+// The first line of every Seer tool result (UNTRUSTED_PREAMBLE in server.py).
+const PREAMBLE = "[TOOL RESULT";
+// Seer's letter bands (grade::Letter::from_score), lowest first.
+const BANDS = [
+  ["F", 0, 30], ["E", 30, 50], ["D", 50, 65], ["C", 65, 75],
+  ["B", 75, 85], ["A", 85, 95], ["A+", 95, 100],
+];
+const CATEGORIES = {
+  email: "Email", web: "Web", tls: "TLS", dns: "DNS",
+  takeover: "Takeover", registration: "Registration",
+};
+const SEVERITIES = ["critical", "high", "medium", "low", "info"];
+const SEVERITY_TONE = {
+  critical: "danger", high: "danger", medium: "warning", low: "info", info: "muted",
+};
+
+// --- Safe text ---------------------------------------------------------------
+
+// C0/C1 controls (keeping tab and newline) and the formatting characters
+// that can reorder or hide text: the Arabic letter mark, zero-width space,
+// joiners and LRM/RLM, the bidi embeddings and overrides, word joiner and
+// invisible operators, the bidi isolates, and the BOM. Written as escapes:
+// raw, they would reorder this source in an editor.
+const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/** One line of remote text: no controls, no line breaks. */
+function line(value) {
+  return String(value ?? "").replace(UNSAFE, "").replace(/\s+/g, " ").trim();
+}
+
+/** A block of remote text (evidence): line breaks kept. */
+function block(value) {
+  return String(value ?? "").replace(/\r\n?/g, "\n").replace(UNSAFE, "").trim();
+}
+
+/** Build an element. Strings become text nodes, never markup. */
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key === "style") Object.assign(node.style, value);
+    else if (key === "on") for (const [type, fn] of Object.entries(value)) node.addEventListener(type, fn);
+    else if (key.startsWith("aria-") || key === "role" || key === "tabindex") node.setAttribute(key, String(value));
+    else node[key] = value;
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+// --- Host connection (JSON-RPC over postMessage) -----------------------------
+
+let nextId = 1;
+const pending = new Map();
+
+function post(message) {
+  window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+}
+
+// How long the host gets to answer ui/initialize before the view gives up.
+const INITIALIZE_TIMEOUT_MS = 10000;
+
+/** Send a request; `timeoutMs` (optional) rejects it if the host never answers. */
+function request(method, params, timeoutMs) {
+  const id = nextId++;
+  post({ id, method, params });
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    if (timeoutMs) {
+      setTimeout(() => {
+        if (!pending.delete(id)) return;
+        reject(new Error("the host did not answer."));
+      }, timeoutMs);
+    }
+  });
+}
+
+function notify(method, params) {
+  post({ method, params });
+}
+
+window.addEventListener("message", (event) => {
+  // Only the host may talk to the view.
+  if (event.source !== window.parent) return;
+  const msg = event.data;
+  if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+  if (msg.method === undefined && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) reject(new Error(line(msg.error.message) || "The host refused the request."));
+    else resolve(msg.result);
+    return;
+  }
+  if (typeof msg.method !== "string") return;
+  if (msg.id !== undefined) {
+    // Requests from the host.
+    if (msg.method === "ping" || msg.method === "ui/resource-teardown") {
+      post({ id: msg.id, result: {} });
+    } else {
+      post({ id: msg.id, error: { code: -32601, message: "Method not found" } });
+    }
+    return;
+  }
+  const params = msg.params || {};
+  switch (msg.method) {
+    case "ui/notifications/tool-input":
+      state.args = params.arguments && typeof params.arguments === "object" ? params.arguments : null;
+      render();
+      break;
+    case "ui/notifications/tool-result":
+      show(read(params));
+      break;
+    case "ui/notifications/tool-cancelled":
+      if (!state.report) show({ problem: "The audit was cancelled before it finished." });
+      break;
+    case "ui/notifications/host-context-changed":
+      applyHostContext(params);
+      break;
+  }
+});
+
+function applyHostContext(context) {
+  if (!context || typeof context !== "object") return;
+  const root = document.documentElement;
+  if (context.theme === "light" || context.theme === "dark") root.style.colorScheme = context.theme;
+  const vars = context.styles && context.styles.variables;
+  if (vars && typeof vars === "object") {
+    for (const [name, value] of Object.entries(vars)) {
+      if (name.startsWith("--") && typeof value === "string") root.style.setProperty(name, value);
+    }
+  }
+}
+
+// Report the content height so the host can size the frame.
+function watchSize() {
+  let scheduled = false;
+  let last = "";
+  const send = () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      const html = document.documentElement;
+      const before = html.style.height;
+      html.style.height = "max-content";
+      const height = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = before;
+      const width = Math.ceil(window.innerWidth);
+      if (`${width}x${height}` !== last) {
+        last = `${width}x${height}`;
+        notify("ui/notifications/size-changed", { width, height });
+      }
+    });
+  };
+  send();
+  const observer = new ResizeObserver(send);
+  observer.observe(document.documentElement);
+  observer.observe(document.body);
+}
+
+async function connect() {
+  try {
+    const result = await request("ui/initialize", {
+      appInfo: { name: "seer-audit", version: "1" },
+      appCapabilities: {},
+      protocolVersion: "2026-01-26",
+    }, INITIALIZE_TIMEOUT_MS);
+    applyHostContext(result && result.hostContext);
+    notify("ui/notifications/initialized", {});
+  } catch (err) {
+    show({ problem: "The host did not start this view: " + err.message });
+  }
+  watchSize();
+}
+
+// --- Reading results ---------------------------------------------------------
+
+function isReport(value) {
+  return value && typeof value === "object" && typeof value.domain === "string"
+    && Array.isArray(value.categories) && Array.isArray(value.findings) && Array.isArray(value.runs);
+}
+
+/** A CallToolResult as {report} or {problem}. */
+function read(result) {
+  const content = Array.isArray(result && result.content) ? result.content : [];
+  const first = content.find((c) => c && c.type === "text" && typeof c.text === "string");
+  let text = first ? first.text : "";
+  if (text.startsWith(PREAMBLE)) text = text.slice(text.indexOf("\n") + 1);
+  if (result && result.isError) return { problem: line(text) || "The audit failed." };
+  try {
+    const report = JSON.parse(text);
+    if (isReport(report)) return { report };
+  } catch (_) { /* not JSON: SARIF or JUnit was asked for */ }
+  return { problem: "This result is not a JSON audit report (SARIF or JUnit was asked for), so there is nothing to draw here." };
+}
+
+// --- State and actions -------------------------------------------------------
+
+const state = {
+  args: null,      // the tool call's arguments
+  report: null,
+  problem: null,   // shown in place of a report, or above one after a failed re-run
+  running: false,
+  category: null,  // finding filters
+  severity: null,
+  asked: new Map(),  // finding key -> "sent" | error text
+  open: new Set(),   // keys of the expanded findings, kept across re-renders
+};
+
+function show(outcome) {
+  if (outcome.report) {
+    state.report = outcome.report;
+    state.problem = null;
+  } else {
+    state.problem = outcome.problem;
+  }
+  render();
+}
+
+async function runAgain() {
+  // Without the original arguments a re-run would use the defaults, which can
+  // widen it (only/skip dropped, third_party back on): the button is disabled.
+  if (!state.args) return;
+  const args = { ...state.args, domain: state.report ? state.report.domain : state.args.domain };
+  if (!args.domain) return;
+  args.format = "json";
+  state.running = true;
+  state.problem = null;
+  render();
+  try {
+    show(read(await request("tools/call", { name: TOOL, arguments: args })));
+  } catch (err) {
+    show({ problem: "The audit could not run again: " + err.message });
+  } finally {
+    state.running = false;
+    render();
+  }
+}
+
+// A finding id (`email.dmarc.missing`) or a host name, and nothing else.
+const TOKEN = /^[a-z0-9][a-z0-9._-]{0,252}$/i;
+
+/** The question sent to the chat as the user's own message. It carries only
+ *  values Seer controls: the finding id (a fixed string in seer-core) and
+ *  names that pass TOKEN. Never the title or evidence: remote text must not
+ *  reach the model with the user's authority. The model reads the details
+ *  from the tool result it already has. */
+function question(finding) {
+  const id = TOKEN.test(finding.id) ? finding.id : null;
+  if (!id) return null;
+  const domain = TOKEN.test(state.report.domain) ? state.report.domain : null;
+  const host = TOKEN.test(finding.host) && finding.host !== domain ? finding.host : null;
+  return `Explain the ${id} finding from the Seer audit`
+    + (domain ? ` of ${domain}` : "") + (host ? ` (on ${host})` : "")
+    + ", and how to fix it.";
+}
+
+async function ask(finding, key) {
+  const text = question(finding);
+  if (!text) return;
+  try {
+    const result = await request("ui/message", { role: "user", content: [{ type: "text", text }] });
+    state.asked.set(key, result && result.isError ? "The chat did not take the question." : "sent");
+  } catch (err) {
+    state.asked.set(key, err.message);
+  }
+  render();
+}
+
+// --- Rendering ---------------------------------------------------------------
+
+function tone(letter) {
+  if (letter === "A+" || letter === "A" || letter === "B") return "success";
+  if (letter === "C" || letter === "D") return "warning";
+  return "danger";
+}
+
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function capitalize(word) {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+function track(score, letter) {
+  return el("div", { class: "track" },
+    el("div", { class: "bands", "aria-hidden": "true" },
+      BANDS.map(([l, lo, hi]) => el("span", { class: tone(l), style: { width: `${hi - lo}%` } }))),
+    typeof score === "number"
+      ? el("span", { class: `dot ${tone(letter)}`, style: { left: `${Math.max(0, Math.min(100, score))}%` } })
+      : null);
+}
+
+function renderHeader(report) {
+  const overall = report.overall;
+  const incomplete = report.runs.filter((r) => r.status === "incomplete").length;
+  const summary = [];
+  if (overall) {
+    summary.push(`Scored ${overall.score} out of 100.`);
+    if (overall.capped_by) summary.push(` Held at ${line(overall.letter)} by a ${line(overall.capped_by)} finding.`);
+  } else {
+    summary.push("No category could be graded.");
+  }
+  return el("header", { class: "head" },
+    overall
+      ? el("div", { class: `letter ${tone(overall.letter)}`, "aria-label": `Grade ${line(overall.letter)}` }, line(overall.letter))
+      : el("div", { class: "letter none" }, "Not graded"),
+    el("div", {},
+      el("h1", {}, line(report.domain)),
+      el("p", { class: "summary" }, summary.join(""),
+        incomplete ? el("span", { class: "alert" }, ` ${plural(incomplete, "check", "checks")} could not run.`) : null)),
+    el("button", {
+      class: "action",
+      disabled: state.running || !state.args,
+      title: state.args ? undefined : "The host did not pass this audit's options, so it cannot be re-run here.",
+      on: { click: runAgain },
+    }, state.running ? el("span", { class: "spin" }, "Running…") : "Run again"));
+}
+
+function renderLadder(report) {
+  const rows = [];
+  if (report.overall) {
+    rows.push(el("div", { class: "row overall", role: "group", "aria-label": `Overall ${report.overall.score}` },
+      el("span", { class: "name" }, "Overall"),
+      track(report.overall.score, report.overall.letter),
+      el("span", { class: `grade ${tone(report.overall.letter)}` }, line(report.overall.letter))));
+  }
+  for (const cat of report.categories) {
+    const key = line(cat.category);
+    const name = CATEGORIES[key] || key;
+    const picked = state.category === key;
+    const graded = cat.state === "graded" && typeof cat.score === "number";
+    rows.push(el("button", {
+      class: `row${picked ? " picked" : ""}`,
+      "aria-pressed": picked ? "true" : "false",
+      title: picked ? "Show every category" : `Show ${name} findings`,
+      on: { click: () => { state.category = picked ? null : key; render(); } },
+    },
+      el("span", { class: "name" }, name),
+      graded
+        ? track(cat.score, cat.letter)
+        : el("span", { class: "state" }, cat.state === "incomplete" ? "Could not be checked" : "Does not apply"),
+      el("span", { class: `grade ${graded ? tone(cat.letter) : "muted"}` }, graded ? line(cat.letter) : "–")));
+  }
+  return el("section", { class: "ladder", "aria-label": "Grades" },
+    rows,
+    el("div", { class: "scale", "aria-hidden": "true" },
+      el("span"),
+      el("div", {}, BANDS.map(([l, lo, hi]) => el("span", { style: { width: `${hi - lo}%` } }, l))),
+      el("span")));
+}
+
+function findingKey(f) {
+  return `${f.id}\u0000${f.host}`;
+}
+
+function renderFinding(f) {
+  const sev = line(f.severity);
+  const key = findingKey(f);
+  const asked = state.asked.get(key);
+  return el("li", {},
+    el("details", {
+      open: state.open.has(key),
+      on: { toggle: (e) => { if (e.target.open) state.open.add(key); else state.open.delete(key); } },
+    },
+      el("summary", {},
+        el("span", { class: `sev ${SEVERITY_TONE[sev] || "muted"}` }, capitalize(sev)),
+        el("span", { class: "title" }, line(f.title)),
+        el("span", { class: "where" }, line(f.host))),
+      el("div", { class: "body" },
+        f.evidence ? [el("span", { class: "label" }, "Evidence"), el("pre", {}, block(f.evidence))] : null,
+        f.remediation ? el("p", {}, el("span", { class: "label" }, "Fix: "), line(f.remediation)) : null,
+        el("p", { class: "id" }, line(f.id)),
+        asked === "sent"
+          ? el("p", { class: "summary" }, "Question sent to the chat.")
+          : question(f) ? el("button", { class: "action ask", on: { click: () => ask(f, key) } }, "Ask about this") : null,
+        asked && asked !== "sent" ? el("p", { class: "notice" }, asked) : null)));
+}
+
+function renderFindings(report) {
+  const counts = Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
+  const inCategory = report.findings.filter((f) => !state.category || f.category === state.category);
+  for (const f of inCategory) if (f.severity in counts) counts[f.severity] += 1;
+  const shown = inCategory.filter((f) => !state.severity || f.severity === state.severity);
+  const filtered = state.category || state.severity;
+  const heading = state.category ? `${CATEGORIES[state.category] || state.category} findings` : "Findings";
+
+  return el("section", { class: "findings" },
+    el("div", { class: "bar" },
+      el("h2", {}, `${heading} (${shown.length})`),
+      // The selected chip stays even at 0, so a filter is never active unseen.
+      SEVERITIES.filter((s) => counts[s] > 0 || state.severity === s).map((s) => el("button", {
+        class: `chip ${SEVERITY_TONE[s]}`,
+        "aria-pressed": state.severity === s ? "true" : "false",
+        on: { click: () => { state.severity = state.severity === s ? null : s; render(); } },
+      }, `${capitalize(s)} ${counts[s]}`)),
+      filtered ? el("button", {
+        class: "clear",
+        on: { click: () => { state.category = null; state.severity = null; render(); } },
+      }, "Show all") : null),
+    shown.length
+      ? el("ul", {}, shown.map(renderFinding))
+      : el("p", { class: "empty" }, filtered ? "Nothing matches these filters." : "No findings. Every check that ran passed."));
+}
+
+function renderSkipped(report) {
+  const skipped = report.runs.filter((r) => r.status !== "ran")
+    .filter((r) => !state.category || r.category === state.category);
+  if (!skipped.length) return null;
+  const incomplete = skipped.filter((r) => r.status === "incomplete");
+  const na = skipped.filter((r) => r.status !== "incomplete");
+  const list = (runs) => el("ul", {}, runs.map((r) =>
+    el("li", {}, el("span", { class: "id" }, line(r.check)), el("span", {}, line(r.reason)))));
+  return el("details", { class: "skipped" },
+    el("summary", {}, [
+      incomplete.length ? plural(incomplete.length, "check could not run", "checks could not run") : null,
+      na.length ? plural(na.length, "check does not apply", "checks do not apply") : null,
+    ].filter(Boolean).join(", ")),
+    incomplete.length ? list(incomplete) : null,
+    na.length ? list(na) : null);
+}
+
+function render() {
+  const app = document.getElementById("app");
+  const report = state.report;
+  let view;
+  if (report) {
+    view = [
+      renderHeader(report),
+      state.problem ? el("p", { class: "notice", role: "alert" }, state.problem) : null,
+      renderLadder(report),
+      renderFindings(report),
+      renderSkipped(report),
+    ];
+  } else if (state.problem) {
+    view = el("p", { class: "notice", role: "alert" }, state.problem);
+  } else {
+    const domain = state.args && typeof state.args.domain === "string" ? line(state.args.domain) : "";
+    view = el("p", { class: "waiting" },
+      el("span", { class: "spin" }, domain ? `Auditing ${domain}…` : "Waiting for the audit…"));
+  }
+  app.replaceChildren(...[view].flat().filter(Boolean));
+}
+
+connect();
+</script>
+</body>
+</html>

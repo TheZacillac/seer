@@ -72,7 +72,8 @@ in `seer-core`. The other four parse input, call core and present results.
 - `seer-api/seer_api/` — `main.py` (auth, middleware, startup checks),
   `_run.py` (`run_seer` dispatch + deadline, the shared bulk-job cap), `_core.py` (seer-core's contract, loaded once),
   `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
-  `_TOOLS` registry).
+  `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in
+  `mcp/ui/`).
 
 ### seer-server/src
 
@@ -278,6 +279,7 @@ step). The tables:
 | TUI lenses | `LENSES` |
 | TUI lens options | `options.rs` consts on each `LENSES` row |
 | MCP tools | `_TOOLS` in `seer-api/seer_api/mcp/server.py` |
+| MCP Apps views | `_UI_RESOURCES` in `seer-api/seer_api/mcp/server.py` (bound with `_Tool.ui`) |
 | seer-server routes | `routes::routes()` in `seer-server/src/routes/mod.rs` |
 | Error categories / HTTP statuses | `error::ErrorCategory` (Python: `seer.error_status_table()`) |
 | Input limits / rate-limit classes / fan-out concurrency ceiling | `seer_core::contract` (Python: `seer.contract()`, via `seer-api/seer_api/_core.py`) |
@@ -393,6 +395,13 @@ step). The tables:
 - **`/metrics` sits outside the route table**, like `/health`: it makes no
   core call. It is key-only whatever `public` says, and its route label is
   the matched pattern, never the raw path.
+- **MCP Apps views render remote text.** A view under `seer_api/mcp/ui/` is
+  one self-contained HTML file: no outside scripts, styles, fonts or
+  connections (the host's default CSP allows none), report strings set as
+  `textContent` only, and nothing from a report in a `ui/message` (it
+  reaches the model as the user's own words). `tests/test_mcp_apps.py`
+  checks the HTML for all three. The view reads the tool's text result, so
+  `UNTRUSTED_PREAMBLE` stays one line.
 - **`action.yml` is the GitHub Action** (repo root, composite). Inputs
   reach its scripts as environment variables only — never interpolate
   `${{ inputs.* }}` into a `run:` block.
