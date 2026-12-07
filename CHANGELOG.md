@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`seer-mcp` answers every request a stdio client sent before closing
+  stdin.** A client that writes its requests and closes stdin at once
+  (`printf ... | seer-mcp`, a one-shot health check) sometimes got
+  `-32000 Connection closed`, or nothing, for the last one: the MCP SDK
+  cancels handlers still running when its input ends. The stdio server now
+  holds that EOF until the requests already read are answered, for up to
+  `SEER_MCP_DRAIN_SECONDS` (default 30; `0` restores the old behaviour).
+
 ## [0.62.0] - 2026-12-04
 
 ### Added

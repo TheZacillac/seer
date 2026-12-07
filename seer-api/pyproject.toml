@@ -37,6 +37,9 @@ dependencies = [
     # stateless, so seer-api wasn't exposed, but keep the vulnerable range
     # unresolvable). Floored at 2.3.0, the release the suite runs against.
     "mcp>=2.3.0",
+    # Imported directly by the stdio EOF drain (seer_api/mcp/_drain.py).
+    # mcp already pulls it in; floored at what mcp 2.3.0 requires.
+    "anyio>=4.9",
     # Not imported by seer-api: fastapi and mcp both pull it in. 1.46.0 made
     # `get_logger`'s version and provider keyword-only, and fastapi 0.165.1
     # still passes them positionally, so every request raises TypeError.
