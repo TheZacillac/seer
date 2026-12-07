@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-07
+
 ### Added
 - **Interactive audit report in MCP Apps hosts.** `seer_audit` now names an
   MCP Apps view (`ui://seer/audit.html`). Hosts that support the
@@ -2842,7 +2844,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.62.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.63.0...HEAD
+[0.63.0]: https://github.com/TheZacillac/seer/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/TheZacillac/seer/compare/v0.61.0...v0.62.0
 [0.61.0]: https://github.com/TheZacillac/seer/compare/v0.60.0...v0.61.0
 [0.60.0]: https://github.com/TheZacillac/seer/compare/v0.59.0...v0.60.0
