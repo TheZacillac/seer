@@ -58,6 +58,7 @@ from .._env import rate_limit_storage_uri
 from .._run import run_bulk, run_seer
 from ..errors import ServerBusy, clean_message
 from ..ssrf import guarded
+from ._drain import drain_grace, drain_on_eof
 
 # No logging.basicConfig() here: this module is also imported by the REST app
 # (seer_api.main), where configuring the root logger at import time made
@@ -1176,6 +1177,9 @@ async def main():
     """Run the MCP server."""
     logger.info("MCP server started on stdio")
     async with stdio_server() as (read_stream, write_stream):
+        # Answer what the client already sent even if it closes stdin first
+        # (see _drain); SEER_MCP_DRAIN_SECONDS=0 turns this off.
+        read_stream, write_stream = drain_on_eof(read_stream, write_stream, grace=drain_grace())
         await mcp.run(read_stream, write_stream, mcp.create_initialization_options())
 
 

@@ -21,6 +21,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resources/list` and `resources/read`. Other hosts still get the same text
   result.
 
+### Fixed
+- **`seer-mcp` answers every request a stdio client sent before closing
+  stdin.** A client that writes its requests and closes stdin at once
+  (`printf ... | seer-mcp`, a one-shot health check) sometimes got
+  `-32000 Connection closed`, or nothing, for the last one: the MCP SDK
+  cancels handlers still running when its input ends. The stdio server now
+  holds that EOF until the requests already read are answered, for up to
+  `SEER_MCP_DRAIN_SECONDS` (default 1, at most 300; `0` restores the old
+  behaviour). The default stays inside the 2 s an MCP host waits after
+  closing stdin before it kills the server, so quitting a host mid-call
+  still lets the server exit by itself; scripts that pipe slow calls such as
+  `seer_audit` raise it. A cancel or response is matched to its request the
+  way the MCP SDK matches it (`"2"` and `2` are one id), and a reused id
+  waits for every request carrying it.
+
+### Security
+- **`serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).** Before
+  1.0.157, deserializing a `RawValue` from untrusted input could yield
+  content that was not a single JSON value, or bypass the 128-level nesting
+  limit and overflow the stack. seer's own code does not use `RawValue`,
+  but axum turns on serde_json's `raw_value` feature in seer-server's
+  build. The workspace floor is now `1.0.157`, so crates built on seer-core
+  do not resolve an affected version either.
+
 ## [0.62.0] - 2026-12-04
 
 ### Added
