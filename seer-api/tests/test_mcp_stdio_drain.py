@@ -12,6 +12,8 @@ from __future__ import annotations
 import time
 
 import anyio
+import pytest
+from mcp.client.stdio import PROCESS_TERMINATION_TIMEOUT
 from mcp.server import Server, ServerRequestContext
 from mcp.shared.message import SessionMessage
 from mcp.types import (
@@ -22,7 +24,7 @@ from mcp.types import (
     PaginatedRequestParams,
 )
 
-from seer_api.mcp._drain import drain_on_eof
+from seer_api.mcp._drain import DRAIN_ENV, drain_grace, drain_on_eof
 
 _INITIALIZE = JSONRPCRequest(
     jsonrpc="2.0",
@@ -38,18 +40,23 @@ _INITIALIZED = JSONRPCNotification(jsonrpc="2.0", method="notifications/initiali
 _LIST_TOOLS = JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list")
 
 
-def _answers(*, grace: float, extra: tuple[object, ...] = ()) -> list[tuple[object, str]]:
-    """Send initialize + tools/list (+ extra), close the input at once, and
-    return (id, "result" | "error") for each response written. tools/list
-    takes 0.2 s."""
+def _answers(
+    *, grace: float, requests: tuple[object, ...] = (_LIST_TOOLS,), extra: tuple[object, ...] = ()
+) -> list[tuple[object, str]]:
+    """Send initialize + `requests` (+ extra), close the input at once, and
+    return (id, "result" | "error") for each response written. The n-th
+    tools/list call takes 0.2 * n s."""
 
     async def go() -> list[tuple[object, str]]:
         server = Server("drain-test")
+        calls = 0
 
         async def slow_list_tools(
             _ctx: ServerRequestContext, _params: PaginatedRequestParams | None
         ) -> ListToolsResult:
-            await anyio.sleep(0.2)
+            nonlocal calls
+            calls += 1
+            await anyio.sleep(0.2 * calls)
             return ListToolsResult(tools=[])
 
         server.add_request_handler("tools/list", PaginatedRequestParams, slow_list_tools)
@@ -57,7 +64,7 @@ def _answers(*, grace: float, extra: tuple[object, ...] = ()) -> list[tuple[obje
         to_server, server_in = anyio.create_memory_object_stream[SessionMessage](16)
         server_out, from_server = anyio.create_memory_object_stream[SessionMessage](16)
         async with to_server:
-            for message in (_INITIALIZE, _INITIALIZED, _LIST_TOOLS, *extra):
+            for message in (_INITIALIZE, _INITIALIZED, *requests, *extra):
                 await to_server.send(SessionMessage(message))
         # The input is closed before the server has read a single message.
 
@@ -100,3 +107,48 @@ def test_a_cancelled_request_is_not_waited_for():
     started = time.monotonic()
     _answers(grace=5, extra=(cancel,))
     assert time.monotonic() - started < 2, "EOF waited for a request the client cancelled"
+
+
+def test_a_cancel_naming_a_string_id_as_an_int_is_not_waited_for():
+    # The SDK correlates "2" and 2 as one id (coerce_request_id): it cancels
+    # the request and writes nothing, so the drain must not wait for "2".
+    list_tools = JSONRPCRequest(jsonrpc="2.0", id="2", method="tools/list")
+    cancel = JSONRPCNotification(
+        jsonrpc="2.0",
+        method="notifications/cancelled",
+        params={"requestId": 2, "reason": "test"},
+    )
+    started = time.monotonic()
+    _answers(grace=5, requests=(list_tools,), extra=(cancel,))
+    assert time.monotonic() - started < 2, "EOF waited for a request the client cancelled"
+
+
+def test_a_response_with_a_coerced_id_closes_the_request():
+    # A response is matched the same way: "2" answered as "2" still counts.
+    list_tools = JSONRPCRequest(jsonrpc="2.0", id="2", method="tools/list")
+    assert _answers(grace=5, requests=(list_tools,)) == [(1, "result"), ("2", "result")]
+
+
+def test_a_reused_id_waits_for_every_request_carrying_it():
+    # The SDK runs both requests; the first answer must not release the EOF
+    # while the second (0.4 s) is still running.
+    assert _answers(grace=5, requests=(_LIST_TOOLS, _LIST_TOOLS)) == [
+        (1, "result"),
+        (2, "result"),
+        (2, "result"),
+    ]
+
+
+def test_default_grace_ends_before_an_sdk_client_escalates(monkeypatch):
+    # Closing stdin is how an MCP host shuts a stdio server down; the SDK's
+    # client then waits PROCESS_TERMINATION_TIMEOUT before killing it. The
+    # default drain must end inside that, so a host that quits mid-call still
+    # sees a clean exit.
+    monkeypatch.delenv(DRAIN_ENV, raising=False)
+    assert 0 < drain_grace() < PROCESS_TERMINATION_TIMEOUT
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("0", 0), ("-5", 0), ("120", 120), ("99999", 300)])
+def test_drain_grace_is_clamped(monkeypatch, raw, expected):
+    monkeypatch.setenv(DRAIN_ENV, raw)
+    assert drain_grace() == expected

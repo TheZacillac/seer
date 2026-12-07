@@ -17,12 +17,15 @@ from __future__ import annotations
 import os
 
 
-def env_int(name: str, default: int, *, min_value: int | None = None) -> int:
+def env_int(
+    name: str, default: int, *, min_value: int | None = None, max_value: int | None = None
+) -> int:
     """Read integer env var ``name``, falling back to ``default`` when unset.
 
     Raises ``RuntimeError`` with a clear message when the variable is set to a
     non-integer value. When ``min_value`` is given, values below it are clamped
-    up to ``min_value`` (mirroring the previous ``max(1, int(...))`` idiom).
+    up to ``min_value`` (mirroring the previous ``max(1, int(...))`` idiom);
+    ``max_value`` clamps values above it down the same way.
     """
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
@@ -36,6 +39,8 @@ def env_int(name: str, default: int, *, min_value: int | None = None) -> int:
             ) from None
     if min_value is not None and value < min_value:
         value = min_value
+    if max_value is not None and value > max_value:
+        value = max_value
     return value
 
 
