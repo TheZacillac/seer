@@ -14,8 +14,7 @@ use futures::future::BoxFuture;
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::posture::{
-    lookup_email_posture, DmarcPolicy, EmailPosture, MailExchangers, MxIssue, MxIssueKind,
-    PostureVerdict, SpfPolicy,
+    DmarcPolicy, EmailPosture, MailExchangers, MxIssue, MxIssueKind, PostureVerdict, SpfPolicy,
 };
 
 const SPF: &str = "email.spf";
@@ -62,12 +61,12 @@ pub(crate) const IDS: &[&str] = &[
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
-        match lookup_email_posture(&ctx.auditor.dns, ctx.domain, None).await {
-            Ok(posture) => assess(ctx.domain, &posture),
+        match ctx.email_posture().await {
+            Ok(posture) => assess(ctx.domain, posture),
             Err(e) => {
                 let mut out = CheckOutput::default();
                 for &(check, category) in SPEC.checks {
-                    out.failed(check, category, &e);
+                    out.failed(check, category, e);
                 }
                 out
             }

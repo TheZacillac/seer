@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
+use crate::error::SeerError;
 use crate::smtp::{PolicyFault, SmtpReport, SmtpState};
 
 const CHECK: &str = "email.smtp-tls";
@@ -31,13 +32,25 @@ pub(crate) const IDS: &[&str] = &[
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
-        match ctx.auditor.smtp.probe(ctx.domain).await {
+        // The email check's posture, shared: the probe needs only its MX
+        // set, `_mta-sts` verdict and TLSA records.
+        let failed = |e: &SeerError| {
+            let mut out = CheckOutput::default();
+            out.failed(CHECK, Category::Email, e);
+            out
+        };
+        let posture = match ctx.email_posture().await {
+            Ok(posture) => posture,
+            Err(e) => return failed(e),
+        };
+        match ctx
+            .auditor
+            .smtp
+            .probe_with_posture(ctx.domain, posture)
+            .await
+        {
             Ok(report) => assess(&report),
-            Err(e) => {
-                let mut out = CheckOutput::default();
-                out.failed(CHECK, Category::Email, &e);
-                out
-            }
+            Err(e) => failed(&e),
         }
     })
 }

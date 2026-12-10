@@ -61,6 +61,25 @@ def test_intel_get_routes_dispatch(client, monkeypatch, path, seer_fn, expected_
     assert captured["args"] == expected_args
 
 
+def test_binding_results_skip_fastapis_encoder(client, monkeypatch):
+    """A binding's dict/list result is sent as it is: FastAPI's
+    ``jsonable_encoder`` pass cost about five times the ``json.dumps`` on a
+    large result, on the event loop, and changed nothing for serde output."""
+    import fastapi.routing
+
+    def _encoder(*_args, **_kwargs):
+        raise AssertionError("jsonable_encoder ran on a binding result")
+
+    monkeypatch.setattr(fastapi.routing, "jsonable_encoder", _encoder)
+    payload = {"findings": [{"id": "x", "score": 1.5, "ok": None}], "name": "é"}
+    monkeypatch.setattr(seer, "caa", lambda *_: payload, raising=False)
+
+    resp = client.get("/caa/example.com")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/json"
+    assert resp.json() == payload
+
+
 def test_subdomains_resolve_flag_dispatches_to_classify(client, monkeypatch):
     called = {}
 
