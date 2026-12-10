@@ -24,7 +24,9 @@ use futures::future::BoxFuture;
 
 use super::finding::{Category, CheckRun, CheckStatus, Finding};
 use super::Auditor;
-use crate::error::SeerError;
+use crate::error::{Result, SeerError};
+use crate::posture::{lookup_email_posture, EmailPosture};
+use tokio::sync::OnceCell;
 
 /// What an adapter runs against.
 pub(crate) struct AuditContext<'a> {
@@ -33,6 +35,30 @@ pub(crate) struct AuditContext<'a> {
     pub domain: &'a str,
     /// `normalize_host` form (web, TLS checks).
     pub host: &'a str,
+    /// The domain's email posture, looked up once for every check that
+    /// reads it (email, SMTP). Filled by the first caller; the others wait
+    /// for that lookup rather than sending their own.
+    posture: OnceCell<Result<EmailPosture>>,
+}
+
+impl<'a> AuditContext<'a> {
+    pub fn new(auditor: &'a Auditor, domain: &'a str, host: &'a str) -> Self {
+        Self {
+            auditor,
+            domain,
+            host,
+            posture: OnceCell::new(),
+        }
+    }
+
+    /// The domain's email posture, looked up on first use. A caller dropped
+    /// mid-lookup (its check hit the deadline) leaves the cell empty, and
+    /// the next caller starts the lookup again.
+    pub async fn email_posture(&self) -> &Result<EmailPosture> {
+        self.posture
+            .get_or_init(|| lookup_email_posture(&self.auditor.dns, self.domain, None))
+            .await
+    }
 }
 
 /// Runs and findings produced by one adapter.
@@ -162,7 +188,7 @@ impl Selection<'_> {
     }
 
     /// Errors on a selector that names no check and no category.
-    pub(crate) fn validate(&self, specs: &[CheckSpec]) -> crate::error::Result<()> {
+    pub(crate) fn validate(&self, specs: &[CheckSpec]) -> Result<()> {
         let known = |name: &str| {
             Category::ALL.iter().any(|c| c.as_str() == name)
                 || specs
@@ -298,14 +324,43 @@ mod tests {
         },
     ];
 
+    /// The email and SMTP checks read one posture lookup: before, the SMTP
+    /// prober ran the whole posture fan-out again on its own resolver.
+    #[tokio::test]
+    async fn email_and_smtp_checks_share_one_posture_lookup() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dmarc_queries = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&dmarc_queries);
+        let port = spawn_mock_dns_fn(move |q, _| {
+            if q == "_dmarc.m.test" {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            MockReply::NoData
+        })
+        .await;
+        // Separate resolvers, so neither cache can hide a second lookup.
+        let mut auditor = Auditor::new();
+        auditor.dns = mock_dns_resolver_default(port);
+        auditor.smtp = crate::smtp::SmtpProber::new().with_dns(mock_dns_resolver_default(port));
+        let ctx = AuditContext::new(&auditor, "m.test", "m.test");
+        let specs = [email::SPEC, smtp::SPEC];
+        let out = run_specs(&specs, &ctx, Duration::from_secs(10), Selection::ALL).await;
+
+        assert!(
+            out.runs.iter().any(|r| r.check == "email.smtp-tls"),
+            "{:?}",
+            out.runs
+        );
+        assert_eq!(dmarc_queries.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn a_hanging_check_is_incomplete_and_the_rest_still_report() {
         let auditor = Auditor::new();
-        let ctx = AuditContext {
-            auditor: &auditor,
-            domain: "example.com",
-            host: "example.com",
-        };
+        let ctx = AuditContext::new(&auditor, "example.com", "example.com");
         let out = run_specs(SPECS, &ctx, Duration::from_millis(50), Selection::ALL).await;
         assert_eq!(out.runs.len(), 3);
         assert_eq!(out.runs[0].status, CheckStatus::Ran);
@@ -351,11 +406,7 @@ mod tests {
 
     async fn select(only: &[&str], skip: &[&str], third_party: bool) -> CheckOutput {
         let auditor = Auditor::new();
-        let ctx = AuditContext {
-            auditor: &auditor,
-            domain: "example.com",
-            host: "example.com",
-        };
+        let ctx = AuditContext::new(&auditor, "example.com", "example.com");
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (only, skip) = (names(only), names(skip));
         let selection = Selection {
