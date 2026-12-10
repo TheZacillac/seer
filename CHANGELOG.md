@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Opt-in local logging with export.** A `[logging]` table in
+  `~/.seer/config.toml` (`enabled`, `level`, `retention_days`) turns on a
+  daily JSON-lines log file in `~/.seer/logs`. It is off by default and
+  never sent anywhere. `seer logs` (also in the REPL) shows the status,
+  turns it `on` / `off` without hand-editing the config, `clear`s the
+  files, and `export`s them as one JSON report, filtered by `--since` and
+  `--level`, with `--redact` to replace domain names, IP addresses and
+  email addresses by salted tokens. The file has its own level, so a
+  `debug` file leaves the console quiet. Old files are pruned on every
+  start, not only when a run crosses midnight.
 - **`email.smtp.mta-sts-policy-unusable` audit finding (Medium).** A domain
   with an `_mta-sts` record whose policy file senders would refuse (not
   HTTP 200, a redirect, not `text/plain`, or not an STSv1 policy) passed the
@@ -20,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gains `mta_sts_fault`.
 
 ### Changed
+- **The log file moved from `~/.arcanum/logs` to `~/.seer/logs`**, and is
+  always JSON lines (whatever `ARCANUM_LOG_FORMAT` says, which now applies
+  to the console only). `ARCANUM_LOG_DIR` still picks another folder.
+  `ARCANUM_LOG_FILE=0` now turns the file off even when the config turns
+  it on. Files are created owner-only (0600) on Unix.
+- `seer_core::logging` is a module directory with an `export` submodule;
+  `init_logging` takes the `[logging]` settings, and
+  `init_logging_with_writer` stays as the env-only form.
 - **The MTA-STS policy fetch follows no redirect** (RFC 8461 §3.3), as
   senders do, and requires `text/plain`.
 
