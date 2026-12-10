@@ -97,6 +97,7 @@ mod tests {
             lists_checked: 5,
             unavailable: vec![],
             listed: false,
+            unchecked: vec![],
             notes: vec![],
         }
     }

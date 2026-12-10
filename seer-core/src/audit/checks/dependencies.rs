@@ -1,7 +1,8 @@
 //! The domains the nameservers and mail hosts sit under: one that anyone
 //! can register hands over the zone (`dns.ns-domains`) or the mail
 //! (`email.mx-domains`). Only a registry's certain "no such name" is a
-//! finding; an uncertain lookup is unknown.
+//! finding; an uncertain lookup is unknown, and so is a role whose NS or MX
+//! lookup failed (no hosts read is not "no dependencies").
 
 use futures::future::BoxFuture;
 
@@ -36,8 +37,8 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 }
 
 /// One run per role. A role with a registrable dependency has a finding;
-/// otherwise it ran clean only if every dependency was read, and is
-/// incomplete when one was not. Pure.
+/// otherwise it ran clean only if its hosts and every dependency were
+/// read, and is incomplete when they were not. Pure.
 pub(crate) fn assess(report: &DependencyReport) -> CheckOutput {
     let mut out = CheckOutput::default();
     for (role, check, category) in [
@@ -71,7 +72,13 @@ pub(crate) fn assess(report: &DependencyReport) -> CheckOutput {
             .dependencies
             .iter()
             .any(|d| d.state == DependencyState::Unknown && d.roles.contains(&role));
-        if findings.is_empty() && unread {
+        if findings.is_empty() && report.unresolved.contains(&role) {
+            let reason = match role {
+                DependencyRole::Ns => "the NS records could not be looked up",
+                DependencyRole::Mx => "the MX records could not be looked up",
+            };
+            out.incomplete(check, category, reason);
+        } else if findings.is_empty() && unread {
             out.incomplete(
                 check,
                 category,
@@ -102,6 +109,7 @@ mod tests {
                     state: *state,
                 })
                 .collect(),
+            unresolved: vec![],
             notes: vec![],
         }
     }
@@ -138,6 +146,20 @@ mod tests {
         assert!(out.findings.is_empty());
         assert_eq!(out.runs[0].status, CheckStatus::Ran);
         assert!(matches!(out.runs[1].status, CheckStatus::Incomplete { .. }));
+    }
+
+    #[test]
+    fn a_failed_host_lookup_is_incomplete_not_clean() {
+        let mut r = report(&[("fine.net", &[NS], DependencyState::Registered)]);
+        r.unresolved = vec![MX];
+        let out = assess(&r);
+        assert!(out.findings.is_empty());
+        assert_eq!(out.runs[0].status, CheckStatus::Ran);
+        assert!(
+            matches!(out.runs[1].status, CheckStatus::Incomplete { .. }),
+            "{:?}",
+            out.runs[1].status
+        );
     }
 
     #[test]

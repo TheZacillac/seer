@@ -8,12 +8,12 @@
 //! `/health` sits outside the gate.
 
 use std::any::Any;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
-use axum::http::{header, HeaderValue, Method};
+use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{self, MethodRouter};
@@ -131,42 +131,8 @@ async fn gate(
         .and_then(|path| state.rows.get_key_value(path.as_str()))
         .map(|(route, meta)| (*route, *meta))
         .ok_or_else(ApiError::internal)?;
-    // A header that is not valid UTF-8 is present but wrong, never absent.
-    // So is a repeated one: a proxy in front could honour a different copy
-    // than this server would, so no order of two is accepted.
-    let mut values = request.headers().get_all(header::AUTHORIZATION).iter();
-    let authorization = match (values.next(), values.next()) {
-        (None, _) => None,
-        (Some(value), None) => Some(value.to_str().unwrap_or("")),
-        (Some(_), Some(_)) => Some(""),
-    };
-    // The client's address: the socket peer, or the one a trusted proxy
-    // names. Without the peer there is no identity to limit by.
-    let client = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip())
-        .map(|peer| {
-            client_ip(
-                peer,
-                &forwarded_for(request.headers()),
-                &state.settings.trusted_proxies,
-            )
-        });
-    if authorization.is_some() {
-        // A client that has presented too many wrong keys is refused
-        // before this one is compared.
-        let client = client.ok_or_else(ApiError::internal)?;
-        if let Some(wait) = state.limits.key_blocked(client) {
-            return Err(ApiError::rate_limited(wait));
-        }
-    }
-    let caller =
-        tier::identify(authorization, state.settings.api_key.as_deref()).inspect_err(|_| {
-            if let Some(client) = client {
-                state.limits.key_failed(client);
-            }
-        })?;
+    let client = client_of(&state, &request);
+    let caller = identify_caller(&state, request.headers(), client)?;
     tier::authorize(caller, meta.tier, state.settings.public)?;
 
     // Rate limit after the tier check: a refused caller gets the 401, and
@@ -189,6 +155,55 @@ async fn gate(
     }
     request.extensions_mut().insert(caller);
     Ok(next.run(request).await)
+}
+
+/// The client's address: the socket peer, or the one a trusted proxy
+/// names. `None` without a peer (there is then no identity to limit by).
+fn client_of(state: &AppState, request: &Request) -> Option<IpAddr> {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip())
+        .map(|peer| {
+            client_ip(
+                peer,
+                &forwarded_for(request.headers()),
+                &state.settings.trusted_proxies,
+            )
+        })
+}
+
+/// The one API-key check, for the gate and for every route outside it
+/// (`/metrics`): a client blocked for wrong keys is refused before its key
+/// is compared, and a wrong key is counted against it. A route that called
+/// [`tier::identify`] directly would let a blocked guesser keep guessing.
+fn identify_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    client: Option<IpAddr>,
+) -> Result<Caller, ApiError> {
+    // A header that is not valid UTF-8 is present but wrong, never absent.
+    // So is a repeated one: a proxy in front could honour a different copy
+    // than this server would, so no order of two is accepted.
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let authorization = match (values.next(), values.next()) {
+        (None, _) => None,
+        (Some(value), None) => Some(value.to_str().unwrap_or("")),
+        (Some(_), Some(_)) => Some(""),
+    };
+    if authorization.is_some() {
+        // A client that has presented too many wrong keys is refused
+        // before this one is compared.
+        let client = client.ok_or_else(ApiError::internal)?;
+        if let Some(wait) = state.limits.key_blocked(client) {
+            return Err(ApiError::rate_limited(wait));
+        }
+    }
+    tier::identify(authorization, state.settings.api_key.as_deref()).inspect_err(|_| {
+        if let Some(client) = client {
+            state.limits.key_failed(client);
+        }
+    })
 }
 
 /// Stamps the response with a fresh request id and writes one log line per
@@ -253,18 +268,9 @@ async fn health() -> Json<serde_json::Value> {
 
 /// The request counters, for the API key only: a missing or wrong key is
 /// 401 whatever `public` says. Never cached.
-async fn metrics(
-    State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
-) -> Result<Response, ApiError> {
-    // As in the gate: a repeated or non-UTF-8 header is present but wrong.
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let authorization = match (values.next(), values.next()) {
-        (None, _) => None,
-        (Some(value), None) => Some(value.to_str().unwrap_or("")),
-        (Some(_), Some(_)) => Some(""),
-    };
-    match tier::identify(authorization, state.settings.api_key.as_deref())? {
+async fn metrics(State(state): State<AppState>, request: Request) -> Result<Response, ApiError> {
+    let client = client_of(&state, &request);
+    match identify_caller(&state, request.headers(), client)? {
         Caller::Keyed => {}
         Caller::Anonymous => return Err(ApiError::unauthorized("API key required")),
     }
@@ -673,6 +679,30 @@ mod tests {
         assert_eq!(other.status, StatusCode::OK);
         let anonymous = send_from(&app, guesser, Method::GET, "/open/x", &[]).await;
         assert_eq!(anonymous.status, StatusCode::OK);
+    }
+
+    /// Regression: `/metrics` sits outside the gate and compared the key
+    /// itself, so wrong keys sent there were never counted and a blocked
+    /// guesser could keep guessing.
+    #[tokio::test]
+    async fn metrics_share_the_wrong_key_throttle() {
+        let app = app_with(true, Some(KEY), &[], |s| s.metrics = true);
+        let guesser = "198.51.100.77";
+        let wrong: &[(&str, &[u8])] = &[("authorization", b"Bearer not-the-key")];
+        for attempt in 0..limit::KEY_GUESSES_PER_MINUTE {
+            let reply = send_from(&app, guesser, Method::GET, "/metrics", wrong).await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+        }
+        let right = format!("Bearer {KEY}");
+        let right: &[(&str, &[u8])] = &[("authorization", right.as_bytes())];
+        let blocked = send_from(&app, guesser, Method::GET, "/metrics", right).await;
+        assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(blocked.headers.contains_key(header::RETRY_AFTER));
+        // The block also holds on the gated routes, and the other way round.
+        let gated = send_from(&app, guesser, Method::GET, "/locked/x", right).await;
+        assert_eq!(gated.status, StatusCode::TOO_MANY_REQUESTS);
+        let other = send_from(&app, "198.51.100.78", Method::GET, "/metrics", right).await;
+        assert_eq!(other.status, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1126,7 +1156,7 @@ mod tests {
     async fn one_anonymous_client_cannot_hold_every_slot() {
         let (app, state) = app_and_state(|s| s.max_in_flight_per_client = 1);
         // The client already has its one lookup in flight.
-        let client: std::net::IpAddr = crate::test_support::PEER.parse().unwrap();
+        let client: IpAddr = crate::test_support::PEER.parse().unwrap();
         let held = state.per_client.enter(client).unwrap();
         let refused = get(&app, "/fresh").await;
         assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);

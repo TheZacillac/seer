@@ -2194,6 +2194,7 @@ mod tests {
                 lists_checked: 5,
                 unavailable: vec![],
                 listed: true,
+                unchecked: vec![],
                 notes: vec![],
             };
             let rows = [

@@ -1,13 +1,16 @@
 //! What the mail hosts answer on port 25 (`email.smtp-tls`): whether each
 //! offers `STARTTLS`, and whether what it presents agrees with the MTA-STS
 //! policy and TLSA records the domain publishes. A network that blocks
-//! port 25 leaves the check incomplete, never clean.
+//! port 25 leaves the check incomplete, never clean. An `_mta-sts` record
+//! whose policy file senders would refuse (not 200, a redirect, not
+//! `text/plain`, not a policy) is a finding: the TXT record alone protects
+//! nothing.
 
 use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::smtp::{SmtpReport, SmtpState};
+use crate::smtp::{PolicyFault, SmtpReport, SmtpState};
 
 const CHECK: &str = "email.smtp-tls";
 
@@ -23,6 +26,7 @@ pub(crate) const IDS: &[&str] = &[
     "email.smtp.cert-invalid",
     "email.smtp.mta-sts-mx-mismatch",
     "email.smtp.dane-mismatch",
+    "email.smtp.mta-sts-policy-unusable",
 ];
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
@@ -62,6 +66,20 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
         Finding::new(id, Category::Email, severity, &report.domain, title)
     };
     let mut findings = Vec::new();
+    let mut policy_unread = false;
+    match &report.mta_sts_fault {
+        Some(PolicyFault::Unusable { reason }) => findings.push(
+            finding(
+                "email.smtp.mta-sts-policy-unusable",
+                Severity::Medium,
+                "The MTA-STS record points to a policy senders cannot use",
+            )
+            .evidence(reason.clone())
+            .fix("Serve an STSv1 policy as text/plain with HTTP 200 and no redirect at https://mta-sts.<domain>/.well-known/mta-sts.txt, or remove the _mta-sts record."),
+        ),
+        Some(PolicyFault::Unreadable { .. }) => policy_unread = true,
+        None => {}
+    }
     for host in &report.hosts {
         if host.mta_sts_match == Some(false) {
             let severity = if enforced {
@@ -155,6 +173,12 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
             Category::Email,
             format!("{unanswered} mail host(s) did not answer the probe"),
         );
+    } else if policy_unread {
+        out.incomplete(
+            CHECK,
+            Category::Email,
+            "the MTA-STS policy file could not be fetched",
+        );
     } else {
         out.ran(CHECK, Category::Email, findings);
     }
@@ -193,6 +217,7 @@ mod tests {
             domain: "example.com".into(),
             hosts,
             mta_sts: None,
+            mta_sts_fault: None,
             blocked,
             notes: vec![],
         }
@@ -248,6 +273,36 @@ mod tests {
         let mut failed = report(vec![]);
         failed.notes.push("The MX lookup failed.".into());
         let out = assess(&failed);
+        assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
+    }
+
+    /// Regression: an `_mta-sts` record whose policy file was missing,
+    /// redirected or not a policy passed the audit with only a note.
+    #[test]
+    fn an_unusable_policy_is_a_finding_and_an_unread_one_is_incomplete() {
+        let mut r = report(vec![host("mx1.example.com", SmtpState::Starttls)]);
+        r.mta_sts_fault = Some(PolicyFault::Unusable {
+            reason: "HTTP 404".into(),
+        });
+        let out = assess(&r);
+        assert_eq!(ids(&out), ["email.smtp.mta-sts-policy-unusable"]);
+        assert_eq!(out.findings[0].severity, Severity::Medium);
+        assert_eq!(out.findings[0].evidence.as_deref(), Some("HTTP 404"));
+        assert!(matches!(out.runs[0].status, CheckStatus::Ran));
+
+        // The policy fault does not depend on port 25.
+        let mut r = report(vec![host("mx1.example.com", SmtpState::Unreachable)]);
+        r.mta_sts_fault = Some(PolicyFault::Unusable {
+            reason: "HTTP 404".into(),
+        });
+        assert_eq!(ids(&assess(&r)), ["email.smtp.mta-sts-policy-unusable"]);
+
+        let mut r = report(vec![host("mx1.example.com", SmtpState::Starttls)]);
+        r.mta_sts_fault = Some(PolicyFault::Unreadable {
+            reason: "timed out".into(),
+        });
+        let out = assess(&r);
+        assert!(out.findings.is_empty());
         assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
     }
 

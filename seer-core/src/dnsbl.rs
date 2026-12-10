@@ -190,6 +190,11 @@ pub struct BlocklistReport {
     pub unavailable: Vec<UnavailableBlocklist>,
     /// True when `listings` is non-empty.
     pub listed: bool,
+    /// Roles whose addresses could not all be looked up (a failed A or MX
+    /// lookup): some of their targets were never asked about, so a clean
+    /// result says nothing about them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<TargetRole>,
     /// Advisory notes (targets skipped, lookups that failed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -267,8 +272,9 @@ async fn collect_targets(
     resolver: &DnsResolver,
     domain: &str,
     nameserver: Option<&str>,
-) -> (Vec<BlocklistTarget>, Vec<String>) {
+) -> (Vec<BlocklistTarget>, Vec<String>, Vec<TargetRole>) {
     let mut notes = Vec::new();
+    let mut unchecked = Vec::new();
     let mut targets: Vec<BlocklistTarget> = Vec::new();
     let push = |targets: &mut Vec<BlocklistTarget>, ip: Ipv4Addr, role, host: &str| {
         let value = ip.to_string();
@@ -296,10 +302,13 @@ async fn collect_targets(
                 push(&mut targets, ip, TargetRole::Web, domain);
             }
         }
-        Err(e) => notes.push(format!(
-            "The domain's addresses could not be looked up ({}), so they were not checked.",
-            e.sanitized_message()
-        )),
+        Err(e) => {
+            notes.push(format!(
+                "The domain's addresses could not be looked up ({}), so they were not checked.",
+                e.sanitized_message()
+            ));
+            unchecked.push(TargetRole::Web);
+        }
     }
     match mx {
         Ok(records) => {
@@ -332,17 +341,25 @@ async fn collect_targets(
                             push(&mut targets, ip, TargetRole::Mx, host);
                         }
                     }
-                    Err(e) => notes.push(format!(
-                        "MX host {host} could not be looked up ({}), so it was not checked.",
-                        e.sanitized_message()
-                    )),
+                    Err(e) => {
+                        notes.push(format!(
+                            "MX host {host} could not be looked up ({}), so it was not checked.",
+                            e.sanitized_message()
+                        ));
+                        if !unchecked.contains(&TargetRole::Mx) {
+                            unchecked.push(TargetRole::Mx);
+                        }
+                    }
                 }
             }
         }
-        Err(e) => notes.push(format!(
-            "The MX records could not be looked up ({}), so the mail hosts were not checked.",
-            e.sanitized_message()
-        )),
+        Err(e) => {
+            notes.push(format!(
+                "The MX records could not be looked up ({}), so the mail hosts were not checked.",
+                e.sanitized_message()
+            ));
+            unchecked.push(TargetRole::Mx);
+        }
     }
     if targets.len() > MAX_ADDRESSES {
         notes.push(format!(
@@ -358,7 +375,7 @@ async fn collect_targets(
         role: TargetRole::Domain,
         host: None,
     });
-    (targets, notes)
+    (targets, notes, unchecked)
 }
 
 /// Checks `domain`, its web addresses and its mail hosts against every list
@@ -374,7 +391,7 @@ pub async fn check_blocklists(
     nameserver: Option<&str>,
 ) -> Result<BlocklistReport> {
     let domain = normalize_domain(domain)?;
-    let (targets, notes) = collect_targets(resolver, &domain, nameserver).await;
+    let (targets, notes, unchecked) = collect_targets(resolver, &domain, nameserver).await;
 
     let queries: Vec<(usize, usize, String)> = targets
         .iter()
@@ -400,7 +417,9 @@ pub async fn check_blocklists(
         .collect()
         .await;
 
-    Ok(assemble(domain, targets, answers, notes))
+    let mut report = assemble(domain, targets, answers, notes);
+    report.unchecked = unchecked;
+    Ok(report)
 }
 
 /// Builds the report from the per-query verdicts. Pure.
@@ -450,6 +469,7 @@ fn assemble(
                 reason,
             })
             .collect(),
+        unchecked: Vec::new(),
         notes,
     }
 }
@@ -607,6 +627,27 @@ mod tests {
         assert!(report.unavailable[0].reason.contains("lookup failed"));
         assert!(report.unavailable[1].reason.contains("refused"));
         assert_eq!(report.lists_checked, BLOCKLISTS.len() - 2);
+        assert!(report.unchecked.is_empty());
+    }
+
+    /// A failed A or MX lookup leaves those targets unasked: the report
+    /// says so, even when the domain lists answer clean.
+    #[tokio::test]
+    async fn failed_address_lookups_are_reported_as_unchecked() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A | WireType::MX) => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report = check_blocklists(&mock_dns_resolver_default(port), "shop.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.targets.len(), 1, "only the domain itself");
+        assert!(report.lists_checked > 0);
+        assert!(!report.listed);
+        assert_eq!(report.unchecked, vec![TargetRole::Web, TargetRole::Mx]);
     }
 
     /// A reserved address is never sent to a list, and a domain with no

@@ -44,12 +44,24 @@ fn run_blocklist<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     })
 }
 
-/// Records the blocklist run: incomplete when no list answered. Pure.
+/// Records the blocklist run: incomplete when no list answered, or when a
+/// failed A or MX lookup left addresses unasked and nothing was found among
+/// the rest. Pure.
 fn blocklist_output(out: &mut CheckOutput, report: &BlocklistReport) {
     if report.lists_checked == 0 {
         out.incomplete(BLOCKLIST_CHECK, Category::Email, "no blocklist answered");
+        return;
+    }
+    let findings = assess_blocklists(report);
+    if findings.is_empty() && !report.unchecked.is_empty() {
+        let reason = if report.unchecked.contains(&TargetRole::Mx) {
+            "the mail hosts' addresses could not be looked up"
+        } else {
+            "the domain's addresses could not be looked up"
+        };
+        out.incomplete(BLOCKLIST_CHECK, Category::Email, reason);
     } else {
-        out.ran(BLOCKLIST_CHECK, Category::Email, assess_blocklists(report));
+        out.ran(BLOCKLIST_CHECK, Category::Email, findings);
     }
 }
 
@@ -214,6 +226,7 @@ mod tests {
             lists_checked: 3,
             unavailable: vec![],
             listed: !listed.is_empty(),
+            unchecked: vec![],
             notes: vec![],
         }
     }
@@ -263,6 +276,31 @@ mod tests {
         );
         assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
         assert!(out.findings.is_empty());
+    }
+
+    #[test]
+    fn unchecked_addresses_are_incomplete_unless_something_was_found() {
+        let mut out = CheckOutput::default();
+        blocklist_output(
+            &mut out,
+            &BlocklistReport {
+                unchecked: vec![TargetRole::Mx],
+                ..blocklists(&[])
+            },
+        );
+        assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
+
+        // A listing among the targets that were asked is still a finding.
+        let mut out = CheckOutput::default();
+        blocklist_output(
+            &mut out,
+            &BlocklistReport {
+                unchecked: vec![TargetRole::Mx],
+                ..blocklists(&["example.com"])
+            },
+        );
+        assert_eq!(out.runs[0].status, CheckStatus::Ran);
+        assert_eq!(out.findings.len(), 1);
     }
 
     fn routing(states: &[RpkiStatus]) -> RoutingReport {
