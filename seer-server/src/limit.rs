@@ -9,7 +9,9 @@
 //!
 //! Memory is bounded: idle entries are swept ([`Limits::sweep`]), IPv6
 //! callers are counted by /64 ([`bucket`]), and past a cap of tracked
-//! callers anonymous requests are refused rather than tracked.
+//! callers anonymous requests are refused rather than tracked. A request
+//! at the cap sweeps first, but at most once a second per cost class, so a
+//! flood that holds the map full is refused cheaply.
 //!
 //! Requests refused for a wrong key never reach those limiters, so they
 //! are counted separately (`KeyGuesses`): a client that presents too many
@@ -29,6 +31,12 @@ use seer_core::contract::CostClass;
 /// refused. Entries idle for a minute are swept, so a real audience stays
 /// far below this; only a flood of distinct addresses reaches it.
 const MAX_TRACKED: usize = 100_000;
+
+/// Least time between two sweeps a request triggers at the cap, per cost
+/// class. A sweep walks every tracked caller under each shard's write lock
+/// (about 0.4 ms at the cap); without this gap a flood that holds the map
+/// full would pay it on every request.
+const INLINE_SWEEP_GAP: Duration = Duration::from_secs(1);
 
 /// The wait reported when a request is refused without consulting a
 /// bucket (the tracking cap, or a cost class with no limiter).
@@ -53,6 +61,8 @@ pub struct Limits {
     keyed: HashMap<CostClass, DefaultKeyedRateLimiter<&'static str>>,
     clock: DefaultClock,
     cap: usize,
+    /// When each class last swept from `check` at the cap.
+    inline_swept: HashMap<CostClass, Mutex<Option<Instant>>>,
     key_guesses: KeyGuesses,
 }
 
@@ -68,7 +78,9 @@ impl Limits {
     pub(crate) fn with_cap(keyed_multiplier: u32, cap: usize) -> Self {
         let mut anonymous = HashMap::new();
         let mut keyed = HashMap::new();
+        let mut inline_swept = HashMap::new();
         for class in CostClass::ALL {
+            inline_swept.insert(class, Mutex::new(None));
             let limit = class.per_minute();
             anonymous.insert(class, RateLimiter::keyed(quota(limit)));
             keyed.insert(
@@ -81,6 +93,7 @@ impl Limits {
             keyed,
             clock: DefaultClock::default(),
             cap,
+            inline_swept,
             key_guesses: KeyGuesses::new(KEY_GUESSES_PER_MINUTE, Duration::from_secs(60), cap),
         }
     }
@@ -101,7 +114,9 @@ impl Limits {
                 // Fail closed at the cap: refusing is bounded, tracking a
                 // flood of distinct addresses is not.
                 if limiter.len() >= self.cap {
-                    limiter.retain_recent();
+                    if self.may_sweep_inline(cost, Instant::now()) {
+                        limiter.retain_recent();
+                    }
                     if limiter.len() >= self.cap {
                         return Err(REFUSED);
                     }
@@ -116,6 +131,24 @@ impl Limits {
             }
         };
         verdict.map_err(|not_until| not_until.wait_time_from(self.clock.now()))
+    }
+
+    /// Whether `check` may sweep `cost`'s limiter now: at most once per
+    /// [`INLINE_SWEEP_GAP`], and never while another request is deciding
+    /// (that one sweeps). A request that may not sweep is refused at the
+    /// cap, which is where it fails closed anyway.
+    fn may_sweep_inline(&self, cost: CostClass, now: Instant) -> bool {
+        let Some(last) = self.inline_swept.get(&cost) else {
+            return false;
+        };
+        let Ok(mut last) = last.try_lock() else {
+            return false;
+        };
+        if last.is_some_and(|at| now.saturating_duration_since(at) < INLINE_SWEEP_GAP) {
+            return false;
+        }
+        *last = Some(now);
+        true
     }
 
     /// How long `ip` must wait before it may present a key again, if it has
@@ -365,6 +398,19 @@ mod tests {
         assert_eq!(limits.tracked(), 50);
         // Keyed callers are not subject to the anonymous cap.
         assert!(limits.check("/a", CostClass::Light, Subject::Keyed).is_ok());
+    }
+
+    #[test]
+    fn at_the_cap_a_request_sweeps_at_most_once_a_second() {
+        let limits = Limits::with_cap(10, 50);
+        let start = Instant::now();
+        assert!(limits.may_sweep_inline(CostClass::Light, start));
+        // A flood holding the map full no longer pays a sweep per request.
+        assert!(!limits.may_sweep_inline(CostClass::Light, start));
+        assert!(!limits.may_sweep_inline(CostClass::Light, start + Duration::from_millis(999)));
+        // Each class keeps its own clock.
+        assert!(limits.may_sweep_inline(CostClass::Heavy, start));
+        assert!(limits.may_sweep_inline(CostClass::Light, start + INLINE_SWEEP_GAP));
     }
 
     #[test]
