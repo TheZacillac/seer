@@ -171,6 +171,9 @@ pub(crate) struct GuardedFetcher {
     /// 127.0.0.1 wiremock fixture. Not settable outside `#[cfg(test)]` builds
     /// — production fetches always validate and pin every hop.
     allow_private: bool,
+    /// When false, a redirect is the final response instead of a hop to
+    /// follow (MTA-STS: RFC 8461 §3.3 forbids following one).
+    follow_redirects: bool,
 }
 
 impl GuardedFetcher {
@@ -179,6 +182,7 @@ impl GuardedFetcher {
             timeout: DEFAULT_TIMEOUT,
             max_body: DEFAULT_MAX_BODY,
             allow_private: false,
+            follow_redirects: true,
         }
     }
 
@@ -191,6 +195,14 @@ impl GuardedFetcher {
     /// Sets the cap on the retained response body.
     pub fn with_max_body(mut self, max_body: usize) -> Self {
         self.max_body = max_body;
+        self
+    }
+
+    /// Returns a redirect as the final response instead of following it,
+    /// for fetches whose protocol forbids redirects. Nothing is requested
+    /// from the `Location`.
+    pub fn without_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -335,6 +347,9 @@ impl GuardedFetcher {
                 .await
                 .map_err(|e| classify_send_error(e, hop == 0))?;
 
+            if !self.follow_redirects {
+                return Ok(response);
+            }
             // A 3xx with no `Location` has nowhere to go and is the final
             // response (RFC 9110 §15.4: `Location` is optional for 300 and
             // absent from 304).
@@ -596,6 +611,32 @@ mod tests {
             "got {}",
             resp.head.final_url
         );
+    }
+
+    #[tokio::test]
+    async fn without_redirects_a_redirect_is_the_final_response() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/start"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/end"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/end"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let resp = GuardedFetcher::new()
+            .allowing_private_hosts()
+            .without_redirects()
+            .get(&format!("{}/start", server.uri()))
+            .await
+            .unwrap();
+
+        assert_eq!(resp.head.status, 302);
+        assert_eq!(resp.head.redirects, 0);
     }
 
     /// Regression: a 3xx without `Location` (a 300 choice page, a 304) was a

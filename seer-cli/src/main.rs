@@ -2110,6 +2110,7 @@ mod exit_code_tests {
                 lists_checked: 9,
                 unavailable: vec![],
                 listed,
+                unchecked: vec![],
                 notes: vec![],
             }))
         };

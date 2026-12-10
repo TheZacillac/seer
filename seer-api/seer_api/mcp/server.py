@@ -668,12 +668,14 @@ _TOOLS: dict[str, _Tool] = {
         "which servers have the record and identifies inconsistencies.",
         _object("domain", domain=_string("Domain name to check"), record_type=_RECORD_TYPE),
         _typed("propagation"),
+        MODERATE_LIMIT,
     ),
     "seer_status": _Tool(
         "Check the health status of a domain including HTTP accessibility, SSL "
         "certificate validity, and domain expiration.",
         _object("domain", domain=_string("Domain name to check (e.g., 'example.com')")),
         _single("status", guard=True),
+        MODERATE_LIMIT,
     ),
     "seer_bulk_lookup": _Tool(
         "Smart lookup for multiple domains at once (tries RDAP first, falls back to "
@@ -856,6 +858,7 @@ _TOOLS: dict[str, _Tool] = {
         "SameSite) and version-disclosing banners, as a 0-100 score and a letter grade.",
         _DOMAIN_SCHEMA,
         _single("headers"),
+        MODERATE_LIMIT,
     ),
     "seer_audit": _Tool(
         "Graded security audit of a domain. Runs email (SPF, DMARC, DKIM selector probing, "

@@ -11,6 +11,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`email.smtp.mta-sts-policy-unusable` audit finding (Medium).** A domain
+  with an `_mta-sts` record whose policy file senders would refuse (not
+  HTTP 200, a redirect, not `text/plain`, or not an STSv1 policy) passed the
+  audit with only a note; the TXT record alone protects nothing. A policy
+  fetch that timed out leaves `email.smtp-tls` incomplete. `SmtpReport`
+  gains `mta_sts_fault`.
+
+### Changed
+- **The MTA-STS policy fetch follows no redirect** (RFC 8461 §3.3), as
+  senders do, and requires `text/plain`.
+
+### Fixed
+- **A failed lookup no longer reads as a clean audit check.**
+  `dns.ns-domains` / `email.mx-domains` are incomplete when the NS or MX
+  lookup failed (`DependencyReport` gains `unresolved`); `email.blocklist`
+  is incomplete, unless something is listed, when the domain's or the mail
+  hosts' addresses could not be looked up (`BlocklistReport` gains
+  `unchecked`); and `email.bimi` is incomplete, not "not applicable", when
+  the DMARC or MX lookup failed. The dependency check now runs its NS and
+  MX lookups together.
+- **seer-server: `/metrics` shares the wrong-key throttle.** It checked the
+  key itself, outside the gate, so wrong keys sent there were not counted
+  and a client blocked for guessing could keep guessing there.
+- **seer-api: `seer_propagation`, `seer_status` and `seer_headers` carry
+  their REST routes' limit (`MODERATE_LIMIT`)** instead of only the flat
+  `/mcp` rate. The REST/MCP parity test now covers moderate limits too.
+
 ## [0.63.0] - 2026-12-07
 
 ### Added

@@ -9,7 +9,10 @@
 //!
 //! * the MTA-STS policy file (RFC 8461), fetched from
 //!   `https://mta-sts.<domain>/.well-known/mta-sts.txt` when the domain has
-//!   an `_mta-sts` record — is each MX host one the policy names?
+//!   an `_mta-sts` record — is each MX host one the policy names? The fetch
+//!   follows no redirect and wants `text/plain` (RFC 8461 §3.3), as senders
+//!   do; a policy senders would not apply is a [`PolicyFault::Unusable`],
+//!   and a fetch that timed out a [`PolicyFault::Unreadable`] (unknown).
 //! * the host's `_25._tcp` TLSA records (RFC 7672) — does one match the
 //!   certificate?
 //!
@@ -180,6 +183,18 @@ impl MtaStsFile {
     }
 }
 
+/// Why a published MTA-STS policy (the `_mta-sts` record is there) could
+/// not be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum PolicyFault {
+    /// The policy host answered, or refused, in a way senders would not
+    /// accept: no policy is in force.
+    Unusable { reason: String },
+    /// The fetch timed out: whether a policy is in force is not known.
+    Unreadable { reason: String },
+}
+
 /// The SMTP view of one domain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmtpReport {
@@ -191,6 +206,9 @@ pub struct SmtpReport {
     /// The MTA-STS policy file, when the domain publishes a usable one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mta_sts: Option<MtaStsFile>,
+    /// Why the policy file the domain advertises could not be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mta_sts_fault: Option<PolicyFault>,
     /// True when no host could be reached on port 25: the network this ran
     /// from most likely blocks it, and the report says nothing.
     pub blocked: bool,
@@ -261,19 +279,20 @@ impl SmtpProber {
             hosts.truncate(MAX_HOSTS);
         }
 
-        let mta_sts = if posture.mta_sts.verdict == PostureVerdict::Present {
+        let (mta_sts, mta_sts_fault) = if posture.mta_sts.verdict == PostureVerdict::Present {
             match self.fetch_policy(&domain).await {
-                Ok(policy) => policy,
-                Err(e) => {
+                Ok(policy) => (Some(policy), None),
+                Err(fault) => {
+                    let (PolicyFault::Unusable { reason } | PolicyFault::Unreadable { reason }) =
+                        &fault;
                     notes.push(format!(
-                        "The MTA-STS policy file could not be read: {}",
-                        e.sanitized_message()
+                        "The MTA-STS policy file could not be used: {reason}."
                     ));
-                    None
+                    (None, Some(fault))
                 }
             }
         } else {
-            None
+            (None, None)
         };
 
         let probes = hosts.iter().map(|host| async {
@@ -303,27 +322,62 @@ impl SmtpProber {
             domain,
             hosts,
             mta_sts,
+            mta_sts_fault,
             blocked,
             notes,
         })
     }
 
-    /// Fetches and parses the MTA-STS policy. `Ok(None)` when the host
-    /// answers with something that is not a policy.
-    async fn fetch_policy(&self, domain: &str) -> Result<Option<MtaStsFile>> {
+    /// Fetches and reads the MTA-STS policy as a sender would: no redirect
+    /// followed (RFC 8461 §3.3).
+    async fn fetch_policy(&self, domain: &str) -> std::result::Result<MtaStsFile, PolicyFault> {
         let url = format!("https://mta-sts.{domain}/.well-known/mta-sts.txt");
-        let response = GuardedFetcher::new()
+        let fetcher = GuardedFetcher::new()
             .with_timeout(self.timeout)
             .with_max_body(MAX_POLICY_BYTES)
-            .get(&url)
-            .await?;
-        if response.head.status != 200 {
-            return Err(SeerError::HttpError(format!(
-                "HTTP {} for the MTA-STS policy",
-                response.head.status
-            )));
+            .without_redirects();
+        match fetcher.get(&url).await {
+            Ok(response) => read_policy(
+                response.head.status,
+                response.head.header("content-type"),
+                &response.body,
+            ),
+            Err(e @ SeerError::Timeout(_)) => Err(PolicyFault::Unreadable {
+                reason: e.sanitized_message(),
+            }),
+            Err(e) => Err(PolicyFault::Unusable {
+                reason: e.sanitized_message(),
+            }),
         }
-        Ok(MtaStsFile::parse(&response.body))
+    }
+}
+
+/// Reads a policy response the way RFC 8461 §3.3 tells senders to: a 200
+/// (a redirect is not followed), `text/plain`, and a body that parses.
+/// Pure.
+fn read_policy(
+    status: u16,
+    content_type: Option<&str>,
+    body: &str,
+) -> std::result::Result<MtaStsFile, PolicyFault> {
+    let unusable = |reason: String| Err(PolicyFault::Unusable { reason });
+    if (300..400).contains(&status) {
+        return unusable(format!(
+            "HTTP {status}: the policy host redirects, and senders do not follow redirects"
+        ));
+    }
+    if status != 200 {
+        return unusable(format!("HTTP {status}"));
+    }
+    let media_type = content_type
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    if media_type.as_deref() != Some("text/plain") {
+        return unusable("the policy is not served as text/plain".to_string());
+    }
+    match MtaStsFile::parse(body) {
+        Some(policy) => Ok(policy),
+        None => unusable("the file is not an STSv1 policy with a valid mode".to_string()),
     }
 }
 
@@ -686,6 +740,28 @@ mod tests {
         assert_eq!(dane_match("chain.test", &presented, &anchor), None);
         // Records of another host do not apply.
         assert_eq!(dane_match("other.test", &presented, &good), None);
+    }
+
+    #[test]
+    fn a_policy_is_read_only_as_senders_read_it() {
+        const BODY: &str = "version: STSv1\nmode: enforce\nmx: mx.example.com\nmax_age: 86400\n";
+        assert!(read_policy(200, Some("text/plain; charset=utf-8"), BODY).is_ok());
+        assert!(read_policy(200, Some("TEXT/PLAIN"), BODY).is_ok());
+        for (status, content_type, body) in [
+            (301, Some("text/plain"), BODY),
+            (404, Some("text/plain"), BODY),
+            (200, Some("text/html"), BODY),
+            (200, None, BODY),
+            (200, Some("text/plain"), "<html>parked</html>"),
+        ] {
+            assert!(
+                matches!(
+                    read_policy(status, content_type, body),
+                    Err(PolicyFault::Unusable { .. })
+                ),
+                "{status} {content_type:?} {body:?}"
+            );
+        }
     }
 
     #[test]

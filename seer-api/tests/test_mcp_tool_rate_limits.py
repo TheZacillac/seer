@@ -15,7 +15,7 @@ import asyncio
 from limits import parse
 
 import seer
-from seer_api._contract import BULK_LIMIT, HEAVY_LIMIT
+from seer_api._contract import BULK_LIMIT, HEAVY_LIMIT, MODERATE_LIMIT
 from seer_api.limiting import limiter
 from seer_api.mcp import server
 from seer_api.routers import dns, intel, lookup, propagation, rdap, ssl, status, tld, whois
@@ -170,8 +170,13 @@ def test_contract_limits_match_across_rest_and_mcp():
     """Regression: REST /subdomains was a literal 20/minute while
     seer_subdomains carried HEAVY_LIMIT (5/minute) for the same resolve=true
     fan-out. An operation on a contract limit (`_contract.BULK_LIMIT` /
-    `HEAVY_LIMIT`) on either surface must carry exactly that limit on both."""
-    contract = {parse(BULK_LIMIT), parse(HEAVY_LIMIT)}
+    `HEAVY_LIMIT` / `MODERATE_LIMIT`) on either surface must carry exactly
+    that limit on both.
+
+    Regression: seer_propagation, seer_status and seer_headers carried no
+    per-tool limit, so MCP allowed the flat /mcp rate (30/minute by
+    default) where REST allowed MODERATE_LIMIT."""
+    contract = {parse(BULK_LIMIT), parse(HEAVY_LIMIT), parse(MODERATE_LIMIT)}
     mismatched = {}
     for tool, endpoints in _REST_TWINS.items():
         mcp_limit = server._TOOLS[tool].rate_limit

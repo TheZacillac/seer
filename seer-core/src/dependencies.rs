@@ -10,7 +10,9 @@
 //! each through [`SmartLookup`].
 //!
 //! Only a high-confidence "available" verdict is [`DependencyState::Available`];
-//! a failed or uncertain lookup is `Unknown`, never a finding. At most
+//! a failed or uncertain lookup is `Unknown`, never a finding. A role whose
+//! NS or MX lookup failed is listed in [`DependencyReport::unresolved`], so
+//! "no hosts found" is never mistaken for "no outside dependency". At most
 //! `MAX_DEPENDENCIES` domains are checked, NS before MX.
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +62,10 @@ pub struct Dependency {
 pub struct DependencyReport {
     pub domain: String,
     pub dependencies: Vec<Dependency>,
+    /// Roles whose NS or MX lookup failed: their hosts, and so their
+    /// dependencies, are not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved: Vec<DependencyRole>,
     /// Lookups that failed and dependencies left unchecked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -110,18 +116,24 @@ where
 {
     let domain = normalize_domain(domain)?;
     let mut notes = Vec::new();
+    let mut unresolved = Vec::new();
     let mut found: Vec<Dependency> = Vec::new();
-    for (role, record_type) in [
-        (DependencyRole::Ns, RecordType::NS),
-        (DependencyRole::Mx, RecordType::MX),
+    let (ns, mx) = futures::join!(
+        dns.resolve(&domain, RecordType::NS, None),
+        dns.resolve(&domain, RecordType::MX, None),
+    );
+    for (role, record_type, answer) in [
+        (DependencyRole::Ns, RecordType::NS, ns),
+        (DependencyRole::Mx, RecordType::MX, mx),
     ] {
-        let hosts = match dns.resolve(&domain, record_type, None).await {
+        let hosts = match answer {
             Ok(records) => role_hosts(&records),
             Err(e) => {
                 notes.push(format!(
                     "The {record_type} records could not be looked up ({}).",
                     e.sanitized_message()
                 ));
+                unresolved.push(role);
                 Vec::new()
             }
         };
@@ -164,6 +176,7 @@ where
     Ok(DependencyReport {
         domain,
         dependencies: found,
+        unresolved,
         notes,
     })
 }
@@ -254,5 +267,23 @@ mod tests {
         .unwrap();
         assert!(report.dependencies.is_empty());
         assert_eq!(report.notes.len(), 2, "{:?}", report.notes);
+        assert_eq!(
+            report.unresolved,
+            [DependencyRole::Ns, DependencyRole::Mx],
+            "a failed lookup must not read as no dependencies"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_records_is_resolved_not_unresolved() {
+        let port = spawn_mock_dns_fn(|_, _| MockReply::NoData).await;
+        let dns = mock_dns_resolver_default(port);
+        let report = check_with(&dns, "corp.example", |_| async {
+            DependencyState::Registered
+        })
+        .await
+        .unwrap();
+        assert!(report.dependencies.is_empty());
+        assert!(report.unresolved.is_empty());
     }
 }

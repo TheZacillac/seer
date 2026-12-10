@@ -2165,6 +2165,7 @@ fn fixture_blocklists() -> BlocklistReport {
             reason: "query refused (public resolver or rate limit)".into(),
         }],
         listed: true,
+        unchecked: vec![],
         notes: vec!["2 more addresses were not checked".into()],
     }
 }

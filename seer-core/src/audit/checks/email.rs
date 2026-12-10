@@ -229,8 +229,14 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
         }
     }
 
-    if matches!(p.mx, MailExchangers::Null | MailExchangers::Absent) {
+    // An unknown input is incomplete, never "not applicable": a failed DMARC
+    // lookup is not a non-enforcing policy.
+    if p.mx == MailExchangers::Unknown {
+        out.incomplete(BIMI, E, "MX lookup failed");
+    } else if matches!(p.mx, MailExchangers::Null | MailExchangers::Absent) {
         out.not_applicable(BIMI, E, "domain receives no mail");
+    } else if p.dmarc.verdict == PostureVerdict::Unknown {
+        out.incomplete(BIMI, E, "DMARC lookup failed");
     } else if !enforcing(&p.dmarc) {
         out.not_applicable(BIMI, E, "BIMI requires an enforcing DMARC policy");
     } else if p.bimi.verdict == PostureVerdict::Unknown {
@@ -755,6 +761,34 @@ mod tests {
                         reason: "domain receives no mail".into()
                     }));
         }
+    }
+
+    /// BIMI depends on the MX hosts and an enforcing DMARC policy: when
+    /// either lookup failed, BIMI is incomplete, not "not applicable" and
+    /// not graded.
+    #[test]
+    fn bimi_is_incomplete_when_its_inputs_are_unknown() {
+        let bimi = |out: &CheckOutput| {
+            out.runs
+                .iter()
+                .find(|r| r.check == "email.bimi")
+                .map(|r| r.status.clone())
+        };
+        let mut p = hardened();
+        p.dmarc.present = false;
+        p.dmarc.verdict = PostureVerdict::Unknown;
+        assert!(matches!(
+            bimi(&assess("example.com", &p)),
+            Some(CheckStatus::Incomplete { .. })
+        ));
+
+        let mut p = hardened();
+        p.mx = MailExchangers::Unknown;
+        p.bimi.present = false;
+        p.bimi.verdict = PostureVerdict::Absent;
+        let out = assess("example.com", &p);
+        assert!(!ids(&out).contains(&"email.bimi.missing"));
+        assert!(matches!(bimi(&out), Some(CheckStatus::Incomplete { .. })));
     }
 
     /// A published MTA-STS record senders ignore (RFC 8461 §3.1: several
