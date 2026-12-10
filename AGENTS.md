@@ -43,7 +43,7 @@ in `seer-core`. The other four parse input, call core and present results.
 | Intelligence | `abuse.rs` (registrar and network abuse contacts), `parked.rs` (parked / for sale / live), `stack.rs` (DNS, mail and web providers), `sweep.rs` (one label across TLDs), `portfolio.rs` (roll-up of a domain list), `evidence.rs` (hashed capture), `zone.rs` (zone file against live DNS), `mailreport.rs` (DMARC aggregate and TLS-RPT readers), `svcb.rs` (HTTPS records, HTTP/3, ECH) |
 | Assessment | `audit/` (finding model, scorer, `CHECKS` adapters and their `Selection`, `export.rs` for SARIF and JUnit, `estate.rs` for the domain-plus-subdomains roll-up), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
-| Infra | `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging.rs`, `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
+| Infra | `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging/` (console + opt-in local file, `seer logs` pieces, `export.rs` JSON report), `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
 | CLI-only | `output/` (formatters), `colors.rs`, `history.rs`, `watchlist.rs` (also the watch audit with its grade history in `~/.seer/audit-baselines.json`, and the certificate watch in `~/.seer/cert-baselines.json`), `drift.rs`, `diff.rs` |
 
 ### seer-cli/src
@@ -52,7 +52,7 @@ in `seer-core`. The other four parse input, call core and present results.
 - `query.rs` — `Query` enum + `query::run()`: the **one** single-shot pipeline
   for the CLI, REPL and TUI. `payload.rs` is the serializable result enum.
 - `dig_args.rs` / `dns_args.rs` — the one dig and compare/follow grammars.
-- `bulk.rs`, `manage.rs` (watch/history/config), `ops.rs` (shared pieces,
+- `bulk.rs`, `manage.rs` (watch/history/config/logs), `ops.rs` (shared pieces,
   `BULK_OPS`, `STORE_LOCK`), `utils.rs`.
 - `repl/` — `catalog.rs` is the command table driving completion, hints,
   help and usage errors (plus the welcome screen's `STARTERS` and `TIPS`);

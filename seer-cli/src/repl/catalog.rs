@@ -242,6 +242,11 @@ pub const SECTIONS: &[Section] = &[
                 "[markdown|json|yaml]",
                 "Copy last result to clipboard (default: markdown)",
             ),
+            cmd(
+                "logs",
+                "[status | on [--level <level>] | off | export [--since <span>] [--level <level>] [--redact] [-o <file>] | clear]",
+                "Local log file: on/off, status, JSON export, clear",
+            ),
             cmd("clear", "", "Clear screen"),
             cmd("help", "", "Show this help"),
             cmd("exit", "", "Exit the program"),
