@@ -624,7 +624,14 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let (mut tcp, _) = listener.accept().await.unwrap();
-            let _ = tcp.read(&mut [0u8; 1024]).await;
+            // Read the whole ClientHello record: with a post-quantum key
+            // share it is over 1 KB, and closing a socket that still holds
+            // unread bytes makes Windows send a reset instead of the alert.
+            let mut header = [0u8; 5];
+            if tcp.read_exact(&mut header).await.is_ok() {
+                let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+                let _ = tcp.read_exact(&mut vec![0u8; len]).await;
+            }
             let _ = tcp.write_all(&[21, 3, 3, 0, 2, 2, 40]).await;
         });
 
