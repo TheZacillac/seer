@@ -30,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gains `mta_sts_fault`.
 
 ### Changed
+- **The audit asks for the email posture once.** The SMTP check re-ran the
+  whole email-posture lookup (SPF walk, DMARC, BIMI, TLS-RPT, MX
+  addresses) on its own resolver; it now reads the email check's, about 16
+  fewer DNS queries per audit and per `--estate` subdomain. The MTA-STS
+  policy fetch runs alongside the port-25 probes instead of before them,
+  so a slow policy host no longer delays the SMTP check by up to the HTTP
+  timeout.
+- **seer-server sweeps the anonymous limiter at most once a second at its
+  cap.** A flood of distinct addresses that held the tracking map full made
+  every anonymous request walk all 100k entries (~0.4 ms each); requests
+  at the cap are still refused.
+- **seer-api sends binding results without FastAPI's `jsonable_encoder`
+  pass**, which cost about five times the JSON encoding itself on large
+  results (bulk jobs, big subdomain lists), on the event loop.
+- Windows builds no longer compile a second `windows-sys` (0.52).
 - **The log file moved from `~/.arcanum/logs` to `~/.seer/logs`**, and is
   always JSON lines (whatever `ARCANUM_LOG_FORMAT` says, which now applies
   to the console only). `ARCANUM_LOG_DIR` still picks another folder.
