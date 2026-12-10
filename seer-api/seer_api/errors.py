@@ -29,6 +29,7 @@ from collections.abc import Awaitable
 from typing import TypeVar
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 
 import seer
 
@@ -120,14 +121,25 @@ def http_error(exc: Exception, message: str = "Request failed") -> HTTPException
     return HTTPException(status_code=status, detail=safe_error_message(exc, message))
 
 
-async def as_http(call: Awaitable[T], message: str) -> T:
+async def as_http(call: Awaitable[T], message: str) -> T | JSONResponse:
     """Await a handler's core call, re-raising any failure via :func:`http_error`.
 
     Pass the un-awaited ``run_seer(...)`` / ``stream_bulk(...)`` coroutine.
     An SSRF refusal inside it (``ssrf.guarded``) is a ``ValueError`` and so
     a 400 like any other invalid input.
+
+    A ``dict`` or ``list`` result comes back already wrapped in a
+    :class:`JSONResponse`. The bindings return plain JSON values (serde
+    output), so FastAPI's ``jsonable_encoder`` pass would rebuild the whole
+    structure for nothing; on a large result (a bulk job, a big CT-log
+    subdomain list) it cost about five times the ``json.dumps`` itself,
+    on the event loop. Anything else (a string, a streaming response) is
+    returned as it came.
     """
     try:
-        return await call
+        result = await call
     except Exception as e:
         raise http_error(e, message) from e
+    if isinstance(result, (dict, list)):
+        return JSONResponse(result)
+    return result
