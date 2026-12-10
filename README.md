@@ -299,6 +299,14 @@ seer watch remove example.com
 seer history example.com
 seer history --clear
 
+# Local log file (off by default; never leaves this machine)
+seer logs                         # status: on/off, level, folder, files
+seer logs on --level debug        # sets [logging] in ~/.seer/config.toml
+seer logs export --since 7d       # one JSON report: seer-logs-<date>-<time>.json
+seer logs export --redact -o report.json   # names, IPs and emails tokenized
+seer logs off
+seer logs clear
+
 # Bulk operations (with CSV export) — ops: lookup, whois, rdap, dig, prop,
 # status, avail, info, ssl, caa, posture, confusables, blocklist, routing, audit
 seer bulk lookup domains.txt
@@ -1018,8 +1026,8 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `RUST_LOG` | CLI logging level (`trace` / `debug` / `info` / `warn` / `error`) | — |
 | `ARCANUM_LOG_LEVEL` | Logging level or filter for the CLI (where it takes precedence over `RUST_LOG`), seer-server (always JSON lines) and the API's logger. The Python bindings read no log variable: they log through Python's `logging` | — |
 | `ARCANUM_LOG_FORMAT` | CLI log line format: `text` or `json` | `text` |
-| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` also writes a daily-rotated log file | off |
-| `ARCANUM_LOG_DIR` | Directory for that log file | `~/.arcanum/logs` |
+| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` writes the daily log file, `0` / `false` / `no` stops it, overriding `[logging] enabled` | off |
+| `ARCANUM_LOG_DIR` | Directory for that log file | `~/.seer/logs` |
 | `ARCANUM_OTEL_ENDPOINT` | OTLP endpoint for trace export (builds with the `otel` feature only) | — |
 | `SEER_LOG_LEVEL` | API log level; `ARCANUM_LOG_LEVEL` takes precedence when set | `INFO` |
 | `SEER_DOMAIN_ALLOWLIST` | Comma-separated allowlist restricting which domains may be queried | — |
@@ -1058,9 +1066,53 @@ per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
 delivery, `audit = true` to audit every watched domain, `certs = true` to
 watch certificate issuance), an `[audit]` table (`skip`, `third_party`), a
-`[tui]` table (`theme = "frappe"` or `"latte"`) and a `[repl]` table
-(`banner = "full"`, `"compact"` or `"off"`). Applies to the CLI and REPL;
-the TUI reads the output format and theme.
+`[tui]` table (`theme = "frappe"` or `"latte"`), a `[repl]` table
+(`banner = "full"`, `"compact"` or `"off"`) and a `[logging]` table (below).
+Applies to the CLI and REPL; the TUI reads the output format, theme and
+`[logging]`.
+
+### Logging
+
+Seer can keep a local log of what it did, for troubleshooting or a report.
+It is off by default and never sent anywhere: lines go only to files on
+this machine.
+
+```toml
+[logging]
+enabled = false      # `seer logs on` / `seer logs off` set this for you
+level = "info"       # error | warn | info | debug | trace, or a filter
+retention_days = 14  # the newest N daily files are kept (1–365)
+```
+
+When on, seer writes one file per day, `~/.seer/logs/seer.log.YYYY-MM-DD`,
+as JSON lines. The folder is owner-only (0700) and the files 0600 on Unix.
+The file has its own level, so a `debug` file does not make the console
+chatty. `ARCANUM_LOG_FILE`, `ARCANUM_LOG_LEVEL` (then `RUST_LOG`) and
+`ARCANUM_LOG_DIR` override the table.
+
+`seer logs export` gathers the files into one JSON document:
+
+```json
+{"header": {"report": "seer-logs", "format_version": 1, "seer_version": "…",
+            "os": "…", "arch": "…", "exported_at": "…",
+            "filters": {"since": …, "min_level": …, "redacted": false},
+            "settings": {"enabled": true, "level": "info", "retention_days": 14, "dir": "…"}},
+ "entries": [ {"timestamp": "…", "level": "INFO", "fields": {…}, "target": "…"}, … ],
+ "summary": {"files": […], "entries": 42, "skipped_lines": 0, "unreadable_files": []}}
+```
+
+`--since` takes a span (`30m`, `12h`, `7d`, `2w`), a date or an RFC 3339
+time; `--level` keeps that level and above; `-o` picks the file (`-` for
+stdout). `--redact` replaces domain names, IP addresses and email
+addresses with `[redacted:<hash>]` tokens (one name, one token within a
+report, salted per export so tokens can't be matched across reports) and
+leaves the folder path out of the header. The header never includes API
+keys, webhook URLs or other config values.
+
+The only logging that can touch the network is the optional OTLP trace
+exporter, which needs a build with the `otel` feature and
+`ARCANUM_OTEL_ENDPOINT`; release binaries are built without it, and the
+`[logging]` switch never turns it on.
 
 ### Timeouts
 

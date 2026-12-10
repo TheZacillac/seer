@@ -298,6 +298,53 @@ pub fn parse_history_args(args: &[&str]) -> Result<(Option<String>, bool), Strin
     Ok((domain, clear))
 }
 
+/// Parses `logs [status | on [--level L] | off | export [--since S]
+/// [--level L] [--redact] [-o FILE] | clear]` into the action `seer logs`
+/// takes; no action is `status`.
+pub fn parse_logs_args(args: &[&str]) -> Result<crate::manage::LogsAction, String> {
+    use crate::manage::LogsAction;
+    let usage = catalog::usage("logs");
+    let Some((action, rest)) = args.split_first() else {
+        return Ok(LogsAction::Status);
+    };
+    // `--flag value` pairs; a flag without its value is a usage error.
+    let mut level = None;
+    let mut since = None;
+    let mut output = None;
+    let mut redact = false;
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        let mut value = |name: &str| {
+            iter.next()
+                .map(|v| v.to_string())
+                .ok_or_else(|| format!("{name} needs a value\n{usage}"))
+        };
+        match (*action, *arg) {
+            ("on" | "export", "--level") => level = Some(value("--level")?),
+            ("export", "--since") => since = Some(value("--since")?),
+            ("export", "-o" | "--output") => output = Some(value("-o")?.into()),
+            ("export", "--redact") => redact = true,
+            _ => {
+                reject_unknown_flag(arg, &usage)?;
+                return Err(unexpected(arg, &usage));
+            }
+        }
+    }
+    match *action {
+        "status" => Ok(LogsAction::Status),
+        "on" => Ok(LogsAction::On { level }),
+        "off" => Ok(LogsAction::Off),
+        "clear" => Ok(LogsAction::Clear),
+        "export" => Ok(LogsAction::Export {
+            since,
+            level,
+            redact,
+            output,
+        }),
+        other => Err(format!("Unknown logs action: {other}\n{usage}")),
+    }
+}
+
 /// Parsed arguments for the REPL `subdomains` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubdomainsArgs {
@@ -667,6 +714,39 @@ mod tests {
         assert!(err.starts_with("Unknown option: --clera"), "{err}");
     }
 
+    #[test]
+    fn logs_args_parse_every_action_and_reject_strays() {
+        use crate::manage::LogsAction;
+        assert_eq!(parse_logs_args(&[]).unwrap(), LogsAction::Status);
+        assert_eq!(parse_logs_args(&["off"]).unwrap(), LogsAction::Off);
+        assert_eq!(
+            parse_logs_args(&["on", "--level", "debug"]).unwrap(),
+            LogsAction::On {
+                level: Some("debug".into())
+            }
+        );
+        assert_eq!(
+            parse_logs_args(&["export", "--since", "7d", "--redact", "-o", "r.json"]).unwrap(),
+            LogsAction::Export {
+                since: Some("7d".into()),
+                level: None,
+                redact: true,
+                output: Some("r.json".into()),
+            }
+        );
+        let usage = catalog::usage("logs");
+        for bad in [
+            &["bogus"][..],
+            &["off", "--level", "x"],
+            &["export", "--since"],
+            &["clear", "now"],
+            &["on", "--redact"],
+        ] {
+            let err = parse_logs_args(bad).unwrap_err();
+            assert!(err.contains(&usage), "{bad:?}: {err}");
+        }
+    }
+
     // ---------------- parse_query ----------------
 
     /// Every catalog command that is not a session/multi-step built-in must
@@ -675,7 +755,7 @@ mod tests {
     #[test]
     fn every_query_command_parses_or_reports_its_usage() {
         let builtins = [
-            "help", "exit", "bulk", "follow", "watch", "history", "set", "copy", "clear",
+            "help", "exit", "bulk", "follow", "watch", "history", "logs", "set", "copy", "clear",
         ];
         for command in catalog::commands().filter(|c| !builtins.contains(&c.name)) {
             if let Err(e) = parse_query(command.name, &[command.name]) {

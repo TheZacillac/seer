@@ -252,6 +252,17 @@ enum Commands {
         #[arg(value_enum)]
         shell: Shell,
     },
+    /// Turn the local log file on or off, show it, export it or clear it
+    ///
+    /// Off by default. When on, seer writes one JSON-lines file per day to
+    /// ~/.seer/logs (owner-only) and keeps the newest `[logging]
+    /// retention_days`. Logs never leave this machine; `export` gathers
+    /// them into one JSON report you can attach to a bug report.
+    /// With no action, shows the status.
+    Logs {
+        #[command(subcommand)]
+        action: Option<manage::LogsAction>,
+    },
     /// Show or initialize configuration
     Config {
         /// Initialize default config file at ~/.seer/config.toml
@@ -598,24 +609,26 @@ async fn main() -> ExitCode {
     // profile's panic = "abort", which skips RawModeGuard's Drop.
     utils::install_raw_mode_panic_hook();
 
+    // Load the user config once, first: its `[logging]` section decides
+    // whether there is a log file, and it provides the default output
+    // format plus the per-protocol timeouts, nameserver, and bulk settings
+    // threaded into the command handlers below.
+    let config = seer_core::SeerConfig::load();
+
     // Initialize tracing with progress-aware writer.
     // Routes log output through the progress bar when one is active,
     // preventing logs from interfering with progress bar display.
-    // Respects ARCANUM_LOG_LEVEL, ARCANUM_LOG_FORMAT, ARCANUM_LOG_FILE env vars.
+    // Respects `[logging]` and the ARCANUM_LOG_* env vars.
     // Every path below returns to here — none calls `process::exit` — so this
     // guard drops and flushes buffered log lines before the process ends.
-    let _log_guard = seer_core::logging::init_logging_with_writer(
-        "seer",
+    let _log_guard = seer_core::logging::init_logging(
+        seer_core::logging::APP_NAME,
         "error",
         display::ProgressWriterFactory::new(),
+        &config.logging,
     );
 
     let cli = Cli::parse();
-
-    // Load the user config once: it provides the default output format plus the
-    // per-protocol timeouts, nameserver, and bulk settings threaded into the
-    // command handlers below.
-    let config = seer_core::SeerConfig::load();
 
     let (format, result) = match cli.command {
         Some(command) => {
@@ -1015,6 +1028,13 @@ async fn execute_command(
         }
         Commands::History { domain, clear } => {
             output.show_listing(&manage::history(domain.as_deref(), clear, "seer lookup").await?);
+            return Ok(0);
+        }
+        Commands::Logs { action } => {
+            let action = action.unwrap_or(manage::LogsAction::Status);
+            if let Some(listing) = manage::logs(action, config)? {
+                output.show_listing(&listing);
+            }
             return Ok(0);
         }
         Commands::Config { init } => {
