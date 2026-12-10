@@ -277,11 +277,7 @@ impl Auditor {
         };
         selection.validate(checks::CHECKS)?;
         let output = {
-            let ctx = checks::AuditContext {
-                auditor: self,
-                domain: &domain,
-                host: &host,
-            };
+            let ctx = checks::AuditContext::new(self, &domain, &host);
             checks::run_specs(checks::CHECKS, &ctx, self.deadline, selection).await
         };
         Ok(AuditReport::assemble(

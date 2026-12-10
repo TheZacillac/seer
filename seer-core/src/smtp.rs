@@ -21,7 +21,8 @@
 //! never reported as "no STARTTLS".
 //!
 //! Like the other probes, nothing here retries: each host is connected to
-//! once (across its addresses, IPv4 first), under one deadline.
+//! once (across its addresses, IPv4 first), under one connect deadline.
+//! The policy fetch runs alongside the port-25 probes, not before them.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -40,7 +41,9 @@ use crate::dns::DnsResolver;
 use crate::error::{Result, SeerError};
 use crate::http::GuardedFetcher;
 use crate::net::{connect_any, resolve_public_host, ConnectError};
-use crate::posture::{lookup_email_posture, MailExchangers, PostureVerdict, TlsaRecord};
+use crate::posture::{
+    lookup_email_posture, EmailPosture, MailExchangers, PostureVerdict, TlsaRecord,
+};
 use crate::tls::PresentedChain;
 use crate::validation::normalize_domain;
 
@@ -246,6 +249,13 @@ impl SmtpProber {
         }
     }
 
+    /// Points the prober's DNS at a test fixture.
+    #[cfg(test)]
+    pub(crate) fn with_dns(mut self, dns: DnsResolver) -> Self {
+        self.dns = dns;
+        self
+    }
+
     /// Probes every mail host of `domain` (at most five).
     ///
     /// # Errors
@@ -255,6 +265,23 @@ impl SmtpProber {
     pub async fn probe(&self, domain: &str) -> Result<SmtpReport> {
         let domain = normalize_domain(domain)?;
         let posture = lookup_email_posture(&self.dns, &domain, None).await?;
+        self.probe_with_posture(&domain, &posture).await
+    }
+
+    /// [`probe`](Self::probe) with the domain's email posture already looked
+    /// up: the audit computes it once for both its email and SMTP checks, so
+    /// the posture's queries (SPF walk, DMARC, BIMI, TLS-RPT, MX addresses)
+    /// are not sent twice. Only the MX set, the `_mta-sts` verdict and the
+    /// `_25._tcp` TLSA records are read from it.
+    ///
+    /// # Errors
+    /// Only for a domain that fails normalization.
+    pub(crate) async fn probe_with_posture(
+        &self,
+        domain: &str,
+        posture: &EmailPosture,
+    ) -> Result<SmtpReport> {
+        let domain = normalize_domain(domain)?;
         let mut notes = Vec::new();
         let mut hosts: Vec<String> = match &posture.mx {
             MailExchangers::Hosts(hosts) => hosts.clone(),
@@ -279,23 +306,17 @@ impl SmtpProber {
             hosts.truncate(MAX_HOSTS);
         }
 
-        let (mta_sts, mta_sts_fault) = if posture.mta_sts.verdict == PostureVerdict::Present {
-            match self.fetch_policy(&domain).await {
-                Ok(policy) => (Some(policy), None),
-                Err(fault) => {
-                    let (PolicyFault::Unusable { reason } | PolicyFault::Unreadable { reason }) =
-                        &fault;
-                    notes.push(format!(
-                        "The MTA-STS policy file could not be used: {reason}."
-                    ));
-                    (None, Some(fault))
-                }
+        // The policy fetch and the port-25 probes don't depend on each other
+        // (the policy is matched against the hosts afterwards), so they run
+        // together: a slow policy host no longer delays the probes.
+        let policy = async {
+            if posture.mta_sts.verdict == PostureVerdict::Present {
+                Some(self.fetch_policy(&domain).await)
+            } else {
+                None
             }
-        } else {
-            (None, None)
         };
-
-        let probes = hosts.iter().map(|host| async {
+        let probes = join_all(hosts.iter().map(|host| async {
             let addrs = match resolve_public_host(host, SMTP_PORT).await {
                 Ok(addrs) => addrs,
                 Err(e) => {
@@ -303,8 +324,20 @@ impl SmtpProber {
                 }
             };
             converse(host, &addrs, self.timeout, &posture.dane.records).await
-        });
-        let mut hosts = join_all(probes).await;
+        }));
+        let (policy, mut hosts) = tokio::join!(policy, probes);
+        let (mta_sts, mta_sts_fault) = match policy {
+            Some(Ok(policy)) => (Some(policy), None),
+            Some(Err(fault)) => {
+                let (PolicyFault::Unusable { reason } | PolicyFault::Unreadable { reason }) =
+                    &fault;
+                notes.push(format!(
+                    "The MTA-STS policy file could not be used: {reason}."
+                ));
+                (None, Some(fault))
+            }
+            None => (None, None),
+        };
         if let Some(policy) = &mta_sts {
             for host in &mut hosts {
                 host.mta_sts_match = Some(policy.names(&host.host));
