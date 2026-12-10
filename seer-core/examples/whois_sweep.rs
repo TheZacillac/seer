@@ -88,7 +88,9 @@ const PINNED_PROBES: &[(&str, &str)] = &[
     ("vg", "google.vg"),
     // IDN ccTLDs: none of the candidates is registered under them, so each
     // probe is a delegated name taken from certificate-transparency logs
-    // (2026-12-02). When one lapses its row turns `no_probe`: pin another.
+    // (2026-12-02; .香港, .موريتانيا, .بارت, .تونس, .ລາວ and .فلسطين
+    // 2026-12-10). When one lapses its row turns `no_probe`: pin another.
+    // .عمان, .ڀارت and .مليسيا have no name in the logs yet (#180).
     ("xn--2scrj9c", "xn--3rc1db9db0c1fd7bsg.xn--2scrj9c"),
     ("xn--3hcrj9c", "xn--3hcraanbb1icc.xn--3hcrj9c"),
     ("xn--45br5cyl", "xn--45baa7azfwo.xn--45br5cyl"),
@@ -113,10 +115,13 @@ const PINNED_PROBES: &[(&str, &str)] = &[
         "xn--i1b1b5boo7a8awb0ejh6grdd.xn--h2brj9c8c",
     ),
     ("xn--j1amh", "xn--90adfczrijrn.xn--j1amh"),
+    ("xn--j6w193g", "xn--v2q.xn--j6w193g"),
     ("xn--l1acc", "xn--80agkf3b.xn--l1acc"),
     ("xn--lgbbat1ad8j", "xn--mgbagxi7ih7b.xn--lgbbat1ad8j"),
     ("xn--mgba3a4f16a", "xn--mgbw.xn--mgba3a4f16a"),
     ("xn--mgbaam7a8h", "xn--mgbfb0ao5a4i.xn--mgbaam7a8h"),
+    ("xn--mgbah1a3hjkrd", "xn--igbicb2n.xn--mgbah1a3hjkrd"),
+    ("xn--mgbbh1a", "xn--mgbab3c5e7n3t.xn--mgbbh1a"),
     ("xn--mgbbh1a71e", "xn--mgba1gd2x6cux.xn--mgbbh1a71e"),
     ("xn--mgberp4a5d4ar", "xn--ngbkm4h.xn--mgberp4a5d4ar"),
     ("xn--mgbtx2b", "xn--lgbg2gm.xn--mgbtx2b"),
@@ -124,6 +129,8 @@ const PINNED_PROBES: &[(&str, &str)] = &[
     ("xn--o3cw4h", "xn--42cl2bj2hxbd2g.xn--o3cw4h"),
     ("xn--ogbpf8fl", "xn---10-ozed7cr5cze1b.xn--ogbpf8fl"),
     ("xn--p1ai", "xn--j1ail.xn--p1ai"),
+    ("xn--pgbs0dh", "xn--mgbkt.xn--pgbs0dh"),
+    ("xn--q7ce6a", "xn--y6c3ac6gwa.xn--q7ce6a"),
     ("xn--qxa6a", "xn--qxakev.xn--qxa6a"),
     ("xn--rvc1e0am3e", "xn--0wcdw7d5a.xn--rvc1e0am3e"),
     ("xn--s9brj9c", "xn--g9b7dva0r.xn--s9brj9c"),
@@ -131,6 +138,7 @@ const PINNED_PROBES: &[(&str, &str)] = &[
     ("xn--xkc2dl3a5ee0h", "xn--hlc4aa8im2a.xn--xkc2dl3a5ee0h"),
     ("xn--y9a3aq", "xn--y9a1at4d.xn--y9a3aq"),
     ("xn--yfro4i67o", "xn--blq86k2rdk3uukao23j1qb.xn--yfro4i67o"),
+    ("xn--ygbi2ammx", "xn--ngbw4bm3ab.xn--ygbi2ammx"),
 ];
 
 struct Args {
