@@ -280,6 +280,7 @@ impl Repl {
             "follow" => self.execute_follow(args).await,
             "watch" => self.execute_watch(args).await,
             "history" => self.execute_history(args).await,
+            "logs" => self.execute_logs(args),
             "set" => self.execute_set(args),
             "copy" => self.execute_copy(args),
             "clear" => {
@@ -438,6 +439,21 @@ impl Repl {
                 println!("{}", listing.render(self.context.output_format));
                 CommandResult::Continue
             }
+            Err(e) => CommandResult::Error(e),
+        }
+    }
+
+    fn execute_logs(&self, args: &[&str]) -> CommandResult {
+        let action = match commands::parse_logs_args(args) {
+            Ok(action) => action,
+            Err(e) => return CommandResult::Error(e),
+        };
+        match crate::manage::logs(action, &self.context.config) {
+            Ok(Some(listing)) => {
+                println!("{}", listing.render(self.context.output_format));
+                CommandResult::Continue
+            }
+            Ok(None) => CommandResult::Continue,
             Err(e) => CommandResult::Error(e),
         }
     }

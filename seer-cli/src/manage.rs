@@ -1,4 +1,4 @@
-//! The local-state commands — `watch`, `history` and `config` — for the CLI
+//! The local-state commands — `watch`, `history`, `config` and `logs` — for the CLI
 //! and the REPL. Each produces a [`Listing`]: the prose a human reads plus
 //! the data behind it, so `--format json|yaml` (and `-q`/`--fields` in the
 //! CLI) get a structured document instead of the prose.
@@ -345,9 +345,286 @@ pub fn config_init() -> Result<Listing, String> {
     ))
 }
 
+/// `seer logs` / REPL `logs`: what to do with the local log file.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
+pub enum LogsAction {
+    /// Show whether logging is on, its level, folder and files (the default)
+    Status,
+    /// Turn the log file on (sets `[logging] enabled = true` in ~/.seer/config.toml)
+    On {
+        /// Level or filter for the file: error, warn, info, debug, trace
+        #[arg(long)]
+        level: Option<String>,
+    },
+    /// Turn the log file off (files already written are kept)
+    Off,
+    /// Write the log files to one JSON report, for a bug report or audit
+    Export {
+        /// Only lines from this span back (30m, 12h, 7d, 2w) or since a
+        /// date (2026-12-01) or RFC 3339 time
+        #[arg(long)]
+        since: Option<String>,
+        /// Only lines at this level or more severe (error, warn, info, debug, trace)
+        #[arg(long)]
+        level: Option<String>,
+        /// Replace domain names, IP addresses and email addresses with
+        /// tokens (one name, one token within the report)
+        #[arg(long)]
+        redact: bool,
+        /// File to write (`-` for stdout). Default:
+        /// seer-logs-<date>-<time>.json in the current folder
+        #[arg(short, long)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Delete the log files
+    Clear,
+}
+
+/// The report of one `logs` action. `None` when an export went to stdout:
+/// its summary was printed on stderr so the report stays parseable.
+pub fn logs(action: LogsAction, config: &seer_core::SeerConfig) -> Result<Option<Listing>, String> {
+    use seer_core::logging::{self, FileLogSettings, APP_NAME};
+
+    let settings = FileLogSettings::resolve(&config.logging);
+    match action {
+        LogsAction::Status => {
+            let files = logging::log_files(&settings.dir, APP_NAME)
+                .map_err(|e| format!("Could not read {}: {e}", settings.dir.display()))?;
+            Ok(Some(logs_status(&settings, &files)))
+        }
+        LogsAction::On { level } => {
+            let path = logging::write_enabled_to_config(true, level.as_deref())
+                .map_err(|e| e.to_string())?;
+            let now = FileLogSettings::resolve(&seer_core::config::LoggingConfig {
+                enabled: true,
+                level: level.unwrap_or_else(|| settings.level.clone()),
+                ..config.logging.clone()
+            });
+            let mut text = format!(
+                "Logging is {} (level {}). Files go to {}.\nThey stay on this machine; `seer logs export` writes a report.",
+                "on".ctp_green(),
+                now.level,
+                now.dir.display()
+            );
+            if !now.enabled {
+                text.push_str("\nNote: ARCANUM_LOG_FILE is set and keeps it off for now.");
+            }
+            Ok(Some(Listing::new(
+                text,
+                &serde_json::json!({ "enabled": true, "config": path, "settings": now }),
+            )))
+        }
+        LogsAction::Off => {
+            let path = logging::write_enabled_to_config(false, None).map_err(|e| e.to_string())?;
+            let mut text = format!(
+                "Logging is {}. Files already written are kept; `seer logs clear` deletes them.",
+                "off".ctp_yellow()
+            );
+            if settings.enabled_source == logging::SettingSource::Environment && settings.enabled {
+                text.push_str("\nNote: ARCANUM_LOG_FILE is set and keeps it on for now.");
+            }
+            Ok(Some(Listing::new(
+                text,
+                &serde_json::json!({ "enabled": false, "config": path }),
+            )))
+        }
+        LogsAction::Export {
+            since,
+            level,
+            redact,
+            output,
+        } => logs_export(&settings, since, level, redact, output),
+        LogsAction::Clear => {
+            let outcome = logging::clear_log_files(&settings.dir, APP_NAME)
+                .map_err(|e| format!("Could not read {}: {e}", settings.dir.display()))?;
+            let mut text = format!(
+                "Deleted {} log file{} from {}.",
+                outcome.removed,
+                if outcome.removed == 1 { "" } else { "s" },
+                settings.dir.display()
+            );
+            for failed in &outcome.failed {
+                text.push_str(&format!("\n  could not delete {}", sanitize_line(failed)));
+            }
+            Ok(Some(Listing::new(text, &outcome)))
+        }
+    }
+}
+
+fn logs_status(
+    settings: &seer_core::logging::FileLogSettings,
+    files: &[seer_core::logging::LogFile],
+) -> Listing {
+    use seer_core::logging::SettingSource;
+    let source = |s: SettingSource| match s {
+        SettingSource::Config => "config",
+        SettingSource::Environment => "environment",
+    };
+    let bytes: u64 = files.iter().map(|f| f.bytes).sum();
+    let state = if settings.enabled {
+        "on".ctp_green().to_string()
+    } else {
+        "off".ctp_yellow().to_string()
+    };
+    let mut text = format!(
+        "Logging: {state} ({})\nLevel:   {} ({})\nFolder:  {}\nKeeps:   the newest {} daily files\nFiles:   {} ({})",
+        source(settings.enabled_source),
+        sanitize_line(&settings.level),
+        source(settings.level_source),
+        settings.dir.display(),
+        settings.retention_days,
+        files.len(),
+        human_bytes(bytes),
+    );
+    match (files.first(), files.last()) {
+        (Some(first), Some(last)) if files.len() > 1 => {
+            text.push_str(&format!(", {} to {}", first.name, last.name));
+        }
+        (Some(only), _) => text.push_str(&format!(", {}", only.name)),
+        _ => {}
+    }
+    text.push_str("\nLogs never leave this machine. `seer logs export` writes a report.");
+    Listing::new(
+        text,
+        &serde_json::json!({ "settings": settings, "files": files, "total_bytes": bytes }),
+    )
+}
+
+fn logs_export(
+    settings: &seer_core::logging::FileLogSettings,
+    since: Option<String>,
+    level: Option<String>,
+    redact: bool,
+    output: Option<std::path::PathBuf>,
+) -> Result<Option<Listing>, String> {
+    use seer_core::logging::export::{export_to, parse_since, ExportOptions, Level};
+    use seer_core::logging::{log_files, APP_NAME};
+
+    let now = jiff::Timestamp::now();
+    let options = ExportOptions {
+        since: since.as_deref().map(|s| parse_since(s, now)).transpose()?,
+        min_level: level
+            .as_deref()
+            .map(|l| {
+                Level::parse(l).ok_or_else(|| {
+                    format!("invalid --level `{l}`: use error, warn, info, debug or trace")
+                })
+            })
+            .transpose()?,
+        redact,
+    };
+    let files = log_files(&settings.dir, APP_NAME)
+        .map_err(|e| format!("Could not read {}: {e}", settings.dir.display()))?;
+
+    if output.as_deref() == Some(std::path::Path::new("-")) {
+        let stdout = std::io::stdout().lock();
+        let summary = export_to(
+            std::io::BufWriter::new(stdout),
+            &files,
+            settings,
+            &options,
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!(
+            "Exported {} entries from {} log file{}.",
+            summary.entries,
+            summary.files.len(),
+            if summary.files.len() == 1 { "" } else { "s" }
+        );
+        return Ok(None);
+    }
+
+    // An explicit path may be replaced; the default name never overwrites.
+    let (path, explicit) = match output {
+        Some(path) => (path, true),
+        None => (
+            std::path::PathBuf::from(format!("seer-logs-{}.json", now.strftime("%Y%m%d-%H%M%S"))),
+            false,
+        ),
+    };
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true);
+    if explicit {
+        open.create(true).truncate(true);
+    } else {
+        open.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The report holds what the logs hold: owner-only, like them.
+        open.mode(0o600);
+    }
+    let file = open
+        .open(&path)
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    let summary = export_to(
+        std::io::BufWriter::new(file),
+        &files,
+        settings,
+        &options,
+        now,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let shown = path.display().to_string();
+    let mut text = format!(
+        "Exported {} entries from {} log file{} to {}",
+        summary.entries,
+        summary.files.len(),
+        if summary.files.len() == 1 { "" } else { "s" },
+        shown.ctp_green()
+    );
+    if redact {
+        text.push_str(" (redacted)");
+    }
+    if summary.skipped_lines > 0 {
+        text.push_str(&format!(
+            "\n  {} line{} skipped: not a JSON log line",
+            summary.skipped_lines,
+            if summary.skipped_lines == 1 { "" } else { "s" }
+        ));
+    }
+    for unreadable in &summary.unreadable_files {
+        text.push_str(&format!("\n  could not read {}", sanitize_line(unreadable)));
+    }
+    if files.is_empty() {
+        text.push_str("\n  There are no log files yet. `seer logs on` starts them.");
+    }
+    Ok(Some(Listing::new(
+        text,
+        &serde_json::json!({ "path": shown, "summary": summary }),
+    )))
+}
+
+/// `1536` → `1.5 KB`.
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn human_bytes_scales_units() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1536), "1.5 KB");
+        assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MB");
+    }
 
     #[tokio::test]
     async fn watch_edit_rejects_bad_actions_and_arity_before_io() {

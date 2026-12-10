@@ -87,7 +87,7 @@ pub use audit::{
 pub use availability::{AvailabilityChecker, AvailabilityResult};
 pub use block::{BlockProgram, RegistryBlock};
 pub use cache::TtlCache;
-pub use config::{BannerMode, SeerConfig};
+pub use config::{BannerMode, LoggingConfig, SeerConfig};
 pub use error::{ErrorCategory, Result, SeerError};
 pub use retry::{is_retryable, RetryExecutor, RetryPolicy};
 pub use validation::normalize_domain;

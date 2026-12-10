@@ -42,6 +42,37 @@ pub struct SeerConfig {
     pub repl: ReplConfig,
     /// HTTP server settings (`seer-server`)
     pub server: ServerConfig,
+    /// Local log file settings (the CLI, REPL and TUI)
+    pub logging: LoggingConfig,
+}
+
+/// The local log file (`[logging]`). Off by default. Log lines are only
+/// ever written to files in `~/.seer/logs`; nothing here sends them
+/// anywhere. `seer logs on|off` edits this section, and `seer logs export`
+/// gathers the files into one JSON report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    /// Write a daily log file. `ARCANUM_LOG_FILE` overrides it either way.
+    pub enabled: bool,
+    /// Level or filter for the file (`error`, `warn`, `info`, `debug`,
+    /// `trace`, or a directive such as `seer_core=debug`).
+    /// `ARCANUM_LOG_LEVEL` (then `RUST_LOG`) overrides it; a value that is
+    /// not a valid filter falls back to `info`.
+    pub level: String,
+    /// Days of log files kept; older daily files are deleted when a new one
+    /// starts. Clamped to 1–365.
+    pub retention_days: u32,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            level: "info".to_string(),
+            retention_days: 14,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +267,7 @@ impl Default for SeerConfig {
             tui: TuiConfig::default(),
             repl: ReplConfig::default(),
             server: ServerConfig::default(),
+            logging: LoggingConfig::default(),
         }
     }
 }
@@ -415,7 +447,8 @@ impl SeerConfig {
     /// them): concurrency 1–50; whois/rdap timeouts 1–300s; dns 1–60s;
     /// http and CT 1–120s; audit 10–300s; server: key multiplier 1–100,
     /// request timeout 1–120s, in-flight 2–1024 (1–64 per client), cache
-    /// TTL 0–3600s, header timeout 1–60s, connections 16–65536.
+    /// TTL 0–3600s, header timeout 1–60s, connections 16–65536; log
+    /// retention 1–365 days.
     fn clamped(mut self) -> Self {
         self.bulk.concurrency = self
             .bulk
@@ -440,6 +473,7 @@ impl SeerConfig {
         self.server.cache_ttl_secs = self.server.cache_ttl_secs.min(3600);
         self.server.header_timeout_secs = self.server.header_timeout_secs.clamp(1, 60);
         self.server.max_connections = self.server.max_connections.clamp(16, 65_536);
+        self.logging.retention_days = self.logging.retention_days.clamp(1, 365);
         self
     }
 
@@ -512,6 +546,35 @@ impl SeerConfig {
 mod tests {
     use super::*;
     use crate::error::SeerError;
+
+    #[test]
+    fn logging_is_off_by_default_and_its_keys_are_known() {
+        let logging = SeerConfig::default().logging;
+        assert!(!logging.enabled);
+        assert_eq!(logging.level, "info");
+        assert_eq!(logging.retention_days, 14);
+        assert!(SeerConfig::unknown_keys(
+            "[logging]\nenabled = true\nlevel = \"debug\"\nretention_days = 3\n"
+        )
+        .is_empty());
+        assert!(SeerConfig::default_toml().contains("[logging]"));
+    }
+
+    #[test]
+    fn logging_retention_is_clamped() {
+        let parse = |body: &str| {
+            SeerConfig::parse_or_default(
+                &format!("[logging]\n{body}\n"),
+                std::path::Path::new("test.toml"),
+            )
+            .logging
+        };
+        assert_eq!(parse("retention_days = 0").retention_days, 1);
+        assert_eq!(parse("retention_days = 100000").retention_days, 365);
+        let on = parse("enabled = true\nlevel = \"debug\"");
+        assert!(on.enabled);
+        assert_eq!(on.level, "debug");
+    }
 
     #[test]
     fn server_section_defaults_are_private_and_loopback() {
