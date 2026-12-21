@@ -18,12 +18,14 @@
 //!
 //! [`serve`] is the whole server: bind, route, and run until SIGTERM or
 //! Ctrl-C, letting in-flight requests finish. It accepts connections
-//! itself (`run`) so each one has a header timeout and their number a cap.
+//! itself (`run`) so each one has a header timeout and a write timeout
+//! ([`connection`]), and their number a cap, in all and per client.
 
 pub mod app;
 pub mod cache;
 pub mod call;
 pub mod client_ip;
+pub mod connection;
 pub mod core;
 pub mod edge;
 pub mod error;
@@ -36,7 +38,7 @@ pub mod tier;
 
 use std::future::Future;
 use std::io::ErrorKind;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,12 +49,14 @@ use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
+use ipnet::IpNet;
 use seer_core::SeerConfig;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 use tower::ServiceExt;
 
+use crate::connection::{PeerSlot, PeerSlots, WriteTimeout};
 use crate::settings::Settings;
 use crate::state::{AppState, Clients};
 
@@ -84,12 +88,28 @@ pub async fn serve_on(
     sweep_limits_periodically(&state);
     let listening = Listening {
         header_timeout: state.settings.header_timeout,
+        write_timeout: state.settings.write_timeout,
         max_connections: state.settings.max_connections,
+        peers: PeerSlots::new(
+            state.settings.max_connections_per_client,
+            uncounted_peers(&state.settings.trusted_proxies),
+        ),
         // The longest a request already in flight may still run: a wait
         // for a slot, then an audit.
         grace: state.settings.request_timeout + state.core.audit_deadline() + SHUTDOWN_MARGIN,
     };
     run(listener, app::assemble(state, routes), listening, shutdown).await
+}
+
+/// Peers that may hold any number of connections: the trusted proxies,
+/// which carry everyone's, and loopback, where a proxy on this machine
+/// connects from whether or not it is listed.
+fn uncounted_peers(trusted_proxies: &[IpNet]) -> Vec<IpNet> {
+    let loopback = [
+        IpNet::new_assert(Ipv4Addr::LOCALHOST.into(), 8),
+        IpNet::new_assert(Ipv6Addr::LOCALHOST.into(), 128),
+    ];
+    trusted_proxies.iter().copied().chain(loopback).collect()
 }
 
 /// Extra time allowed at shutdown, beyond the longest request, for
@@ -104,8 +124,12 @@ const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 struct Listening {
     /// How long a connection may take to send a complete request header.
     header_timeout: Duration,
+    /// How long a client may leave a response unread.
+    write_timeout: Duration,
     /// Connections open at once.
     max_connections: usize,
+    /// Connections open at once from one client.
+    peers: PeerSlots,
     /// How long shutdown waits for open connections to finish.
     grace: Duration,
 }
@@ -118,7 +142,9 @@ struct Listening {
 /// Each connection takes a slot before it is accepted, so at the cap new
 /// connections wait in the kernel's listen queue. A connection must send
 /// its whole request header within `header_timeout`, which also closes
-/// idle keep-alive connections. On `shutdown` the loop stops accepting and
+/// idle keep-alive connections, and must keep reading its responses: one
+/// that takes none of a response for `write_timeout` is closed. A client
+/// at its own connection limit has the new one closed at once. On `shutdown` the loop stops accepting and
 /// in-flight requests get `grace` to finish.
 async fn run(
     listener: TcpListener,
@@ -132,9 +158,9 @@ async fn run(
     loop {
         let accepted = tokio::select! {
             () = &mut shutdown => break,
-            accepted = accept(&listener, &slots) => accepted,
+            accepted = accept(&listener, &slots, &listening.peers) => accepted,
         };
-        let Some((stream, peer, slot)) = accepted else {
+        let Some((stream, peer, slots)) = accepted else {
             continue;
         };
         // The gate reads the socket peer from the request's extensions: it
@@ -152,6 +178,7 @@ async fn run(
         builder
             .timer(TokioTimer::new())
             .header_read_timeout(listening.header_timeout);
+        let stream = WriteTimeout::new(stream, listening.write_timeout);
         let watcher = graceful.watcher();
         tokio::spawn(async move {
             let connection =
@@ -159,7 +186,7 @@ async fn run(
             // An error here is the client's (reset, timed out, bad
             // request); there is nobody to report it to.
             let _ = watcher.watch(connection).await;
-            drop(slot);
+            drop(slots);
         });
     }
     drop(listener);
@@ -171,16 +198,24 @@ async fn run(
 }
 
 /// Waits for a free connection slot, then for a connection. `None` after
-/// an accept error, which has been logged or was one connection's problem.
+/// an accept error, which has been logged or was one connection's problem,
+/// and after a connection its client had no room for, which is closed.
 async fn accept(
     listener: &TcpListener,
     slots: &Arc<Semaphore>,
-) -> Option<(TcpStream, SocketAddr, OwnedSemaphorePermit)> {
+    peers: &PeerSlots,
+) -> Option<(TcpStream, SocketAddr, (OwnedSemaphorePermit, PeerSlot))> {
     // The semaphore is never closed; were it, serve nothing rather than
     // serve without a limit.
     let slot = slots.clone().acquire_owned().await.ok()?;
     match listener.accept().await {
-        Ok((stream, peer)) => Some((stream, peer, slot)),
+        Ok((stream, peer)) => match peers.admit(peer.ip()) {
+            Some(place) => Some((stream, peer, (slot, place))),
+            None => {
+                tracing::debug!(%peer, "connection closed: too many from this client");
+                None
+            }
+        },
         Err(error) => {
             // These are about the connection that failed, not the listener.
             let one_connection = matches!(
@@ -385,6 +420,81 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
+    /// Regression: hyper times out requests, not responses, so a client
+    /// that stopped reading held its connection for ever, and enough of
+    /// them held the whole server.
+    #[tokio::test]
+    async fn clients_that_stop_reading_give_their_connections_back() {
+        let (address, stop, server) = start(|s| {
+            s.write_timeout = Duration::from_millis(300);
+            s.max_connections = 2;
+        })
+        .await;
+        let mut stalled = Vec::new();
+        for _ in 0..2 {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(4096).unwrap();
+            let mut stream = socket.connect(address).await.unwrap();
+            // Far more responses than the socket buffers hold.
+            let requests = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(50_000);
+            stalled.push(tokio::spawn(async move {
+                let _ = stream.write_all(&requests).await;
+                // Keep the socket open, unread.
+                std::future::pending::<()>().await;
+                drop(stream);
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut fresh = TcpStream::connect(address).await.unwrap();
+        fresh.write_all(HEALTH).await.unwrap();
+        let reply = read_to_close(&mut fresh, Duration::from_secs(20)).await;
+        assert!(
+            reply.is_some_and(|text| text.starts_with("HTTP/1.1 200 OK")),
+            "stalled readers held every connection"
+        );
+        for task in stalled {
+            task.abort();
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_at_its_connection_limit_is_turned_away() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slots = Arc::new(Semaphore::new(16));
+        let peers = PeerSlots::new(1, Vec::new());
+        let address = listener.local_addr().unwrap();
+        let _first = TcpStream::connect(address).await.unwrap();
+        let held = accept(&listener, &slots, &peers).await;
+        assert!(held.is_some());
+        let mut second = TcpStream::connect(address).await.unwrap();
+        assert!(accept(&listener, &slots, &peers).await.is_none());
+        assert_eq!(
+            read_to_close(&mut second, WITHIN).await.as_deref(),
+            Some("")
+        );
+        assert_eq!(slots.available_permits(), 15, "its slot was returned");
+        drop(held);
+        let _third = TcpStream::connect(address).await.unwrap();
+        assert!(accept(&listener, &slots, &peers).await.is_some());
+    }
+
+    #[test]
+    fn proxies_and_loopback_are_not_counted() {
+        let peers = PeerSlots::new(1, uncounted_peers(&["10.0.0.5/32".parse().unwrap()]));
+        for (peer, uncounted) in [
+            ("127.0.0.1", true),
+            ("::1", true),
+            ("10.0.0.5", true),
+            ("10.0.0.6", false),
+        ] {
+            let peer = peer.parse().unwrap();
+            let _first = peers.admit(peer).unwrap();
+            assert_eq!(peers.admit(peer).is_some(), uncounted, "{peer}");
+        }
+    }
+
     #[tokio::test]
     async fn shutdown_is_not_held_up_by_a_stalled_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -400,7 +510,9 @@ mod tests {
         let listening = Listening {
             // Long enough that only the grace period can end the wait.
             header_timeout: Duration::from_secs(60),
+            write_timeout: Duration::from_secs(60),
             max_connections: 16,
+            peers: PeerSlots::new(16, Vec::new()),
             grace: Duration::from_millis(300),
         };
         let server = tokio::spawn(async move {

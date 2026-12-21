@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`seer portfolio` exits 1 when a domain is not registered or could not
   be looked up**, not only for expiry: a dropped domain is the worst case
   the command exists to catch.
+- **seer-server limits one client to 128 open connections**
+  (`[server] max_connections_per_client`); trusted proxies and loopback are
+  not counted.
 - **An audit baseline accepts a finding at the severity it was recorded
   at, for the hosts or selectors it named.** One that grew more severe, or
   that now names another mail host or DKIM selector, is new again.
@@ -142,6 +145,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unchecked`); and `email.bimi` is incomplete, not "not applicable", when
   the DMARC or MX lookup failed. The dependency check now runs its NS and
   MX lookups together.
+- **seer-server: a client that stops reading no longer keeps its
+  connection for ever.** Only requests were timed, so enough unread
+  responses held every connection. One that takes none of a response for
+  `[server] write_timeout_secs` (default 30) is closed.
+- seer-server sends `Retry-After` when a registry's own rate limit is
+  passed on as a 429, treats IPv4-mapped `trusted_proxies` entries
+  (`::ffff:10.0.0.1`) as the IPv4 address they stand for, and refuses to
+  start with an API key that no `Authorization` header can carry.
 - **seer-server: `/metrics` shares the wrong-key throttle.** It checked the
   key itself, outside the gate, so wrong keys sent there were not counted
   and a client blocked for guessing could keep guessing there.

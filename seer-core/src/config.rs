@@ -214,6 +214,13 @@ pub struct ServerConfig {
     /// Connections open at once. Past it, new ones wait in the listen
     /// queue until one closes.
     pub max_connections: usize,
+    /// Connections one client address may have open at once (an IPv6
+    /// client is its /64). Trusted proxies and loopback are not counted.
+    /// Past it, new ones are closed.
+    pub max_connections_per_client: u32,
+    /// How long a client may leave a response unread, in seconds, before
+    /// its connection is closed. Any progress restarts the clock.
+    pub write_timeout_secs: u64,
     /// Serve request counters at `/metrics` in the Prometheus text format,
     /// to callers with the API key only. Off by default; needs
     /// `SEER_API_KEY`.
@@ -234,6 +241,8 @@ impl Default for ServerConfig {
             cache_ttl_secs: 60,
             header_timeout_secs: 10,
             max_connections: 1024,
+            max_connections_per_client: 128,
+            write_timeout_secs: 30,
             metrics: false,
         }
     }
@@ -473,6 +482,9 @@ impl SeerConfig {
         self.server.cache_ttl_secs = self.server.cache_ttl_secs.min(3600);
         self.server.header_timeout_secs = self.server.header_timeout_secs.clamp(1, 60);
         self.server.max_connections = self.server.max_connections.clamp(16, 65_536);
+        self.server.max_connections_per_client =
+            self.server.max_connections_per_client.clamp(1, 65_536);
+        self.server.write_timeout_secs = self.server.write_timeout_secs.clamp(1, 300);
         self.logging.retention_days = self.logging.retention_days.clamp(1, 365);
         self
     }
@@ -673,8 +685,21 @@ cors_origins = ["https://example.com"]
             (high.header_timeout_secs, high.max_connections),
             (60, 65_536)
         );
+        assert_eq!(server.max_connections_per_client, 128);
+        assert_eq!(server.write_timeout_secs, 30);
+        let low = parse("max_connections_per_client = 0\nwrite_timeout_secs = 0");
+        assert_eq!(
+            (low.max_connections_per_client, low.write_timeout_secs),
+            (1, 1)
+        );
+        let high = parse("max_connections_per_client = 9999999\nwrite_timeout_secs = 9999");
+        assert_eq!(
+            (high.max_connections_per_client, high.write_timeout_secs),
+            (65_536, 300)
+        );
         assert!(SeerConfig::unknown_keys(
-            "[server]\nheader_timeout_secs = 5\nmax_connections = 100\n"
+            "[server]\nheader_timeout_secs = 5\nmax_connections = 100\n\
+             max_connections_per_client = 10\nwrite_timeout_secs = 5\n"
         )
         .is_empty());
     }

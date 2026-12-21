@@ -79,9 +79,10 @@ in `seer-core`. The other four parse input, call core and present results.
 
 - `main.rs` — logging, config, startup checks; returns `ExitCode`.
 - `lib.rs` — `serve` / `serve_on`, and `run`, the accept loop on hyper
-  (header timeout, connection cap, bounded graceful shutdown).
+  (header timeout, connection cap, bounded graceful shutdown);
+  `connection.rs` has the write timeout and the per-client cap.
 - `settings.rs` — `Settings::new` validates `[server]` + `SEER_API_KEY`
-  (16 characters or more); a `StartupError` stops the server before it
+  (16 or more printable ASCII characters); a `StartupError` stops the server before it
   binds.
 - `routes/` — `routes()` is the **one** route table (path, tier, cost
   class, deadline, handler): eleven public rows and sixteen keyed ones;
@@ -373,8 +374,9 @@ step). The tables:
   table in `routes/mod.rs` (a test fails without one).
 - **seer-server does not use `axum::serve`.** It sets no header timeout
   and no connection limit, so `lib.rs` runs its own accept loop on
-  hyper. Keep `header_read_timeout` and the connection semaphore if
-  you touch it.
+  hyper. Keep `header_read_timeout`, `connection::WriteTimeout` (hyper
+  has no timer for a client that stops reading), the connection semaphore
+  and `connection::PeerSlots` if you touch it.
 - **seer-server marks keyed answers `private`.** The in-process cache
   serves both tiers (the gate runs first, so an anonymous caller never
   reaches a keyed route's entry), but a CDN in front must not store what

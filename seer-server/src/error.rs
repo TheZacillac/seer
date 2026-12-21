@@ -8,7 +8,7 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use seer_core::{contract, SeerError};
+use seer_core::{contract, ErrorCategory, SeerError};
 
 /// A failure a handler or middleware reports to the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +93,10 @@ impl ApiError {
     }
 }
 
+/// `Retry-After` for a registry's own rate limit, in seconds. Registries
+/// count by the minute or longer, and core has already retried sooner.
+const UPSTREAM_RETRY_AFTER: u64 = 60;
+
 impl From<SeerError> for ApiError {
     fn from(error: SeerError) -> Self {
         let category = error.category();
@@ -105,7 +109,10 @@ impl From<SeerError> for ApiError {
         } else {
             tracing::info!(%error, ?category, status = status.as_u16(), "request rejected");
         }
-        Self::new(status, error.root_cause().sanitized_message())
+        Self {
+            retry_after: (category == ErrorCategory::RateLimited).then_some(UPSTREAM_RETRY_AFTER),
+            ..Self::new(status, error.root_cause().sanitized_message())
+        }
     }
 }
 
@@ -131,7 +138,6 @@ mod tests {
     use crate::test_support::reply;
     use axum::http::header;
     use axum::response::IntoResponse;
-    use seer_core::ErrorCategory;
 
     #[test]
     fn a_core_error_takes_its_category_status_and_sanitized_text() {
@@ -237,6 +243,20 @@ mod tests {
                 serde_json::json!({ "detail": "Rate limit exceeded" })
             );
             assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_registry_rate_limit_says_when_to_retry() {
+        let limited = || SeerError::RateLimited("registry said slow down".into());
+        let retried = SeerError::RetryExhausted {
+            attempts: 3,
+            last_error: Box::new(limited()),
+        };
+        for error in [limited(), retried] {
+            let reply = reply(ApiError::from(error).into_response()).await;
+            assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(reply.headers[header::RETRY_AFTER], "60");
         }
     }
 

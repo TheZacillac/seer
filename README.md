@@ -911,10 +911,14 @@ private network such as `10.0.0.0/8` draws a startup warning and
 a range broader than a `/8` (IPv4) or a `/16` (IPv6) is refused.
 
 `SEER_API_KEY` must be at least 16 characters (`openssl rand -hex 32`
-makes a good one); a shorter key stops the server. A client that presents
+makes a good one) of printable ASCII; any other key stops the server. A client that presents
 ten wrong keys in a minute gets a 429 until the minute ends. A connection
 that does not send a complete request within `header_timeout_secs` is
-closed, and at most `max_connections` are open at once.
+closed, and so is one that leaves a response unread for
+`write_timeout_secs`. At most `max_connections` are open at once, and
+`max_connections_per_client` from one address (an IPv6 client is its /64);
+connections from `trusted_proxies` and from this machine are not counted
+per client.
 
 Configure it in `~/.seer/config.toml`:
 
@@ -930,7 +934,9 @@ max_in_flight = 64                       # lookups at once (2-1024)
 max_in_flight_per_client = 4             # ... per anonymous client (1-64)
 cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0-3600)
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
+write_timeout_secs = 30                  # close a connection that reads none of a response for this long (1-300)
 max_connections = 1024                   # connections open at once (16-65536)
+max_connections_per_client = 128         # ... per client address (1-65536)
 metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
 ```
 
