@@ -157,12 +157,16 @@ fn normalize(domain: &str, kind: NameKind) -> Result<String> {
         domain.to_string()
     };
 
-    // Remove www. prefix — but only when what remains still has a dot.
-    // `www.com`, `www.net`, … are registered domains in their own right;
-    // stripping them would leave a bare TLD and reject a valid query. Done
+    // Remove www. prefix — but only when what remains is a registrable name.
+    // `www.com`, `www.co.uk`, … are registered domains in their own right;
+    // stripping them would leave a bare public suffix. Done
     // after the IDN mapping so a full-width `ｗｗｗ.` is caught too.
     let domain = match domain.strip_prefix("www.") {
-        Some(rest) if kind == NameKind::Domain && rest.contains('.') => rest.to_string(),
+        Some(rest)
+            if kind == NameKind::Domain && crate::psl::registrable_domain(rest).is_some() =>
+        {
+            rest.to_string()
+        }
         _ => domain,
     };
 
@@ -336,6 +340,19 @@ pub fn describe_reserved_ip(ip: &IpAddr) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: `www.co.uk` lost its registrable label.
+    #[test]
+    fn www_directly_under_a_public_suffix_is_kept() {
+        for name in ["www.co.uk", "www.com.au", "www.com"] {
+            assert_eq!(normalize_domain(name).unwrap(), name);
+        }
+        assert_eq!(
+            normalize_domain("www.example.co.uk").unwrap(),
+            "example.co.uk"
+        );
+        assert_eq!(normalize_domain("www.github.io").unwrap(), "github.io");
+    }
 
     #[test]
     fn allowlist_entry_idn_is_punycoded() {

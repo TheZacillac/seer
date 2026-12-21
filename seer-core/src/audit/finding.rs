@@ -117,6 +117,11 @@ pub struct Finding {
     /// How to fix it (Seer's own wording).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remediation: Option<String>,
+    /// The parts of `host` that have the problem, when it is not `host` as a
+    /// whole (its mail hosts, its DKIM selectors). A baseline accepts a
+    /// finding only for the subjects it was recorded with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
 }
 
 impl Finding {
@@ -135,7 +140,16 @@ impl Finding {
             title: title.into(),
             evidence: None,
             remediation: None,
+            subjects: Vec::new(),
         }
+    }
+
+    pub(crate) fn subjects<S: Into<String>>(
+        mut self,
+        subjects: impl IntoIterator<Item = S>,
+    ) -> Self {
+        self.subjects = subjects.into_iter().map(Into::into).collect();
+        self
     }
 
     pub(crate) fn evidence(mut self, evidence: impl Into<String>) -> Self {

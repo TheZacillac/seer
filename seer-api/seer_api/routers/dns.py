@@ -14,7 +14,7 @@ from seer_api._contract import (
     BulkRecordRequest,
     Domain,
 )
-from seer_api._run import run_bulk, run_seer
+from seer_api._run import run_bulk, run_heavy, run_seer
 from seer_api.errors import as_http
 from seer_api.limiting import limiter
 from seer_api.ssrf import guarded
@@ -53,7 +53,7 @@ async def dns_trace(
     # No API-layer SSRF guard: the name is a DNS question, and the servers
     # queried come from the root hints and referrals, each of which seer-core
     # vets (and skips when reserved) before sending a query.
-    return await as_http(run_seer(seer.dns_trace, domain, record_type), "DNS trace failed")
+    return await as_http(run_heavy(seer.dns_trace, domain, record_type), "DNS trace failed")
 
 
 @router.get("/compare/{domain}")

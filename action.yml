@@ -35,9 +35,13 @@ inputs:
     required: false
     default: "true"
   version:
-    description: Seer release to install, as a tag (v0.35.0) or "latest". Needs a release with `seer audit --sarif`.
+    description: >
+      Seer release to install, as a tag (v0.35.0) or "latest". Empty for the
+      release this action was pinned to (uses: TheZacillac/seer@vX.Y.Z), or the
+      latest one when it was not pinned to a release tag. Needs a release with
+      `seer audit --sarif`.
     required: false
-    default: latest
+    default: ""
 
 outputs:
   sarif-file:
@@ -54,8 +58,18 @@ runs:
       shell: bash
       env:
         SEER_VERSION: ${{ inputs.version }}
+        SEER_ACTION_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
+        if [ -z "$SEER_VERSION" ]; then
+          # Pinning the action pins what it runs.
+          if [[ "$SEER_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            SEER_VERSION="$SEER_ACTION_REF"
+          else
+            SEER_VERSION=latest
+            echo "::notice::installing the latest seer release; set 'version' to pin one"
+          fi
+        fi
         if [ "$SEER_VERSION" = "latest" ]; then
           url="https://github.com/TheZacillac/seer/releases/latest/download/seer-cli-installer.sh"
         else
@@ -90,6 +104,12 @@ runs:
         seer --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
         code=${PIPESTATUS[0]}
         echo "sarif-file=$SEER_SARIF" >> "$GITHUB_OUTPUT"
+        # Tested here, not with hashFiles(), which sees only the workspace.
+        if [ -s "$SEER_SARIF" ]; then
+          echo "sarif-written=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::no SARIF report was written, so nothing is uploaded"
+        fi
         if [ "$code" -eq 0 ]; then
           echo "passed=true" >> "$GITHUB_OUTPUT"
         else
@@ -99,7 +119,7 @@ runs:
 
     # Before the gate, so a failing audit still shows up in code scanning.
     - name: Upload SARIF
-      if: ${{ inputs.upload-sarif == 'true' && hashFiles(inputs.sarif-file) != '' }}
+      if: ${{ inputs.upload-sarif == 'true' && steps.audit.outputs.sarif-written == 'true' }}
       uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ inputs.sarif-file }}

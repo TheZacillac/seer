@@ -260,7 +260,7 @@ seer parked example.com           # for sale / parked / redirect / live, with th
 seer stack example.com            # Providers behind DNS, mail and web
 seer sweep example                # The label across 40 TLDs: registered, by whom, or free
 seer sweep example --tlds com,net,de,fr
-seer portfolio                    # Roll up the watchlist (exit 1 when one expires within 30 days)
+seer portfolio                    # Roll up the watchlist (exit 1 when one expires within 30 days, is not registered or could not be looked up)
 seer portfolio domains.txt        # ...or a file, one domain per line
 seer evidence example.com -o evidence.json   # Hashed capture: registration, DNS, cert, HTTP
 seer evidence evidence.json --verify         # Exit 1 when the file was changed since
@@ -486,7 +486,9 @@ steps:
 ```
 
 Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
-(the Seer release to install: a tag, or `latest`). Outputs: `sarif-file`, `passed`.
+(the Seer release to install: a tag, or `latest`). Used at a release tag, the
+action installs that same release. Used at a branch or a commit it installs
+the latest one, so set `version` as well when you pin a commit. Outputs: `sarif-file`, `passed`.
 It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
@@ -911,10 +913,14 @@ private network such as `10.0.0.0/8` draws a startup warning and
 a range broader than a `/8` (IPv4) or a `/16` (IPv6) is refused.
 
 `SEER_API_KEY` must be at least 16 characters (`openssl rand -hex 32`
-makes a good one); a shorter key stops the server. A client that presents
+makes a good one) of printable ASCII; any other key stops the server. A client that presents
 ten wrong keys in a minute gets a 429 until the minute ends. A connection
 that does not send a complete request within `header_timeout_secs` is
-closed, and at most `max_connections` are open at once.
+closed, and so is one that leaves a response unread for
+`write_timeout_secs`. At most `max_connections` are open at once, and
+`max_connections_per_client` from one address (an IPv6 client is its /64);
+connections from `trusted_proxies` and from this machine are not counted
+per client.
 
 Configure it in `~/.seer/config.toml`:
 
@@ -930,7 +936,9 @@ max_in_flight = 64                       # lookups at once (2-1024)
 max_in_flight_per_client = 4             # ... per anonymous client (1-64)
 cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0-3600)
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
+write_timeout_secs = 30                  # close a connection that reads none of a response for this long (1-300)
 max_connections = 1024                   # connections open at once (16-65536)
+max_connections_per_client = 128         # ... per client address (1-65536)
 metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
 ```
 
@@ -1041,8 +1049,8 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `SEER_RATE_LIMIT` | Per-client limit for the MCP endpoint (`POST /mcp`) as `<count>/<period>`; `;`-separated limits are all enforced. REST routes keep their own fixed limits | `30/minute` |
 | `SEER_RATE_LIMIT_STORAGE` | Rate-limit storage URI (e.g. `redis://host:6379`); blank counts as unset | `memory://` |
 | `SEER_REQUEST_TIMEOUT` | Per-request deadline (seconds) covering the SSRF pre-check, the core call and bulk jobs (slot wait included); on expiry the client gets a 504 (a stream: an `error` event), or a 503 when it was still waiting for a bulk slot. `0` disables (a bulk job then waits for a slot as long as it takes) | `0` |
-| `SEER_DISPATCH_THREADS` | Max threads in the pool running blocking core calls (REST + `/mcp`); at least `2` | `50` |
-| `SEER_MAX_CONCURRENT_BULK` | Max in-flight bulk jobs per worker process, shared by every `/bulk` and `/bulk/stream` route and the MCP `seer_bulk_*` tools; clamped to `SEER_DISPATCH_THREADS` − 1 so single-domain requests always keep a thread. `SEER_MAX_CONCURRENT_STREAMS` (its old, streams-only name) is still read when this is unset | `8` |
+| `SEER_DISPATCH_THREADS` | Max threads in the pool running blocking core calls (REST + `/mcp`); at least `3` | `50` |
+| `SEER_MAX_CONCURRENT_BULK` | Max in-flight bulk jobs per worker process, shared by every `/bulk` and `/bulk/stream` route and the MCP `seer_bulk_*` tools; clamped to `SEER_DISPATCH_THREADS` − 2 so single-domain requests always keep a thread. `SEER_MAX_CONCURRENT_STREAMS` (its old, streams-only name) is still read when this is unset | `8` |
 | `SEER_MAX_CONCURRENT_STREAMS` | Former name of `SEER_MAX_CONCURRENT_BULK`; still read when that is unset | — |
 | `SEER_TRUST_PROXY` | Trust `X-Forwarded-For` from `SEER_TRUSTED_PROXY_IPS` | `false` |
 | `SEER_TRUSTED_PROXY_IPS` | Comma-separated IPs allowed to set `X-Forwarded-For` (compared in canonical form: `::ffff:10.0.0.1` is `10.0.0.1`) | — |

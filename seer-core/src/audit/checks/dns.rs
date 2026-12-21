@@ -24,6 +24,7 @@ use futures::future::BoxFuture;
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::dns::{DelegationReport, DnssecReport, DnssecWeakness, LameKind};
+use crate::psl::registrable_domain;
 
 const D: Category = Category::Dns;
 const DNSSEC_CHECK: &str = "dns.dnssec";
@@ -75,11 +76,36 @@ fn run_delegation<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         let mut out = CheckOutput::default();
         match ctx.auditor.delegation.check(ctx.domain).await {
-            Ok(r) => out.ran(DELEGATION_CHECK, D, assess_delegation(ctx.domain, &r)),
+            Ok(r) => delegation_output(&mut out, ctx.domain, &r),
             Err(e) => out.failed(DELEGATION_CHECK, D, &e),
         }
         out
     })
+}
+
+/// Records the delegation run. Without a finding, a report that read
+/// nothing says nothing: no delegation at the parent, or no nameserver that
+/// answered for the zone. A name inside its parent's zone has no delegation
+/// to check. Pure.
+fn delegation_output(out: &mut CheckOutput, domain: &str, r: &DelegationReport) {
+    let findings = assess_delegation(domain, r);
+    if !findings.is_empty() || !r.zone_ns.is_empty() {
+        out.ran(DELEGATION_CHECK, D, findings);
+    } else if !r.delegated_ns.is_empty() {
+        out.incomplete(
+            DELEGATION_CHECK,
+            D,
+            "no delegated nameserver could be probed",
+        );
+    } else if registrable_domain(domain).is_some_and(|zone| zone != domain) {
+        out.not_applicable(DELEGATION_CHECK, D, "the name is not a zone of its own");
+    } else {
+        out.incomplete(
+            DELEGATION_CHECK,
+            D,
+            "the parent zone returned no delegation",
+        );
+    }
 }
 
 /// Maps a DNSSEC report to findings: one for its fixed `status` code, plus
@@ -273,6 +299,7 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::finding::CheckStatus;
     use crate::dns::{AuthenticationTier, LameKind, LameNs, NsAddresses};
 
     fn dnssec(status: &str) -> DnssecReport {
@@ -292,6 +319,34 @@ mod tests {
             weaknesses: vec![],
         }
     }
+    /// Regression: a check that probed nothing was recorded as a clean pass.
+    #[test]
+    fn a_delegation_that_read_nothing_is_not_clean() {
+        let status = |domain: &str, delegated: &[&str]| {
+            let mut r = delegation();
+            r.zone_ns.clear();
+            r.delegated_ns = delegated.iter().map(|s| s.to_string()).collect();
+            r.nameserver_addresses.clear();
+            let mut out = CheckOutput::default();
+            delegation_output(&mut out, domain, &r);
+            assert!(out.findings.is_empty(), "{:?}", out.findings);
+            out.runs.remove(0).status
+        };
+        let two = ["ns1.lapsed.net", "ns2.lapsed.net"];
+        assert!(matches!(
+            status("example.com", &two),
+            CheckStatus::Incomplete { .. }
+        ));
+        assert!(matches!(
+            status("example.com", &[]),
+            CheckStatus::Incomplete { .. }
+        ));
+        assert!(matches!(
+            status("blog.example.com", &[]),
+            CheckStatus::NotApplicable { .. }
+        ));
+    }
+
     fn delegation() -> DelegationReport {
         DelegationReport {
             domain: "example.com".into(),

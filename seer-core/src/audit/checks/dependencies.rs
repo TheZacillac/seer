@@ -24,7 +24,14 @@ pub(crate) const IDS: &[&str] = &["dns.ns.dangling-domain", "email.mx.dangling-d
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
-        match check_dependencies(&ctx.auditor.dns, &ctx.auditor.lookup, ctx.domain).await {
+        match check_dependencies(
+            &ctx.auditor.dns,
+            &ctx.auditor.delegation,
+            &ctx.auditor.lookup,
+            ctx.domain,
+        )
+        .await
+        {
             Ok(report) => assess(&report),
             Err(e) => {
                 let mut out = CheckOutput::default();

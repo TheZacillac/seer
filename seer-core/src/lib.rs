@@ -166,8 +166,9 @@ pub use takeover::{
 };
 #[cfg(feature = "cli")]
 pub use watchlist::{
-    audit_watchlist, check_watchlist_with, check_watchlist_with_config, watch_certificates,
-    AuditBaselines, CertBaselines, GradePoint, WatchAudit, WatchCertificates, WatchFinding,
-    WatchReport, WatchResult, Watchlist,
+    audit_watchlist, check_watchlist_with, check_watchlist_with_config,
+    recheck_watchlist_with_config, watch_certificates, AuditBaselines, CertBaselines, GradePoint,
+    SeenCertificates, WatchAudit, WatchCertificates, WatchFinding, WatchReport, WatchResult,
+    Watchlist,
 };
 pub use zone::{parse_zone, ZoneCheckReport, ZoneChecker, ZoneDiffKind, ZoneDifference};

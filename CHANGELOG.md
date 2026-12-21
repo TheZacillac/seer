@@ -55,8 +55,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `init_logging_with_writer` stays as the env-only form.
 - **The MTA-STS policy fetch follows no redirect** (RFC 8461 §3.3), as
   senders do, and requires `text/plain`.
+- **`seer portfolio` exits 1 when a domain is not registered or could not
+  be looked up**, not only for expiry: a dropped domain is the worst case
+  the command exists to catch.
+- **seer-api caps audits, DNS traces and plain `subdomains` searches at 8 at
+  once per worker**, apart from bulk jobs and across REST and MCP. Each can
+  hold a dispatch thread for up to a minute, so a few callers could take
+  the whole pool. Past the cap they wait, and with `SEER_REQUEST_TIMEOUT`
+  set answer 503. `SEER_DISPATCH_THREADS` is now at least 3, and
+  `SEER_MAX_CONCURRENT_BULK` is clamped to two below it.
+- **The GitHub Action installs the release it is pinned to**: at
+  `TheZacillac/seer@vX.Y.Z` it now runs that version instead of the latest.
+  At a branch or a commit it still installs the latest; set `version` to
+  choose.
+- `seer.contract()` (Python) carries `bulk_domains_max` and `heavy_slots`,
+  which the bindings, seer-api and seer-server now share.
+- CI and publish workflows pin third-party actions to commits and run with
+  a read-only token.
+- **seer-server limits one client to 128 open connections**
+  (`[server] max_connections_per_client`); trusted proxies and loopback are
+  not counted.
+- **An audit baseline accepts a finding at the severity it was recorded
+  at, for the hosts or selectors it named.** One that grew more severe, or
+  that now names another mail host or DKIM selector, is new again.
+  Baseline files from earlier versions still load and accept any severity
+  until re-recorded. `Finding` and `FindingKey` gain `subjects`, and
+  `FindingKey` gains `severity`.
+- **`check_dependencies` takes a `DelegationChecker`** (library callers),
+  so nameservers that only the parent zone lists are checked too.
+- **Library:** `CertBaselines.domains` maps to `SeenCertificates` (each
+  certificate with its expiry); `~/.seer/cert-baselines.json` from earlier
+  versions still loads. New: `recheck_watchlist_with_config`, which checks
+  only the domains it has no result for, and `output::markdown_text`.
 
 ### Fixed
+- **More audit checks say "incomplete" instead of passing when they could
+  not tell.** An SPF record whose `include:` could not be read, or names a
+  domain with no SPF record, no longer counts as a sound policy
+  (`SpfPermerror::IncludeFailed`); `dns.delegation` is incomplete when no
+  delegation could be read; a registration answer with no data, and RPKI
+  that was only partly read, are incomplete too.
+- **`seer audit --estate` no longer skips subdomains it could not
+  resolve.** A dangling CNAME, the case a takeover needs, is audited for
+  takeover; a host whose lookup failed is listed and leaves the estate
+  incomplete.
+- **A parked domain whose SPF record authorizes senders** gets the SPF and
+  DMARC findings of a domain that sends mail.
+- **`seer drift` no longer counts an answer with no registration data as a
+  match.**
+- **`seer evidence --verify` refuses a bundle with members added to it**,
+  which used to verify, and the captured body's hash is of the bytes the
+  server sent, not of the text decoded from them.
+- DMARC and TLS-RPT report totals saturate instead of overflowing, and
+  large reports and domain lists are no longer read in quadratic time.
+- **`seer zone --ns` no longer reports every delegation as missing.** An
+  authoritative server refers a delegated name on instead of answering;
+  the referral's nameservers are now what the file is held against, and
+  glue is counted in a note instead of compared. Internationalized targets
+  compare by their ASCII form.
+- **`seer sweep` accepts Unicode labels and TLDs** (`münchen`, `рф`), which
+  it refused as invalid.
+- **Look-alikes of an internationalized brand are permutations of the name
+  as it is read**, and include its plain ASCII spellings (`munchen.de`,
+  `muenchen.de`); the `xn--` form used to be permuted.
+- **Availability never says "available" for a name no registry accepts**
+  (an underscore, `--` in the third and fourth position, an all-digit TLD):
+  the verdict is unknown, method `not_registrable`.
+- **`www.co.uk` and the like keep their `www.`**: stripping it left a bare
+  public suffix.
+- **DNSSEC: the reported DNSKEY signature is the one the chain rests on**,
+  the longest-lived by a key a DS record vouches for, not whichever expires
+  first. A leftover signature no longer reads as an expired zone.
+- **A CAA policy found above a level that could not be read** is marked
+  `lookup_failed`, its issuer comparison is indeterminate and the audit
+  check incomplete.
+- **`seer svcb` reads `Alt-Svc` from the host itself**, not from
+  wherever it redirects to, and no longer needs the page body.
+- **CSP sources such as `https://*` and `*:443` count as any origin**, for
+  scripts and for `frame-ancestors`.
+- **A certificate whose SAN extension is malformed or duplicated matches no
+  host**; the common name used to stand in for it.
+- The origin of an address is taken from the longest announced prefix, an
+  SMTP probe is bounded as a whole and not per line, and the TCP follow-up
+  to a truncated DNS answer is sent once per server.
+- **Markdown tables escape `|` in remote text**, so a DNS or HTTP value can
+  no longer add columns to a report row. `watch list`, `history` and error
+  messages are escaped under `--format markdown` too.
+- **`seer status` and `seer watch` say when the registration check failed**
+  (an `errors` entry with check `registration`, a warning in the watch)
+  instead of leaving the expiry blank as though there were none.
+- **`seer watch --certs` no longer reports old certificates as new** when
+  the CT log answers with only part of its list: a certificate stays in the
+  baseline until it expires.
+- **Input files are read up to 20 MiB**, whatever size the filesystem
+  reports, so a pipe or a device can no longer fill memory.
+- `seer logs` does its file work off the async runtime, and an edit in the
+  TUI's Watch lens checks only what changed instead of every domain, once.
 - **A failed lookup no longer reads as a clean audit check.**
   `dns.ns-domains` / `email.mx-domains` are incomplete when the NS or MX
   lookup failed (`DependencyReport` gains `unresolved`); `email.blocklist`
@@ -65,6 +159,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unchecked`); and `email.bimi` is incomplete, not "not applicable", when
   the DMARC or MX lookup failed. The dependency check now runs its NS and
   MX lookups together.
+- **The GitHub Action uploads a SARIF file written outside the workspace**
+  (`${{ runner.temp }}`), which it skipped without a word, and warns when
+  there is none.
+- **seer-server: a client that stops reading no longer keeps its
+  connection for ever.** Only requests were timed, so enough unread
+  responses held every connection. One that takes none of a response for
+  `[server] write_timeout_secs` (default 30) is closed.
+- seer-server sends `Retry-After` when a registry's own rate limit is
+  passed on as a 429, treats IPv4-mapped `trusted_proxies` entries
+  (`::ffff:10.0.0.1`) as the IPv4 address they stand for, and refuses to
+  start with an API key that no `Authorization` header can carry.
 - **seer-server: `/metrics` shares the wrong-key throttle.** It checked the
   key itself, outside the gate, so wrong keys sent there were not counted
   and a client blocked for guessing could keep guessing there.

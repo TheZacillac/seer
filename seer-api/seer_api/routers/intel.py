@@ -30,7 +30,7 @@ from seer_api._contract import (
     BulkRequest,
     Domain,
 )
-from seer_api._run import run_bulk, run_seer
+from seer_api._run import run_bulk, run_heavy, run_seer
 from seer_api.errors import as_http
 from seer_api.limiting import limiter
 
@@ -104,7 +104,7 @@ async def subdomains(
     call = (
         run_bulk(seer.subdomains_classify, domain, concurrency)
         if resolve
-        else run_seer(seer.subdomains, domain)
+        else run_heavy(seer.subdomains, domain)
     )
     return await as_http(call, "Subdomain enumeration failed")
 
@@ -301,7 +301,7 @@ async def audit(
     API-layer SSRF guard is added (it would only open a second TOCTOU window).
     """
     result = await as_http(
-        run_seer(
+        run_heavy(
             seer.audit,
             domain,
             _check_names(only),

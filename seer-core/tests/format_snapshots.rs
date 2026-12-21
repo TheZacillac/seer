@@ -1943,6 +1943,7 @@ fn fixture_audit() -> AuditReport {
         title: title.into(),
         evidence: evidence.map(Into::into),
         remediation: fix.map(Into::into),
+        subjects: Vec::new(),
     };
     let grade = |category, score: Option<u32>, state| CategoryGrade {
         category,
@@ -2056,6 +2057,7 @@ fn fixture_audit_baseline() -> AuditReport {
     let key = |id: &str| FindingKey {
         id: id.into(),
         host: "example.com".into(),
+        ..FindingKey::default()
     };
     AuditReport {
         fail_under: None,

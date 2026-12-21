@@ -1,7 +1,9 @@
 //! The estate audit: one domain and every live host found under it.
 //!
 //! [`Auditor::audit_estate`] audits the domain in full, enumerates its
-//! subdomains from Certificate Transparency, keeps the ones that resolve,
+//! subdomains from Certificate Transparency, keeps the ones that resolve
+//! (or whose CNAME points at nothing, audited for `takeover` alone: that is
+//! what a dangling record looks like),
 //! and audits each of those for what is theirs alone: the `web`, `tls` and
 //! `takeover` categories (registration, mail and DNS belong to the domain
 //! and are graded once, on it). [`EstateReport`] rolls the results up: the
@@ -16,7 +18,7 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use super::{AuditOptions, AuditSummary, Auditor, Severity};
-use crate::dns::RecordType;
+use crate::dns::{DnsResolver, RecordType};
 use crate::error::Result;
 use crate::grade::Letter;
 use crate::subdomains::SubdomainEnumerator;
@@ -77,7 +79,8 @@ pub struct EstateReport {
     pub hosts: Vec<AuditSummary>,
     /// Subdomains the CT logs named.
     pub hosts_found: usize,
-    /// Of those, the ones that resolve.
+    /// Of those, the ones that resolve, plus those left with a CNAME that
+    /// does not.
     pub hosts_live: usize,
     /// True when live hosts were left out by the cap, or the enumeration
     /// itself was cut short.
@@ -118,28 +121,50 @@ impl Auditor {
         let apex = apex?;
         let enumerated = enumerated?;
 
-        // Liveness: a name with no address has nothing to probe.
-        let live: Vec<String> = stream::iter(enumerated.subdomains.iter().cloned())
+        let found: Vec<(String, Liveness)> = stream::iter(enumerated.subdomains.iter().cloned())
             .map(|host| async move {
-                let resolves = matches!(
-                    self.dns.resolve(&host, RecordType::A, None).await,
-                    Ok(records) if !records.is_empty()
-                ) || matches!(
-                    self.dns.resolve(&host, RecordType::AAAA, None).await,
-                    Ok(records) if !records.is_empty()
-                );
-                resolves.then_some(host)
+                let liveness = liveness(&self.dns, &host).await;
+                (host, liveness)
             })
             .buffered(concurrency.max(8))
-            .filter_map(|host| async move { host })
             .collect()
             .await;
+        let takeover_skipped = self
+            .skip
+            .iter()
+            .chain(&options.audit.skip)
+            .any(|s| s == "takeover");
+        let (mut live, mut resolving, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
+        for (host, liveness) in found {
+            match liveness {
+                // First: they are the cheapest to audit and the likeliest
+                // to matter, so the cap never drops them for a web host.
+                Liveness::Dangling if !takeover_skipped => live.push((host, true)),
+                Liveness::Resolves => resolving.push((host, false)),
+                Liveness::Unknown => unknown.push(host),
+                Liveness::Dangling | Liveness::Dead => {}
+            }
+        }
+        live.append(&mut resolving);
 
         let mut notes = Vec::new();
         let hosts_live = live.len();
         let mut truncated = enumerated.truncated;
         if truncated {
             notes.push("The certificate-log enumeration was cut short.".to_string());
+        }
+        if !unknown.is_empty() {
+            let shown = unknown.iter().take(5).cloned().collect::<Vec<_>>();
+            let more = if unknown.len() > shown.len() {
+                ", …"
+            } else {
+                ""
+            };
+            notes.push(format!(
+                "{} host(s) could not be audited: the DNS lookup failed ({}{more})",
+                unknown.len(),
+                shown.join(", ")
+            ));
         }
         if hosts_live > limit {
             truncated = true;
@@ -153,8 +178,11 @@ impl Auditor {
         };
         let audited: Vec<(String, Result<super::AuditReport>)> =
             stream::iter(live.into_iter().take(limit))
-                .map(|host| {
-                    let options = host_options.clone();
+                .map(|(host, dangling)| {
+                    let mut options = host_options.clone();
+                    if dangling {
+                        options.only = vec!["takeover".to_string()];
+                    }
                     async move {
                         let outcome = self.audit(&host, options).await;
                         (host, outcome)
@@ -184,6 +212,43 @@ impl Auditor {
             truncated,
             notes,
         ))
+    }
+}
+
+/// What DNS says about a host found in the CT logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    /// It has an address: there is something to probe.
+    Resolves,
+    /// No address, but a CNAME: its target is gone, which is what an
+    /// abandoned provider resource leaves behind.
+    Dangling,
+    /// Nothing is published any more.
+    Dead,
+    /// A lookup failed, so none of the above is known.
+    Unknown,
+}
+
+async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
+    let mut failed = false;
+    for (record_type, found) in [
+        (RecordType::A, Liveness::Resolves),
+        (RecordType::AAAA, Liveness::Resolves),
+        (RecordType::CNAME, Liveness::Dangling),
+    ] {
+        match dns.resolve(host, record_type, None).await {
+            // With a failed address lookup, a CNAME alone proves nothing.
+            Ok(records) if !records.is_empty() && !(failed && found == Liveness::Dangling) => {
+                return found
+            }
+            Ok(_) => {}
+            Err(_) => failed = true,
+        }
+    }
+    if failed {
+        Liveness::Unknown
+    } else {
+        Liveness::Dead
     }
 }
 
@@ -251,6 +316,37 @@ fn roll_up(
 mod tests {
     use super::*;
     use crate::audit::SummaryFinding;
+    use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+    use hickory_resolver::proto::op::ResponseCode;
+    use hickory_resolver::proto::rr::rdata::{A, CNAME};
+    use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
+
+    /// Regression: a subdomain whose CNAME target is gone has no address, so
+    /// it was dropped as dead before the takeover check could see it, and a
+    /// failed lookup was dropped the same way.
+    #[tokio::test]
+    async fn a_dangling_cname_is_kept_and_a_failed_lookup_is_unknown() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("live.example.com", WireType::A) => {
+                MockReply::Answer(vec![RData::A(A::new(192, 0, 2, 1))])
+            }
+            ("shop.example.com", WireType::CNAME) => MockReply::Answer(vec![RData::CNAME(CNAME(
+                Name::from_ascii("gone.herokudns.com.").unwrap(),
+            ))]),
+            ("down.example.com", _) => MockReply::Rcode(ResponseCode::ServFail),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let dns = mock_dns_resolver_default(port);
+        for (host, expected) in [
+            ("live.example.com", Liveness::Resolves),
+            ("shop.example.com", Liveness::Dangling),
+            ("dead.example.com", Liveness::Dead),
+            ("down.example.com", Liveness::Unknown),
+        ] {
+            assert_eq!(liveness(&dns, host).await, expected, "{host}");
+        }
+    }
 
     fn summary(host: &str, grade: Option<Letter>, findings: &[(&str, Severity)]) -> AuditSummary {
         let count = |s: Severity| findings.iter().filter(|(_, f)| *f == s).count();

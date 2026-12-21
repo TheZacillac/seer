@@ -348,9 +348,22 @@ enum ScriptControl {
     Safe,
 }
 
-/// Source expressions that admit script from any origin (or inline, for
-/// `data:`), which defeats a script policy as surely as `'unsafe-inline'`.
-const PERMISSIVE_SCRIPT_SOURCES: [&str; 4] = ["*", "http:", "https:", "data:"];
+/// Scheme sources that admit script from any origin (or inline, for
+/// `data:`), which defeats a script policy as surely as `'unsafe-inline'`
+/// (so does a host source for which [`is_any_host`] holds).
+const PERMISSIVE_SCRIPT_SCHEMES: [&str; 3] = ["http:", "https:", "data:"];
+
+/// True for a host source that names any host: `*`, alone or with an
+/// `http`/`https` scheme, a port or a path (CSP3 §6.7.2.8). `*.example.com`
+/// is not one.
+fn is_any_host(source: &str) -> bool {
+    let host_part = match source.split_once("://") {
+        Some(("http" | "https", rest)) => rest,
+        Some(_) => return false,
+        None => source,
+    };
+    host_part.split([':', '/']).next() == Some("*")
+}
 
 fn script_control(policy: &CspPolicy) -> ScriptControl {
     // `script-src` governs scripts; `default-src` is only its fallback.
@@ -380,7 +393,10 @@ fn script_control(policy: &CspPolicy) -> ScriptControl {
     // CSP3 'strict-dynamic' makes browsers ignore host and scheme sources,
     // so these only open the policy up without it.
     if !has("'strict-dynamic'") {
-        unsafe_kw.extend(PERMISSIVE_SCRIPT_SOURCES.into_iter().filter(|src| has(src)));
+        if sources.iter().any(|s| is_any_host(s)) {
+            unsafe_kw.push("*");
+        }
+        unsafe_kw.extend(PERMISSIVE_SCRIPT_SCHEMES.into_iter().filter(|src| has(src)));
     }
     if unsafe_kw.is_empty() {
         ScriptControl::Safe
@@ -463,7 +479,7 @@ fn frame_ancestors(csp_policies: &[CspPolicy]) -> FrameAncestors {
         // Framing must satisfy every policy, so one restrictive policy wins.
         if sources
             .iter()
-            .any(|s| matches!(s.as_str(), "*" | "http:" | "https:"))
+            .any(|s| is_any_host(s) || matches!(s.as_str(), "http:" | "https:"))
         {
             state = FrameAncestors::AnyOrigin;
         } else {
@@ -1096,6 +1112,32 @@ mod tests {
             assert_eq!(verdict, HeaderVerdict::Weak, "{policy}");
             assert!(note.is_some(), "{policy}");
         }
+        // A host source whose host is `*` is any origin too, whatever scheme,
+        // port or path is written around it.
+        for source in [
+            "https://*",
+            "http://*",
+            "*:443",
+            "https://*:*",
+            "https://*/js/",
+        ] {
+            let policy = format!("script-src 'self' {source}");
+            assert_eq!(
+                grade_csp(&csp(&[&policy]), false).0,
+                HeaderVerdict::Weak,
+                "{policy}"
+            );
+            let policy = format!("script-src 'nonce-r4nd' 'strict-dynamic' {source}");
+            assert_eq!(
+                grade_csp(&csp(&[&policy]), false).0,
+                HeaderVerdict::Strict,
+                "{policy}"
+            );
+        }
+        assert_eq!(
+            grade_csp(&csp(&["script-src https://*.example.com"]), false).0,
+            HeaderVerdict::Strict
+        );
         // script-src governs alone when present: a permissive default-src
         // does not reach scripts.
         assert_eq!(
@@ -1122,7 +1164,12 @@ mod tests {
     /// permits framing by anyone (and switches XFO off in browsers).
     #[test]
     fn any_origin_frame_ancestors_does_not_protect() {
-        for fa in ["frame-ancestors *", "frame-ancestors https:"] {
+        for fa in [
+            "frame-ancestors *",
+            "frame-ancestors https:",
+            "frame-ancestors https://*",
+            "frame-ancestors *:443",
+        ] {
             assert_eq!(
                 grade_frame_options(Some("DENY"), &csp(&[fa])).0,
                 HeaderVerdict::Weak,

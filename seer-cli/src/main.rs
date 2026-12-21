@@ -547,7 +547,8 @@ enum Commands {
     },
     /// Roll up a list of domains: expiry calendar, registrar and DNS
     /// provider spread, lock and DNSSEC coverage (exit 1 when a domain has
-    /// expired or expires within 30 days)
+    /// expired, expires within 30 days, is not registered or could not be
+    /// looked up)
     Portfolio {
         /// File with one domain per line (default: the watchlist)
         file: Option<std::path::PathBuf>,
@@ -1032,7 +1033,7 @@ async fn execute_command(
         }
         Commands::Logs { action } => {
             let action = action.unwrap_or(manage::LogsAction::Status);
-            if let Some(listing) = manage::logs(action, config)? {
+            if let Some(listing) = manage::logs(action, config).await? {
                 output.show_listing(&listing);
             }
             return Ok(0);
@@ -1133,15 +1134,18 @@ async fn watch_command(
             eprintln!("{} webhook delivery failed: {}", "Warning:".ctp_yellow(), e);
         }
     }
-    // Exit 1 when issues at or above the --fail-on threshold exist (mirrors
-    // drift/avail/dnssec). `warnings` counts every result with issues, so it
-    // already subsumes the critical ones; the `||` keeps the check robust if
-    // that tally ever changes.
+    Ok(watch_exit_code(&report, fail_on))
+}
+
+/// `watch check`'s exit code: 1 when a result is at or above the `--fail-on`
+/// threshold (mirrors drift/avail/dnssec). A critical result is not also
+/// counted in `warnings`, so the lower threshold asks for both.
+fn watch_exit_code(report: &seer_core::WatchReport, fail_on: FailOn) -> i32 {
     let failed = match fail_on {
         FailOn::Critical => report.critical > 0,
         FailOn::Warning => report.warnings > 0 || report.critical > 0,
     };
-    Ok(i32::from(failed))
+    i32::from(failed)
 }
 
 /// Whether one-shot mode shows a progress spinner for `query`. The REPL spins
@@ -2139,6 +2143,30 @@ mod exit_code_tests {
     }
 
     #[test]
+    fn watch_fails_at_or_above_its_threshold() {
+        let report = |warnings, critical| seer_core::WatchReport {
+            checked_at: jiff::Timestamp::UNIX_EPOCH,
+            results: vec![],
+            total: 3,
+            warnings,
+            critical,
+        };
+        for (warnings, critical, on_critical, on_warning) in
+            [(0, 0, 0, 0), (1, 0, 0, 1), (0, 1, 1, 1), (1, 1, 1, 1)]
+        {
+            let report = report(warnings, critical);
+            assert_eq!(
+                crate::watch_exit_code(&report, crate::FailOn::Critical),
+                on_critical
+            );
+            assert_eq!(
+                crate::watch_exit_code(&report, crate::FailOn::Warning),
+                on_warning
+            );
+        }
+    }
+
+    #[test]
     fn portfolio_evidence_zone_and_mail_reports_gate_on_their_own_verdicts() {
         let portfolio = |expired, expiring_30| {
             Payload::Portfolio(Box::new(seer_core::PortfolioReport {
@@ -2157,6 +2185,21 @@ mod exit_code_tests {
         assert_eq!(exit_code(&portfolio(0, 0)), 0, "60 days out is not urgent");
         assert_eq!(exit_code(&portfolio(1, 0)), 1);
         assert_eq!(exit_code(&portfolio(0, 1)), 1);
+        let unsettled = |unregistered, failed| {
+            Payload::Portfolio(Box::new(seer_core::PortfolioReport {
+                summary: seer_core::PortfolioSummary {
+                    total: 3,
+                    registered: 2,
+                    unregistered,
+                    failed,
+                    ..Default::default()
+                },
+                domains: vec![],
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&unsettled(1, 0)), 1, "a domain was lost");
+        assert_eq!(exit_code(&unsettled(0, 1)), 1, "a domain was not checked");
 
         let bundle = seer_core::EvidenceBundle {
             domain: "example.com".into(),

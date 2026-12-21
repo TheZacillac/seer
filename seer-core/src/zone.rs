@@ -8,6 +8,11 @@
 //! providers: load the export, point `--ns` at the new provider, and the
 //! report is what would change at cutover.
 //!
+//! A name the file delegates to another zone is not the asked server's to
+//! answer: it refers the query on. Its `NS` set is then held against the
+//! referral, and what lies below the cut (glue) is left out and counted in
+//! a note, since a referral does not say whether it is right.
+//!
 //! What it does not see: records the server has that the file lacks (that
 //! needs a zone transfer). TTLs are not compared — a recursive resolver
 //! counts them down — and `SOA` is left out, since the serial and primary
@@ -19,7 +24,7 @@
 //! (`resolve_uncached`, so a server changed a moment ago is seen as it is
 //! now).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
@@ -29,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::config::SeerConfig;
-use crate::dns::{to_dns_record, DnsRecord, DnsResolver, RecordData, RecordType};
+use crate::dns::{
+    to_dns_record, DnsQueryResult, DnsRecord, DnsResolver, DnsStatus, RecordData, RecordType,
+};
 use crate::error::{Result, SeerError};
 
 /// Zone text read at most.
@@ -112,7 +119,8 @@ pub struct ZoneCheckReport {
     pub nameserver: Option<String>,
     /// RRsets in the file (SOA aside).
     pub rrsets: usize,
-    /// RRsets whose live answer equals the file's.
+    /// RRsets whose live answer equals the file's. With `differences` this
+    /// falls short of `rrsets` when some were not compared (see `notes`).
     pub matching: usize,
     pub differences: Vec<ZoneDifference>,
     /// Structural problems in the file itself.
@@ -188,12 +196,22 @@ fn canonical(record_type: RecordType, value: &str) -> String {
             .split_whitespace()
             .map(|token| match token.trim_end_matches('.') {
                 "" => ".".to_string(),
-                name => name.to_ascii_lowercase(),
+                name => ascii_name(name),
             })
             .collect::<Vec<_>>()
             .join(" "),
         _ => value.to_string(),
     }
+}
+
+/// `name` in lowercase and in its ASCII (`xn--`) form: a live answer's
+/// target may be shown in Unicode where the file spells it in ASCII. A name
+/// that has no ASCII form is left as it is.
+fn ascii_name(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
+    crate::validation::domain_to_ascii(name).unwrap_or_else(|_| name.to_lowercase())
 }
 
 /// The host a record points at, for the types that name one.
@@ -343,6 +361,14 @@ fn display(data: &RecordData) -> String {
     data.to_string()
 }
 
+/// What became of one RRset of the file.
+enum Outcome {
+    Same,
+    Different(ZoneDifference),
+    /// Below a delegation the nameserver refers on.
+    NotCompared,
+}
+
 /// One RRset's difference, if any. Pure.
 fn compare(
     name: String,
@@ -373,6 +399,24 @@ fn compare(
         live,
         detail,
     })
+}
+
+/// The records an answer gives for one RRset at or below a delegation:
+/// `None` when it is a referral that says nothing about them. Pure.
+fn records_at_cut(
+    name: &str,
+    record_type: RecordType,
+    answer: DnsQueryResult,
+) -> std::result::Result<Option<Vec<DnsRecord>>, String> {
+    if let Some(zone) = answer.referral_zone() {
+        let names_this_cut = record_type == RecordType::NS
+            && ascii_name(zone.trim_end_matches('.')) == ascii_name(name);
+        return Ok(names_this_cut.then_some(answer.authority));
+    }
+    match answer.status {
+        DnsStatus::NoError | DnsStatus::NxDomain => Ok(Some(answer.answers)),
+        status => Err(format!("the nameserver answered {status}")),
+    }
 }
 
 /// Compares zone files with what a nameserver serves.
@@ -407,6 +451,33 @@ impl ZoneChecker {
         }
     }
 
+    /// The live records of one RRset; `None` when the nameserver only
+    /// refers to the delegated zone they are in. `below_cut` says the file
+    /// delegates the name: hickory's resolver folds a referral into "no
+    /// records", so those are asked through the raw query path.
+    async fn live(
+        &self,
+        name: &str,
+        record_type: RecordType,
+        nameserver: Option<&str>,
+        below_cut: bool,
+    ) -> std::result::Result<Option<Vec<DnsRecord>>, String> {
+        if below_cut {
+            let answer = self
+                .dns
+                .query_unprobed(name, record_type, nameserver)
+                .await
+                .map_err(|e| e.sanitized_message())?;
+            records_at_cut(name, record_type, answer)
+        } else {
+            self.dns
+                .resolve_uncached(name, record_type, nameserver)
+                .await
+                .map(Some)
+                .map_err(|e| e.sanitized_message())
+        }
+    }
+
     /// Parses `text`, lints it and compares every RRset with the answer
     /// from `nameserver` (the default resolver when `None`).
     ///
@@ -435,31 +506,61 @@ impl ZoneChecker {
             sets.truncate(MAX_RRSETS);
         }
         let asked = sets.len();
+        let cuts: HashSet<&str> = zone
+            .records
+            .iter()
+            .filter(|r| r.record_type == RecordType::NS && r.name != zone.origin)
+            .map(|r| r.name.as_str())
+            .collect();
+        // A recursive resolver follows the delegation itself; only a server
+        // the user named may refer the query on.
+        let below_cut = |name: &str| {
+            nameserver.is_some()
+                && std::iter::successors(Some(name), |n| n.split_once('.').map(|(_, up)| up))
+                    .any(|ancestor| cuts.contains(ancestor))
+        };
         let deadline = Instant::now() + self.deadline;
-        let differences: Vec<ZoneDifference> = stream::iter(sets)
-            .map(|((name, record_type), expected)| async move {
-                let live = match tokio::time::timeout_at(
-                    deadline,
-                    self.dns.resolve_uncached(&name, record_type, nameserver),
-                )
-                .await
-                {
-                    Ok(Ok(records)) => Ok(records),
-                    Ok(Err(e)) => Err(e.sanitized_message()),
-                    Err(_) => Err("not asked before the deadline".to_string()),
-                };
-                compare(name, record_type, expected, live)
+        let outcomes: Vec<Outcome> = stream::iter(sets)
+            .map(|((name, record_type), expected)| {
+                let below_cut = below_cut(&name);
+                async move {
+                    let lookup = self.live(&name, record_type, nameserver, below_cut);
+                    let live = match tokio::time::timeout_at(deadline, lookup).await {
+                        Ok(Ok(None)) => return Outcome::NotCompared,
+                        Ok(Ok(Some(records))) => Ok(records),
+                        Ok(Err(reason)) => Err(reason),
+                        Err(_) => Err("not asked before the deadline".to_string()),
+                    };
+                    match compare(name, record_type, expected, live) {
+                        Some(difference) => Outcome::Different(difference),
+                        None => Outcome::Same,
+                    }
+                }
             })
             .buffered(CONCURRENCY)
-            .filter_map(|difference| async move { difference })
             .collect()
             .await;
+        let mut differences = Vec::new();
+        let mut not_compared = 0;
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Same => {}
+                Outcome::Different(difference) => differences.push(difference),
+                Outcome::NotCompared => not_compared += 1,
+            }
+        }
+        if not_compared > 0 {
+            notes.push(format!(
+                "{not_compared} RRset(s) below a delegation (glue) were not compared: the \
+                 nameserver refers those names to the delegated zone."
+            ));
+        }
         Ok(ZoneCheckReport {
             lint: lint(&zone),
             origin: zone.origin,
             nameserver: nameserver.map(str::to_string),
             rrsets: total,
-            matching: asked - differences.len(),
+            matching: asked - differences.len() - not_compared,
             differences,
             notes,
         })
@@ -558,6 +659,63 @@ sub  IN NS ns.sub.bad.test.
         assert_eq!(
             canonical(RecordType::TXT, "\"Case Matters\""),
             "\"Case Matters\""
+        );
+    }
+
+    /// Regression: a server answers for a delegated name with a referral,
+    /// so every delegation in the file was reported missing.
+    #[tokio::test]
+    async fn a_delegation_is_held_against_the_referral() {
+        let text = "\
+$ORIGIN example.test.
+$TTL 300
+@      IN NS ns1.example.test.
+sub    IN NS ns.sub.example.test.
+sub    IN NS ns.other.test.
+ns.sub IN A  192.0.2.53
+moved  IN NS ns.old.test.
+";
+        let port = spawn_mock_dns_fn(|qname, _| {
+            let to = |zone: &str, hosts: &[&str]| MockReply::Delegation {
+                zone: zone.to_string(),
+                servers: hosts.iter().map(|h| (h.to_string(), vec![])).collect(),
+            };
+            match qname {
+                "sub.example.test" | "ns.sub.example.test" => to(
+                    "sub.example.test",
+                    &["NS.other.test", "ns.sub.example.test"],
+                ),
+                "moved.example.test" => to("moved.example.test", &["ns.new.test"]),
+                _ => MockReply::NoData,
+            }
+        })
+        .await;
+        let checker = ZoneChecker::with_resolver(mock_dns_resolver(port));
+        let report = checker.check(text, None, Some("127.0.0.1")).await.unwrap();
+        let of = |name: &str| report.differences.iter().find(|d| d.name == name);
+        assert_eq!(of("sub.example.test"), None);
+        assert_eq!(of("ns.sub.example.test"), None, "glue is not an answer");
+        let moved = of("moved.example.test").expect("another server");
+        assert_eq!(moved.kind, ZoneDiffKind::Differs);
+        assert_eq!(moved.live, vec!["ns.new.test"]);
+        // The apex NS is missing, `sub` matches, `moved` differs; the glue
+        // is in neither count.
+        assert_eq!(report.rrsets, 4);
+        assert_eq!(report.matching, 1);
+        assert!(
+            report.notes.iter().any(|n| n.contains("1 RRset")),
+            "{:?}",
+            report.notes
+        );
+    }
+
+    /// Regression: the file's `xn--` target and the Unicode form the live
+    /// answer is shown in were compared as different names.
+    #[test]
+    fn internationalized_targets_compare_by_their_ascii_form() {
+        assert_eq!(
+            canonical(RecordType::MX, "10 mail.münchen.de."),
+            canonical(RecordType::MX, "10 mail.xn--mnchen-3ya.de.")
         );
     }
 

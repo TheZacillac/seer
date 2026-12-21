@@ -107,15 +107,15 @@ impl ServiceChecker {
     /// itself fails. A failed GET is a note.
     pub async fn check(&self, domain: &str) -> Result<ServiceReport> {
         let host = normalize_host(domain)?;
-        let fetcher = GuardedFetcher::new().with_timeout(self.timeout);
+        let fetcher = fetcher(self.timeout);
         let url = format!("https://{host}/");
         let (records, response) = tokio::join!(
             self.dns.resolve(&host, RecordType::HTTPS, None),
-            fetcher.get(&url),
+            alt_svc(&fetcher, &url),
         );
         let mut notes = Vec::new();
         let alt_svc = match response {
-            Ok(response) => response.head.header("alt-svc").map(str::to_string),
+            Ok(value) => value,
             Err(e) => {
                 notes.push(format!(
                     "The Alt-Svc header could not be read ({}).",
@@ -126,6 +126,21 @@ impl ServiceChecker {
         };
         Ok(report(host, &records?, alt_svc, notes))
     }
+}
+
+/// The fetcher the `Alt-Svc` probe uses. It follows no redirect: the header
+/// speaks for the origin that sent it (RFC 7838 §2).
+fn fetcher(timeout: Duration) -> GuardedFetcher {
+    GuardedFetcher::new()
+        .with_timeout(timeout)
+        .without_redirects()
+}
+
+/// The `Alt-Svc` header of the response to a GET of `url`, whose body is
+/// not read.
+async fn alt_svc(fetcher: &GuardedFetcher, url: &str) -> Result<Option<String>> {
+    let head = fetcher.get_head_traced(url).await.result?;
+    Ok(head.header("alt-svc").map(str::to_string))
 }
 
 /// The comma-separated items of an SvcParam list value.
@@ -229,6 +244,33 @@ mod tests {
                     .collect(),
             },
         }
+    }
+
+    /// Regression: redirects were followed, so another origin's `Alt-Svc`
+    /// was reported as the host's own.
+    #[tokio::test]
+    async fn alt_svc_is_read_from_the_host_itself() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path("/"))
+            .respond_with(ResponseTemplate::new(301).insert_header("location", "/elsewhere"))
+            .mount(&server)
+            .await;
+        Mock::given(path("/elsewhere"))
+            .respond_with(ResponseTemplate::new(200).insert_header("alt-svc", "h3=\":443\""))
+            .mount(&server)
+            .await;
+        let fetcher = fetcher(Duration::from_secs(5)).allowing_private_hosts();
+        let at = |p: &str| format!("{}{p}", server.uri());
+        assert_eq!(alt_svc(&fetcher, &at("/")).await.unwrap(), None);
+        assert_eq!(
+            alt_svc(&fetcher, &at("/elsewhere"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("h3=\":443\"")
+        );
     }
 
     #[test]

@@ -346,8 +346,11 @@ async fn write_export(path: std::path::PathBuf, text: String) -> seer_core::Resu
 /// bundle) off the async runtime.
 async fn read_text(path: std::path::PathBuf) -> seer_core::Result<String> {
     baseline_io(move || {
-        std::fs::read_to_string(&path)
-            .map_err(|e| seer_core::SeerError::InvalidInput(format!("{}: {e}", path.display())))
+        let invalid =
+            |e: String| seer_core::SeerError::InvalidInput(format!("{}: {e}", path.display()));
+        let bytes = crate::utils::read_capped(&path, crate::utils::MAX_INPUT_FILE_SIZE)
+            .map_err(|e| invalid(e.to_string()))?;
+        String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))
     })
     .await
 }
@@ -648,11 +651,7 @@ async fn run_query(
         } => {
             let bundle: seer_core::EvidenceBundle = if verify {
                 let text = read_text(std::path::PathBuf::from(&target)).await?;
-                serde_json::from_str(&text).map_err(|e| {
-                    seer_core::SeerError::InvalidInput(format!(
-                        "{target} is not an evidence bundle: {e}"
-                    ))
-                })?
+                seer_core::EvidenceBundle::from_json(&text)?
             } else {
                 let _spinner = spinner(format!("Capturing {}", target));
                 seer_core::EvidenceCollector::from_config(config)
@@ -689,7 +688,7 @@ async fn run_query(
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| path.display().to_string());
                         let report =
-                            std::fs::read(&path)
+                            crate::utils::read_capped(&path, crate::utils::MAX_INPUT_FILE_SIZE)
                                 .map_err(|e| e.to_string())
                                 .and_then(|bytes| {
                                     seer_core::parse_mail_report(&bytes)

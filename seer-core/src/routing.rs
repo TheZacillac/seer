@@ -404,7 +404,6 @@ impl RoutingChecker {
         (out, notes)
     }
 
-    /// The announcement covering `ip`, from Team Cymru's origin zone.
     /// The announcement covering `ip` with its AS name, and no RPKI
     /// lookup: two DNS queries, nothing over HTTP.
     pub(crate) async fn named_origin(&self, ip: IpAddr) -> Option<RouteOrigin> {
@@ -415,13 +414,25 @@ impl RoutingChecker {
         Some(origin)
     }
 
+    /// The announcement covering `ip`, from Team Cymru's origin zone.
     async fn origin(&self, ip: IpAddr) -> Option<RouteOrigin> {
         let records = self
             .dns
             .resolve(&origin_query_name(ip), RecordType::TXT, None)
             .await
             .ok()?;
-        txt_strings(&records).iter().find_map(|t| parse_origin(t))
+        // One record per covering prefix, in no particular order: the
+        // longest is the one that routes the address.
+        txt_strings(&records)
+            .iter()
+            .filter_map(|t| parse_origin(t))
+            .reduce(|best, next| {
+                if prefix_length(&next.prefix) > prefix_length(&best.prefix) {
+                    next
+                } else {
+                    best
+                }
+            })
     }
 
     /// The registered name of `asn`.
@@ -526,6 +537,14 @@ fn origin_query_name(ip: IpAddr) -> String {
     }
 }
 
+/// The length of a CIDR prefix as [`parse_origin`] writes it.
+fn prefix_length(prefix: &str) -> u8 {
+    prefix
+        .rsplit_once('/')
+        .and_then(|(_, length)| length.parse().ok())
+        .unwrap_or(0)
+}
+
 /// Parses an origin answer, `"15169 | 8.8.8.0/24 | US | arin | 2023-12-28"`.
 /// A prefix announced by several ASes lists them space-separated; the first
 /// is taken. `None` for anything that is not an AS number and a CIDR prefix
@@ -626,6 +645,32 @@ mod tests {
             Some("GOOGLE, US")
         );
         assert_eq!(parse_as_name("15169 | US | arin"), None);
+    }
+
+    /// Regression: the first TXT record won, so a covering /8 could be
+    /// reported in place of the /24 that routes the address.
+    #[tokio::test]
+    async fn the_longest_of_several_prefixes_is_the_origin() {
+        let port = spawn_mock_dns_fn(|qname, _| {
+            if qname.ends_with("origin.asn.cymru.com") {
+                MockReply::Answer(
+                    [
+                        "64500 | 192.0.0.0/8 | US | arin |",
+                        "64501 | 192.0.2.0/24 | US | arin |",
+                        "64502 | 192.0.0.0/16 | US | arin |",
+                    ]
+                    .map(|t| RData::TXT(TXT::try_new(std::iter::once(t.as_bytes())).unwrap()))
+                    .to_vec(),
+                )
+            } else {
+                MockReply::NoData
+            }
+        })
+        .await;
+        let checker = RoutingChecker::for_test(mock_dns_resolver_default(port), String::new());
+        let origin = checker.origin("192.0.2.1".parse().unwrap()).await.unwrap();
+        assert_eq!(origin.asn, 64501);
+        assert_eq!(origin.prefix, "192.0.2.0/24");
     }
 
     #[test]

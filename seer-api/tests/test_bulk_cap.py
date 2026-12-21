@@ -37,9 +37,7 @@ _BULK_BINDINGS = (
 @pytest.fixture
 def one_bulk_slot(monkeypatch):
     """One bulk slot, a short deadline, and bulk bindings that return at once."""
-    monkeypatch.setattr(_run, "_MAX_CONCURRENT_BULK", 1, raising=False)
-    monkeypatch.setattr(_run, "_bulk_semaphore", None, raising=False)
-    monkeypatch.setattr(_run, "_bulk_semaphore_loop", None, raising=False)
+    monkeypatch.setattr(_run, "_BULK", _run.JobCap("bulk", 1))
     monkeypatch.setattr(_run, "_REQUEST_TIMEOUT", 0.2)
     for name in _BULK_BINDINGS:
         monkeypatch.setattr(seer, name, lambda *a, **k: [], raising=False)
@@ -64,7 +62,9 @@ def test_the_discovered_surfaces_are_the_whole_bulk_surface():
     assert len(_bulk_tools()) == 8
 
 
-async def _hold_the_slot(release: threading.Event, started: threading.Event):
+async def _hold_the_slot(
+    release: threading.Event, started: threading.Event, run=_run.run_bulk
+):
     def blocking(*_args):
         started.set()
         release.wait(5.0)
@@ -74,7 +74,7 @@ async def _hold_the_slot(release: threading.Event, started: threading.Event):
         # The holder's own client gives up at the deadline; its job (and so
         # the slot) stays until `release`.
         with contextlib.suppress(TimeoutError):
-            await _run.run_bulk(blocking)
+            await run(blocking)
 
     task = asyncio.ensure_future(hold())
     assert await asyncio.to_thread(started.wait, 2.0)
@@ -211,9 +211,65 @@ def test_a_queued_bulk_job_runs_once_a_slot_frees(monkeypatch, one_bulk_slot):
 
 
 def test_single_domain_routes_keep_a_thread_while_bulk_is_saturated(monkeypatch):
-    """The cap is below the pool size, so a saturated bulk cap still leaves
-    dispatch threads for single-domain routes (the original stall)."""
-    assert _run._MAX_CONCURRENT_BULK < _run._DISPATCH_THREADS
+    """The caps are below the pool size together, so saturating both still
+    leaves dispatch threads for single-domain routes (the original stall)."""
+    assert _run._BULK.limit + _run._HEAVY.limit < _run._DISPATCH_THREADS
+
+
+@pytest.mark.parametrize("threads", [3, 4, 9, 10, 50])
+@pytest.mark.parametrize("bulk", ["1", "8", "80"])
+def test_the_two_caps_always_leave_a_thread(monkeypatch, threads, bulk):
+    monkeypatch.setenv("SEER_MAX_CONCURRENT_BULK", bulk)
+    bulk_cap = _run._bulk_cap(threads)
+    heavy_cap = _run._heavy_cap(threads, bulk_cap)
+    assert bulk_cap >= 1
+    assert heavy_cap >= 1
+    assert bulk_cap + heavy_cap < threads
+    assert _run._heavy_cap(50, 8) == seer.contract()["heavy_slots"]
+
+
+@pytest.fixture
+def one_heavy_slot(monkeypatch):
+    monkeypatch.setattr(_run, "_HEAVY", _run.JobCap("heavy", 1))
+    monkeypatch.setattr(_run, "_REQUEST_TIMEOUT", 0.2)
+    for name in ("audit", "dns_trace", "subdomains", "bulk_dig"):
+        monkeypatch.setattr(seer, name, lambda *a, **k: {}, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("path", "tool"),
+    [
+        ("/audit/example.com", "seer_audit"),
+        ("/dns/trace/example.com", "seer_dns_trace"),
+        ("/subdomains/example.com", "seer_subdomains"),
+    ],
+)
+def test_long_single_calls_share_the_heavy_cap(path, tool, one_heavy_slot):
+    """Regression: an audit holds its dispatch thread for up to a minute but
+    took no slot, so a few callers inside their rate limits could pin the
+    whole pool. REST and MCP share the cap; bulk jobs have their own."""
+    release, started = threading.Event(), threading.Event()
+
+    async def scenario():
+        held = await _hold_the_slot(release, started, _run.run_heavy)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
+            resp = await c.get(path)
+        try:
+            await mcp_server._TOOLS[tool].run({"domain": "example.com"})
+            refused = None
+        except ServerBusy as exc:
+            refused = exc
+        bulk = await _run.run_bulk(lambda: "ran")
+        release.set()
+        await held
+        return resp, refused, bulk
+
+    resp, refused, bulk = asyncio.run(scenario())
+    assert resp.status_code == 503, resp.text
+    assert "heavy" in resp.json()["detail"]
+    assert isinstance(refused, ServerBusy)
+    assert bulk == "ran"
 
 
 @pytest.mark.parametrize(
@@ -226,9 +282,9 @@ def test_single_domain_routes_keep_a_thread_while_bulk_is_saturated(monkeypatch)
         # ...but the new name wins when both are set.
         ({"SEER_MAX_CONCURRENT_BULK": "3", "SEER_MAX_CONCURRENT_STREAMS": "12"}, 50, 3),
         # Clamped below the pool size so single-domain routes keep a thread.
-        ({"SEER_MAX_CONCURRENT_BULK": "80"}, 50, 49),
-        ({}, 4, 3),
-        ({}, 2, 1),
+        ({"SEER_MAX_CONCURRENT_BULK": "80"}, 50, 48),
+        ({}, 4, 2),
+        ({}, 3, 1),
     ],
 )
 def test_bulk_cap_setting(monkeypatch, env, threads, expected):

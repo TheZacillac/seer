@@ -65,6 +65,8 @@ def test_limits_come_from_core():
     assert contract["record_type_max_length"] == _contract.RECORD_TYPE_MAX_LENGTH
     assert contract["record_type_pattern"] == _contract.RECORD_TYPE_PATTERN
     assert contract["message_max_length"] == errors._MAX_MESSAGE_LEN
+    assert contract["bulk_domains_max"] == _contract.MAX_BULK_DOMAINS
+    assert contract["heavy_slots"] == _contract.HEAVY_SLOTS
     limits = contract["rate_limits"]
     assert f"{limits['light']}/minute" == _contract.LIGHT_LIMIT
     assert f"{limits['standard']}/minute" == _contract.STANDARD_LIMIT

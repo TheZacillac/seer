@@ -213,6 +213,7 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
     }
 
     match &r.caa {
+        Some(p) if p.lookup_failed => out.incomplete(CAA, T, "CAA lookup failed"),
         Some(p) if p.has_policy => {
             let mismatch = p.issuer_match == Some(IssuerCaaMatch::Mismatch);
             out.ran(
@@ -232,7 +233,6 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
                 },
             );
         }
-        Some(p) if p.lookup_failed => out.incomplete(CAA, T, "CAA lookup failed"),
         Some(_) => out.ran(
             CAA,
             T,

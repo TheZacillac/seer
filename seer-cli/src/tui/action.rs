@@ -234,6 +234,14 @@ pub enum Action {
         add: Option<String>,
         remove: Option<String>,
         gen: u64,
+        /// The results on screen, kept for the domains the edit leaves.
+        known: Vec<seer_core::WatchResult>,
+    },
+    /// Show the watchlist after an edit, checking only the domains with no
+    /// result in `known`.
+    RefreshWatch {
+        gen: u64,
+        known: Vec<seer_core::WatchResult>,
     },
     /// Clear all lookup history. Handled in `mod.rs`. `gen` is the history
     /// lens's current fetch generation (see `WatchMutate`).
@@ -256,6 +264,15 @@ pub enum LensState {
 
 #[derive(Debug)]
 pub enum Msg {
+    /// A store edit finished; the lens showing the store refreshes, unless
+    /// `gen` was superseded meanwhile (by another edit, which refreshes).
+    WatchEdited {
+        gen: u64,
+        known: Vec<seer_core::WatchResult>,
+    },
+    HistoryCleared {
+        gen: u64,
+    },
     Input(Event),
     Tick,
     Data {

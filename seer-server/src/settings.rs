@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::http::HeaderValue;
-use ipnet::IpNet;
+use ipnet::{IpNet, Ipv4Net};
 use seer_core::config::ServerConfig;
 
 /// Which origins a browser page may read responses from.
@@ -51,6 +51,10 @@ pub struct Settings {
     pub header_timeout: Duration,
     /// Connections open at once.
     pub max_connections: usize,
+    /// Connections one client address may have open at once.
+    pub max_connections_per_client: u32,
+    /// How long a client may leave a response unread.
+    pub write_timeout: Duration,
     /// Whether `/metrics` is served (to the API key only).
     pub metrics: bool,
 }
@@ -79,6 +83,10 @@ pub enum StartupError {
     ProxyRangeTooBroad(String),
     /// `SEER_API_KEY` is shorter than [`MIN_KEY_LENGTH`].
     KeyTooShort,
+    /// `SEER_API_KEY` holds a character other than printable ASCII. Such a
+    /// key cannot be read back from an `Authorization` header, so every
+    /// request that presents it would be refused.
+    KeyNotAscii,
     /// `public = false` and no API key: nobody could call anything.
     KeyRequired,
     /// `metrics = true` and no API key: nothing would guard `/metrics`.
@@ -112,6 +120,12 @@ impl fmt::Display for StartupError {
                 f,
                 "refusing to start: SEER_API_KEY is shorter than {MIN_KEY_LENGTH} characters. \
                  Use a long random value, e.g. from `openssl rand -hex 32`"
+            ),
+            StartupError::KeyNotAscii => write!(
+                f,
+                "refusing to start: SEER_API_KEY has a character that is not printable ASCII, \
+                 which no Authorization header can carry reliably. Use a long random value, \
+                 e.g. from `openssl rand -hex 32`"
             ),
             StartupError::KeyRequired => write!(
                 f,
@@ -149,6 +163,12 @@ impl Settings {
         {
             return Err(StartupError::KeyTooShort);
         }
+        if api_key
+            .as_ref()
+            .is_some_and(|key| !key.chars().all(|c| c == ' ' || c.is_ascii_graphic()))
+        {
+            return Err(StartupError::KeyNotAscii);
+        }
         if server.metrics && api_key.is_none() {
             return Err(StartupError::MetricsNeedKey);
         }
@@ -165,6 +185,8 @@ impl Settings {
             cache_ttl: Duration::from_secs(server.cache_ttl_secs),
             header_timeout: Duration::from_secs(server.header_timeout_secs),
             max_connections: server.max_connections,
+            max_connections_per_client: server.max_connections_per_client,
+            write_timeout: Duration::from_secs(server.write_timeout_secs),
             metrics: server.metrics,
         })
     }
@@ -219,7 +241,8 @@ fn parse_origins(origins: &[String]) -> Result<CorsOrigins, StartupError> {
     })
 }
 
-/// Each entry is an IP address (one host) or a CIDR range.
+/// Each entry is an IP address (one host) or a CIDR range, returned in the
+/// canonical form callers' addresses are compared in.
 fn parse_proxies(entries: &[String]) -> Result<Vec<IpNet>, StartupError> {
     entries
         .iter()
@@ -230,6 +253,7 @@ fn parse_proxies(entries: &[String]) -> Result<Vec<IpNet>, StartupError> {
                 .or_else(|_| trimmed.parse::<IpAddr>().map(IpNet::from))
                 .map_err(|_| StartupError::InvalidProxy(entry.clone()))
                 .and_then(|net| {
+                    let net = canonical_net(net);
                     let narrowest = match net {
                         IpNet::V4(_) => MIN_PROXY_PREFIX_V4,
                         IpNet::V6(_) => MIN_PROXY_PREFIX_V6,
@@ -243,6 +267,24 @@ fn parse_proxies(entries: &[String]) -> Result<Vec<IpNet>, StartupError> {
         })
         .collect()
 }
+
+/// A range of IPv4-mapped IPv6 addresses (`::ffff:10.0.0.0/104`) as the IPv4
+/// range it stands for; any other range unchanged. `client_ip` compares
+/// canonical addresses, which a mapped range would never contain.
+fn canonical_net(net: IpNet) -> IpNet {
+    let IpNet::V6(v6) = net else { return net };
+    let mapped = v6
+        .prefix_len()
+        .checked_sub(IPV4_MAPPED_PREFIX)
+        .zip(v6.addr().to_ipv4_mapped());
+    match mapped {
+        Some((prefix, v4)) => Ipv4Net::new(v4, prefix).map_or(net, IpNet::V4),
+        None => net,
+    }
+}
+
+/// `::ffff:0:0/96`: the IPv6 block that holds every IPv4 address.
+const IPV4_MAPPED_PREFIX: u8 = 96;
 
 /// A private (RFC 1918 or unique-local) range wider than one subnet. A
 /// broad *public* range is not flagged: a CDN's published proxy blocks are
@@ -465,6 +507,36 @@ mod tests {
         assert!(contains("2001:db8:ffff::1"));
         assert!(contains("::1"));
         assert!(!contains("192.0.2.1"));
+    }
+
+    /// Regression: these started without a word and never matched, so every
+    /// visitor behind the proxy shared its rate limit.
+    #[test]
+    fn ipv4_mapped_proxies_match_the_ipv4_address_they_stand_for() {
+        let parse = |entry: &str| parse_proxies(&[entry.to_string()]);
+        for (entry, net) in [
+            ("::ffff:127.0.0.1", "127.0.0.1/32"),
+            ("::ffff:10.0.0.0/104", "10.0.0.0/8"),
+        ] {
+            assert_eq!(parse(entry).unwrap(), [net.parse().unwrap()], "{entry}");
+        }
+        // All of IPv4, however it is written.
+        for entry in ["::ffff:0:0/96", "::ffff:0:0/97"] {
+            assert_eq!(
+                parse(entry).unwrap_err(),
+                StartupError::ProxyRangeTooBroad(entry.to_string())
+            );
+        }
+    }
+
+    /// Regression: the server started and then answered 401 to its own key.
+    #[test]
+    fn a_key_no_header_can_carry_refuses_to_start() {
+        for key in ["clé-secrète-très-longue", "sixteen-chars\u{7}-long"] {
+            let error = Settings::new(&ServerConfig::default(), Some(key.into())).unwrap_err();
+            assert_eq!(error, StartupError::KeyNotAscii, "{key:?}");
+            assert!(!error.to_string().contains(key), "the key is never printed");
+        }
     }
 
     #[test]

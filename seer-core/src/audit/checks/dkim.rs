@@ -127,6 +127,7 @@ pub(crate) fn assess(domain: &str, r: &DkimReport) -> CheckOutput {
             };
             Finding::new(id, E, severity, domain, title)
                 .evidence(selectors.join(", "))
+                .subjects(selectors)
                 .fix(fix)
         })
         .collect();

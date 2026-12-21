@@ -2,7 +2,9 @@
 //! subdomain baseline diffs, email posture, HTTP headers, takeover, CAA,
 //! confusables, and classified subdomains.
 
-use super::{caa_body, heading, table_header, Bullets, MarkdownFormatter, MdCode, MdSafe};
+use super::{
+    caa_body, heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe,
+};
 use crate::caa::CaaPolicy;
 use crate::confusables::ConfusableReport;
 use crate::dnsbl::BlocklistReport;
@@ -138,7 +140,7 @@ impl MarkdownFormatter {
             for include in &posture.spf.includes {
                 out.push(format!(
                     "| `{}` | {} | {} |",
-                    MdCode(&include.name),
+                    MdCodeCell(&include.name),
                     or_dash(include.via.as_deref()),
                     include
                         .lookups
@@ -313,7 +315,7 @@ impl MarkdownFormatter {
             for l in &report.listings {
                 out.push(format!(
                     "| `{}` | {} | {} |",
-                    MdCode(&l.target),
+                    MdCodeCell(&l.target),
                     MdSafe(&l.list),
                     MdSafe(&l.codes.join(", ")),
                 ));
@@ -345,7 +347,7 @@ impl MarkdownFormatter {
                 let roles: Vec<&str> = a.roles.iter().map(|r| r.as_str()).collect();
                 let (prefix, origin) = match &a.origin {
                     Some(o) => (
-                        format!("`{}`", MdCode(&o.prefix)),
+                        format!("`{}`", MdCodeCell(&o.prefix)),
                         match &o.name {
                             Some(name) => format!("AS{} {}", o.asn, MdSafe(name)),
                             None => format!("AS{}", o.asn),

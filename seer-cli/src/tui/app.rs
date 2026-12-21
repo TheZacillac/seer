@@ -76,6 +76,9 @@ pub struct App {
     startup: Vec<Action>,
     /// Per-lens generation counter; stale results carry a lower gen and are dropped.
     fetch_gen: HashMap<LensKey, u64>,
+    /// The watch results to keep when an edit follows one whose refresh is
+    /// still running (see `watch_mutate`).
+    watch_known: Vec<seer_core::WatchResult>,
     /// Lenses whose generation moved on since the last `update`: their
     /// in-flight fetch is superseded, so `update` emits a `CancelFetch` for it.
     superseded: Vec<LensKey>,
@@ -120,6 +123,7 @@ impl App {
             states: HashMap::new(),
             startup: Vec::new(),
             fetch_gen: HashMap::new(),
+            watch_known: Vec::new(),
             superseded: Vec::new(),
             lens_filter: HashMap::new(),
             last_req: HashMap::new(),
@@ -739,8 +743,10 @@ impl App {
             }
             Msg::Data { lens, gen, result } => {
                 // Drop stale results — only store if the generation matches.
-                let current_gen = self.fetch_gen.get(&lens).copied().unwrap_or(0);
-                if current_gen == gen {
+                if self.is_current(lens, gen) {
+                    if lens == LensKey::Watch {
+                        self.watch_known.clear();
+                    }
                     let new_state = match result {
                         Ok(data) => {
                             // Side-effect: extract resolved IP from DNS/Status results.
@@ -759,6 +765,21 @@ impl App {
                     }
                 }
                 vec![]
+            }
+            Msg::WatchEdited { gen, known } => {
+                if self.is_current(LensKey::Watch, gen) {
+                    vec![Action::RefreshWatch { gen, known }]
+                } else {
+                    vec![]
+                }
+            }
+            Msg::HistoryCleared { gen } => {
+                if self.is_current(LensKey::History, gen) {
+                    let req = FetchReq::History;
+                    vec![Action::Fetch { req, gen }]
+                } else {
+                    vec![]
+                }
             }
             Msg::CopyResult { ok, label } => {
                 if ok {
@@ -1052,8 +1073,24 @@ impl App {
     /// follows the edit lands under the generation bumped here (see mod.rs).
     fn watch_mutate(&mut self, add: Option<String>, remove: Option<String>) -> Action {
         let gen = self.bump_fetch_gen(LensKey::Watch);
-        self.states.insert(LensKey::Watch, LensState::Loading);
-        Action::WatchMutate { add, remove, gen }
+        // An edit made while an earlier one still refreshes starts from the
+        // results that one did.
+        if let Some(LensState::Loaded(LensData::Watch(report))) =
+            self.states.insert(LensKey::Watch, LensState::Loading)
+        {
+            self.watch_known = report.results;
+        }
+        Action::WatchMutate {
+            add,
+            remove,
+            gen,
+            known: self.watch_known.clone(),
+        }
+    }
+
+    /// Whether `gen` is still `lens`'s newest request.
+    fn is_current(&self, lens: LensKey, gen: u64) -> bool {
+        self.fetch_gen.get(&lens).copied().unwrap_or(0) == gen
     }
 
     fn handle_pane_key(&mut self, key: KeyEvent, confirm: Option<Confirm>) -> Option<Vec<Action>> {
@@ -3172,6 +3209,7 @@ mod tests {
                 title: "t".into(),
                 evidence: None,
                 remediation: None,
+                subjects: vec![],
             })
             .collect();
         app.states.insert(
@@ -3297,6 +3335,38 @@ mod tests {
         assert!(
             matches!(app.state_of(watch_lens_idx()), LensState::Loaded(LensData::Watch(w)) if w.results[0].domain == "kept.com"),
             "gen-correct watch refresh must replace the cached view",
+        );
+    }
+
+    /// Regression: each edit re-checked every watched domain, and an edit
+    /// made meanwhile left the first one's checks running.
+    #[test]
+    fn a_watch_edit_refreshes_once_from_the_results_on_screen() {
+        let mut app = app_on_watch_with_domain("example.com");
+        let first = app.watch_mutate(Some("a.com".into()), None);
+        let second = app.watch_mutate(Some("b.com".into()), None);
+        let parts = |action: Action| match action {
+            Action::WatchMutate { gen, known, .. } => (gen, known),
+            other => panic!("unexpected {other:?}"),
+        };
+        let (first_gen, _) = parts(first);
+        let (gen, known) = parts(second);
+        assert_eq!(known.len(), 1, "kept through both edits");
+        assert_eq!(known[0].domain, "example.com");
+        let superseded = app.update(Msg::WatchEdited {
+            gen: first_gen,
+            known: known.clone(),
+        });
+        assert!(
+            !superseded
+                .iter()
+                .any(|a| matches!(a, Action::RefreshWatch { .. } | Action::Fetch { .. })),
+            "{superseded:?}"
+        );
+        let refresh = app.update(Msg::WatchEdited { gen, known });
+        assert!(
+            matches!(refresh.last(), Some(Action::RefreshWatch { gen: g, known }) if *g == gen && known.len() == 1),
+            "{refresh:?}"
         );
     }
 

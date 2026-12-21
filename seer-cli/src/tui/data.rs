@@ -27,7 +27,7 @@ pub async fn fetch(
                 .map_err(|e| e.to_string())?;
             Ok(outcome.payload)
         }
-        Err(Store::Watch) => watchlist(config).await,
+        Err(Store::Watch) => watchlist(Vec::new(), config).await,
         Err(Store::History) => history().await,
     }
 }
@@ -118,12 +118,15 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
     })
 }
 
-/// The watchlist with every domain checked. The load is blocking file I/O,
-/// so it runs off the async loop.
-async fn watchlist(config: &SeerConfig) -> Result<LensData, String> {
+/// The watchlist with every domain checked, but for those with a result in
+/// `known`. The load is blocking file I/O, so it runs off the async loop.
+pub async fn watchlist(
+    known: Vec<seer_core::WatchResult>,
+    config: &SeerConfig,
+) -> Result<LensData, String> {
     let wl = crate::ops::load_watchlist().await?;
     Ok(LensData::Watch(Box::new(
-        seer_core::check_watchlist_with_config(&wl.domains, config).await,
+        seer_core::recheck_watchlist_with_config(&wl.domains, known, config).await,
     )))
 }
 

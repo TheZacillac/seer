@@ -156,8 +156,16 @@ pub(crate) fn apply_standard_opts(opts: &mut ResolverOpts, timeout: Duration) {
 /// fallible signature is kept honest so a future root-store change degrades
 /// to a typed error instead of a panic.
 fn build_resolver(config: ResolverConfig, timeout: Duration) -> Result<TokioResolver> {
+    build_resolver_with(config, |opts| apply_standard_opts(opts, timeout))
+}
+
+/// A resolver for `config` with its options set by `configure`.
+fn build_resolver_with(
+    config: ResolverConfig,
+    configure: impl FnOnce(&mut ResolverOpts),
+) -> Result<TokioResolver> {
     let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
-    apply_standard_opts(builder.options_mut(), timeout);
+    configure(builder.options_mut());
     builder
         .build()
         .map_err(|e| SeerError::DnsError(format!("failed to construct DNS resolver: {}", e)))
@@ -198,7 +206,15 @@ pub(crate) async fn lookup_with_tcp_fallback(
     match resolver.lookup(name, wire_type).await {
         Err(NetError::Truncated) => {
             debug!(name, "truncated answer abandoned over UDP; asking over TCP");
-            match build_resolver(tcp_only(config), timeout) {
+            // One query, unlike a standard lookup: sent to one server at a
+            // time and not again to a server that failed. Moving on to the
+            // next server is still allowed.
+            let once = |opts: &mut ResolverOpts| {
+                apply_standard_opts(opts, timeout);
+                opts.attempts = 0;
+                opts.num_concurrent_reqs = 1;
+            };
+            match build_resolver_with(tcp_only(config), once) {
                 Ok(tcp) => tcp.lookup(name, wire_type).await,
                 Err(e) => {
                     debug!(error = %e, "cannot build the TCP resolver");
@@ -3893,6 +3909,43 @@ mod tests {
             .await
             .expect("a truncated answer is asked again over TCP");
         assert_eq!(records.len(), 3);
+    }
+
+    /// Regression: the TCP follow-up ran on a resolver with the standard
+    /// options, so it was itself sent to two servers at once and re-sent.
+    #[tokio::test]
+    async fn the_tcp_follow_up_is_one_query_per_server() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut config = ResolverConfig::from_parts(None, vec![], vec![]);
+        for _ in 0..2 {
+            let seen = Arc::clone(&asked);
+            let port = spawn_mock_dns_split(
+                |_, _| MockReply::Truncated,
+                move |_, _| {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    MockReply::Rcode(ResponseCode::ServFail)
+                },
+            )
+            .await;
+            for server in
+                single_server_config(IpAddr::from([127, 0, 0, 1]), port, true).name_servers()
+            {
+                config.add_name_server(server.clone());
+            }
+        }
+        let timeout = Duration::from_secs(2);
+        let resolver = build_resolver(config.clone(), timeout).unwrap();
+        let result = lookup_with_tcp_fallback(
+            &resolver,
+            &config,
+            timeout,
+            "big.seer.test",
+            HickoryRecordType::A,
+        )
+        .await;
+        assert!(result.is_err());
+        let asked = asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((1..=2).contains(&asked), "asked {asked} times over TCP");
     }
 
     /// The hickory-resolver 0.26.3–0.26.4 race the TCP fallback exists for. When

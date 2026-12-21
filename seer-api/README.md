@@ -418,6 +418,7 @@ limiting, SSRF guards) is mapped in the repository's
 | Max concurrency | 50 |
 | Default concurrency | 10 (bulk propagation: 5) |
 | Concurrent bulk jobs per worker (`SEER_MAX_CONCURRENT_BULK`) | 8 |
+| Concurrent audits, DNS traces and `subdomains` searches per worker | 8 |
 
 Every bulk job — a `/bulk` or `/bulk/stream` request, or an MCP
 `seer_bulk_*` call — and every fan-out scan (takeover, confusables,
@@ -425,5 +426,8 @@ Every bulk job — a `/bulk` or `/bulk/stream` request, or an MCP
 long as it runs, even after its client has gone (a running job cannot be
 cancelled). A job that finds every slot busy waits; with
 `SEER_REQUEST_TIMEOUT` set it gives up at the deadline with a `503` (MCP: a
-"server busy" error to retry). The cap stays below `SEER_DISPATCH_THREADS`,
-so batches can never take every thread from single-domain requests.
+"server busy" error to retry). Audits, DNS traces and plain `subdomains`
+searches hold a thread for long too, so they wait the same way for one of 8
+slots of their own, shared by REST and MCP. The two caps together stay below
+`SEER_DISPATCH_THREADS`, so neither can take every thread from the other
+single-domain requests.

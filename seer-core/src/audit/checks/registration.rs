@@ -46,6 +46,17 @@ pub(crate) struct Registration<'a> {
     pub statuses: &'a [String],
 }
 
+impl Registration<'_> {
+    /// True when the lookup answered with none of the facts this check
+    /// grades: a clean result would then be a guess.
+    fn is_empty(&self) -> bool {
+        self.expiry.is_none()
+            && self.days_until_expiration.is_none()
+            && self.age_days.is_none()
+            && self.statuses.is_empty()
+    }
+}
+
 impl<'a> From<&'a DomainInfo> for Registration<'a> {
     fn from(info: &'a DomainInfo) -> Self {
         Self {
@@ -69,11 +80,16 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             }
             Ok(result) => {
                 let info = DomainInfo::from_lookup_result(&result);
-                out.ran(
-                    CHECK,
-                    Category::Registration,
-                    findings(ctx.domain, &(&info).into()),
-                );
+                let facts = Registration::from(&info);
+                if facts.is_empty() {
+                    out.incomplete(
+                        CHECK,
+                        Category::Registration,
+                        "the registry returned no expiry, status or age",
+                    );
+                } else {
+                    out.ran(CHECK, Category::Registration, findings(ctx.domain, &facts));
+                }
             }
             Err(e) => out.failed(CHECK, Category::Registration, &e),
         }
@@ -194,6 +210,20 @@ pub(crate) fn findings(domain: &str, reg: &Registration<'_>) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a lookup that answered with nothing graded A+.
+    #[test]
+    fn a_registration_without_facts_is_empty() {
+        let mut r = reg(&[]);
+        assert!(!r.is_empty(), "an expiry is a fact");
+        r.expiry = None;
+        r.days_until_expiration = None;
+        r.age_days = None;
+        assert!(r.is_empty());
+        let ok = ["ok".to_string()];
+        r.statuses = &ok;
+        assert!(!r.is_empty());
+    }
 
     fn reg<'a>(statuses: &'a [String]) -> Registration<'a> {
         Registration {

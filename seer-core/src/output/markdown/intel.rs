@@ -4,7 +4,7 @@
 
 use jiff::Timestamp;
 
-use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdSafe};
+use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
 use crate::abuse::AbuseReport;
 use crate::evidence::EvidenceBundle;
 use crate::mailreport::{MailReport, MailReportSummary};
@@ -56,7 +56,7 @@ impl MarkdownFormatter {
                     cell(c.name.as_deref()),
                     c.email
                         .as_deref()
-                        .map_or_else(|| "—".to_string(), |e| format!("`{}`", MdCode(e))),
+                        .map_or_else(|| "—".to_string(), |e| format!("`{}`", MdCodeCell(e))),
                     cell(c.phone.as_deref()),
                     cell(c.found_via.as_deref()),
                 ));
@@ -123,7 +123,7 @@ impl MarkdownFormatter {
         for e in &report.entries {
             out.push(format!(
                 "| `{}` | {} | {} | {} | {} | {} |",
-                MdCode(&e.domain),
+                MdCodeCell(&e.domain),
                 e.state.as_str(),
                 cell(e.registrar.as_deref()),
                 cell(e.organization.as_deref()),
@@ -200,7 +200,7 @@ impl MarkdownFormatter {
             };
             out.push(format!(
                 "| `{}` | {} | {} | {} | {} | {} | {note} |",
-                MdCode(&d.domain),
+                MdCodeCell(&d.domain),
                 day(d.expires),
                 d.days_left
                     .map_or_else(|| "—".to_string(), |n| n.to_string()),
@@ -292,7 +292,7 @@ impl MarkdownFormatter {
                 };
                 out.push(format!(
                     "| `{}` | {} | {} | {} | {live} |",
-                    MdCode(&d.name),
+                    MdCodeCell(&d.name),
                     d.record_type,
                     d.kind.as_str(),
                     MdSafe(&d.expected.join("; ")),
@@ -339,7 +339,7 @@ impl MarkdownFormatter {
             for s in &summary.failing_sources {
                 out.push(format!(
                     "| `{}` | {} | {} | {} |",
-                    MdCode(&s.source_ip),
+                    MdCodeCell(&s.source_ip),
                     s.count,
                     MdSafe(&s.header_from.join(", ")),
                     MdSafe(&s.reporters.join(", ")),
@@ -375,7 +375,7 @@ impl MarkdownFormatter {
             };
             out.push(format!(
                 "| `{}` | {kind} | {reporter} | {result} |",
-                MdCode(&f.file)
+                MdCodeCell(&f.file)
             ));
         }
         out.join("\n")
@@ -418,7 +418,7 @@ impl MarkdownFormatter {
                 out.push(format!(
                     "| {} | `{}` | {} | {} | {} | {} |",
                     binding.priority,
-                    MdCode(&binding.target),
+                    MdCodeCell(&binding.target),
                     MdSafe(&binding.alpn.join(", ")),
                     binding
                         .port

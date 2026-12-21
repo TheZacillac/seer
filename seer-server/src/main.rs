@@ -20,7 +20,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let settings = match Settings::new(&config.server, std::env::var("SEER_API_KEY").ok()) {
+    // Lossy, so that a key that is not text is refused below like any other
+    // unusable one, not taken for no key at all.
+    let api_key = std::env::var_os("SEER_API_KEY").map(|key| key.to_string_lossy().into_owned());
+    let settings = match Settings::new(&config.server, api_key) {
         Ok(settings) => settings,
         Err(error) => {
             eprintln!("seer-server: {error}");

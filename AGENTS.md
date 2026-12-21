@@ -70,7 +70,7 @@ in `seer-core`. The other four parse input, call core and present results.
   also goes in the `#[pymodule_export]` list and in
   `python/seer/__init__.py` + `__all__`.
 - `seer-api/seer_api/` — `main.py` (auth, middleware, startup checks),
-  `_run.py` (`run_seer` dispatch + deadline, the shared bulk-job cap), `_core.py` (seer-core's contract, loaded once),
+  `_run.py` (`run_seer` dispatch + deadline, the bulk-job and heavy-call caps), `_core.py` (seer-core's contract, loaded once),
   `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
   `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in
   `mcp/ui/`).
@@ -79,9 +79,10 @@ in `seer-core`. The other four parse input, call core and present results.
 
 - `main.rs` — logging, config, startup checks; returns `ExitCode`.
 - `lib.rs` — `serve` / `serve_on`, and `run`, the accept loop on hyper
-  (header timeout, connection cap, bounded graceful shutdown).
+  (header timeout, connection cap, bounded graceful shutdown);
+  `connection.rs` has the write timeout and the per-client cap.
 - `settings.rs` — `Settings::new` validates `[server]` + `SEER_API_KEY`
-  (16 characters or more); a `StartupError` stops the server before it
+  (16 or more printable ASCII characters); a `StartupError` stops the server before it
   binds.
 - `routes/` — `routes()` is the **one** route table (path, tier, cost
   class, deadline, handler): eleven public rows and sixteen keyed ones;
@@ -282,8 +283,8 @@ step). The tables:
 | MCP Apps views | `_UI_RESOURCES` in `seer-api/seer_api/mcp/server.py` (bound with `_Tool.ui`) |
 | seer-server routes | `routes::routes()` in `seer-server/src/routes/mod.rs` |
 | Error categories / HTTP statuses | `error::ErrorCategory` (Python: `seer.error_status_table()`) |
-| Input limits / rate-limit classes / fan-out concurrency ceiling | `seer_core::contract` (Python: `seer.contract()`, via `seer-api/seer_api/_core.py`) |
-| Bulk limits | `seer-api/seer_api/_contract.py` |
+| Input limits / rate-limit classes / fan-out concurrency ceiling / bulk domain cap / heavy slots | `seer_core::contract` (Python: `seer.contract()`, via `seer-api/seer_api/_core.py`) |
+| Bulk rate limit | `seer-api/seer_api/_contract.py` |
 
 ### Code
 
@@ -373,8 +374,9 @@ step). The tables:
   table in `routes/mod.rs` (a test fails without one).
 - **seer-server does not use `axum::serve`.** It sets no header timeout
   and no connection limit, so `lib.rs` runs its own accept loop on
-  hyper. Keep `header_read_timeout` and the connection semaphore if
-  you touch it.
+  hyper. Keep `header_read_timeout`, `connection::WriteTimeout` (hyper
+  has no timer for a client that stops reading), the connection semaphore
+  and `connection::PeerSlots` if you touch it.
 - **seer-server marks keyed answers `private`.** The in-process cache
   serves both tiers (the gate runs first, so an anonymous caller never
   reaches a keyed route's entry), but a CDN in front must not store what

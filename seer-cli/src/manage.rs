@@ -14,6 +14,9 @@ use crate::ops::{load_history, load_watchlist, state_io, STORE_LOCK};
 pub struct Listing {
     pub text: String,
     pub data: serde_json::Value,
+    /// The prose with its remote text escaped for Markdown, for a listing
+    /// that shows any.
+    markdown: Option<String>,
 }
 
 impl Listing {
@@ -22,12 +25,19 @@ impl Listing {
             text,
             // Serializing plain data structs cannot fail.
             data: serde_json::to_value(data).unwrap_or_default(),
+            markdown: None,
         }
     }
 
-    /// The listing in `format`: the data for JSON/YAML, the prose otherwise.
+    /// The listing in `format`: the data for JSON/YAML, the prose otherwise
+    /// (without terminal colours in Markdown).
     pub fn render(&self, format: OutputFormat) -> String {
-        crate::payload::structured(&self.data, format).unwrap_or_else(|| self.text.clone())
+        crate::payload::structured(&self.data, format).unwrap_or_else(|| match format {
+            OutputFormat::Markdown => {
+                crate::utils::sanitize_error(self.markdown.as_ref().unwrap_or(&self.text))
+            }
+            _ => self.text.clone(),
+        })
     }
 }
 
@@ -252,7 +262,8 @@ pub async fn history(
 
 /// The `history` listing: one domain's lookups, or a per-domain summary
 /// (see [`history`] for `lookup_cmd`). Stored values are remote text (and
-/// the store is a plain file), so each goes through `sanitize_line`.
+/// the store is a plain file), so each goes through `sanitize_line`, or
+/// `markdown_text` in the Markdown rendering.
 pub fn history_listing(
     history: &seer_core::LookupHistory,
     domain: Option<&str>,
@@ -264,14 +275,31 @@ pub fn history_listing(
     };
     let data = crate::payload::Payload::History(entries);
 
+    Listing {
+        markdown: Some(history_text(
+            history,
+            domain,
+            lookup_cmd,
+            seer_core::output::markdown_text,
+        )),
+        ..Listing::new(
+            history_text(history, domain, lookup_cmd, sanitize_line),
+            &data,
+        )
+    }
+}
+
+/// The prose of [`history_listing`], stored values passed through `safe`.
+fn history_text(
+    history: &seer_core::LookupHistory,
+    domain: Option<&str>,
+    lookup_cmd: &str,
+    safe: fn(&str) -> String,
+) -> String {
     let Some(domain) = domain else {
         let total: usize = history.entries.values().map(Vec::len).sum();
         if total == 0 {
-            let text = format!(
-                "No lookup history. Run '{} <domain>' to build history.",
-                lookup_cmd
-            );
-            return Listing::new(text, &data);
+            return format!("No lookup history. Run '{lookup_cmd} <domain>' to build history.");
         }
         let mut out = format!(
             "Lookup history ({} entries across {} domains):",
@@ -279,22 +307,18 @@ pub fn history_listing(
             history.entries.len()
         );
         for (domain, entries) in &history.entries {
-            out.push_str(&format!(
-                "\n  {} ({} entries)",
-                sanitize_line(domain),
-                entries.len()
-            ));
+            out.push_str(&format!("\n  {} ({} entries)", safe(domain), entries.len()));
         }
-        return Listing::new(out, &data);
+        return out;
     };
 
     let entries = history.get(domain);
     if entries.is_empty() {
-        return Listing::new(format!("No history for {}", domain), &data);
+        return format!("No history for {}", safe(domain));
     }
     let mut out = format!(
         "History for {} ({} entries):",
-        domain.ctp_green(),
+        safe(domain).ctp_green(),
         entries.len()
     );
     for entry in entries {
@@ -302,10 +326,10 @@ pub fn history_listing(
             "\n  [{}] via {} - registrar: {}",
             entry.timestamp.strftime("%Y-%m-%d %H:%M"),
             entry.result.protocol().unwrap_or("availability"),
-            sanitize_line(&entry.result.registrar().unwrap_or_else(|| "—".to_string()))
+            safe(&entry.result.registrar().unwrap_or_else(|| "—".to_string()))
         ));
     }
-    Listing::new(out, &data)
+    out
 }
 
 /// `seer config`: the effective configuration (as pretty JSON for humans,
@@ -382,7 +406,24 @@ pub enum LogsAction {
 
 /// The report of one `logs` action. `None` when an export went to stdout:
 /// its summary was printed on stderr so the report stays parseable.
-pub fn logs(action: LogsAction, config: &seer_core::SeerConfig) -> Result<Option<Listing>, String> {
+///
+/// The file I/O runs off the async executor. A caller that stops waiting
+/// (Ctrl-C in the REPL) gets its prompt back; the action itself still runs
+/// to its end, so an export is never left half written.
+pub async fn logs(
+    action: LogsAction,
+    config: &seer_core::SeerConfig,
+) -> Result<Option<Listing>, String> {
+    let config = config.clone();
+    tokio::task::spawn_blocking(move || logs_blocking(action, &config))
+        .await
+        .map_err(|e| format!("logs failed: {e}"))?
+}
+
+fn logs_blocking(
+    action: LogsAction,
+    config: &seer_core::SeerConfig,
+) -> Result<Option<Listing>, String> {
     use seer_core::logging::{self, FileLogSettings, APP_NAME};
 
     let settings = FileLogSettings::resolve(&config.logging);
@@ -617,6 +658,33 @@ fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a stored registrar name reached Markdown output as live
+    /// markup, and with terminal colours around the domain.
+    #[test]
+    fn history_in_markdown_escapes_remote_text() {
+        let mut history = seer_core::LookupHistory::default();
+        let whois = seer_core::WhoisResponse {
+            registrar: Some("[Renew now](https://attacker.example)".into()),
+            ..seer_core::WhoisResponse::default()
+        };
+        history.record(
+            "example.com",
+            seer_core::LookupResult::Whois {
+                data: whois,
+                rdap_error: None,
+                rdap_fallback: None,
+                dns_nameservers: None,
+            },
+        );
+        let listing = history_listing(&history, Some("example.com"), "lookup");
+        let md = listing.render(OutputFormat::Markdown);
+        assert!(md.contains("\\[Renew now\\]"), "{md}");
+        assert!(!md.contains('\x1b'), "{md:?}");
+        assert!(listing
+            .render(OutputFormat::Human)
+            .contains("[Renew now](https"));
+    }
 
     #[test]
     fn human_bytes_scales_units() {

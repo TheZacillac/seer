@@ -17,7 +17,7 @@ use crate::caa::{self, CaaPolicy};
 use crate::dns::{DnsResolver, RecordData, RecordType};
 use crate::error::{Result, SeerError};
 use crate::http::GuardedFetcher;
-use crate::lookup::SmartLookup;
+use crate::lookup::{LookupResult, SmartLookup};
 use crate::validation::normalize_host;
 
 /// Default timeout for HTTP and TLS operations (10 seconds).
@@ -135,10 +135,14 @@ impl StatusClient {
         }
         response.caa = Some(caa_policy);
 
-        // Expiration never adds a sub-check error: a failed lookup folds
-        // into "unknown". DNS does when nothing resolved and a lookup failed:
-        // that is "could not tell", which must not read as "does not resolve".
-        response.domain_expiration = expiry_result;
+        // A registration that could not be read is reported: with no date
+        // and no word, an expiry coming up would pass unnoticed.
+        match expiry_result {
+            Ok(expiration) => response.domain_expiration = expiration,
+            Err(e) => response.errors.push(sub_check_error("registration", &e)),
+        }
+        // DNS adds an error when nothing resolved and a lookup failed: that
+        // is "could not tell", which must not read as "does not resolve".
         match dns_result {
             Ok(dns) => response.dns_resolution = Some(dns),
             Err(e) => response.errors.push(sub_check_error("dns", &e)),
@@ -198,21 +202,12 @@ impl StatusClient {
     }
 
     /// Fetches the registration's expiration via WHOIS/RDAP; `None` when the
-    /// host has no registrable domain, or the lookup fails (which must not
-    /// fail the whole status check) or has no date.
-    async fn fetch_domain_expiration(&self, domain: &str) -> Option<DomainExpiration> {
-        let result = self
-            .smart_lookup
-            .lookup(registration_name(domain)?)
-            .await
-            .ok()?;
-        let (expiration_date, registrar) = result.expiration_info();
-        let expiration_date = expiration_date?;
-        Some(DomainExpiration {
-            expiration_date,
-            days_until_expiry: crate::dates::days_until(expiration_date, Timestamp::now()),
-            registrar,
-        })
+    /// host has no registrable domain or the registry publishes no date.
+    async fn fetch_domain_expiration(&self, domain: &str) -> Result<Option<DomainExpiration>> {
+        match registration_name(domain) {
+            Some(name) => expiration_of(self.smart_lookup.lookup(name).await?),
+            None => Ok(None),
+        }
     }
 
     /// Fetches DNS root record resolution (A, AAAA, CNAME, NS). A failed
@@ -293,6 +288,25 @@ impl StatusClient {
             resolves,
         })
     }
+}
+
+/// The expiration a registration lookup found: `None` when the registry
+/// publishes no date (several country registries do not), an error when no
+/// registry could be read, so the registration's state is unknown. Pure.
+fn expiration_of(result: LookupResult) -> Result<Option<DomainExpiration>> {
+    if let LookupResult::Available { data, .. } = &result {
+        if data.verdict() == "unknown" {
+            return Err(SeerError::Other(
+                "the registration could not be read".to_string(),
+            ));
+        }
+    }
+    let (expiration_date, registrar) = result.expiration_info();
+    Ok(expiration_date.map(|expiration_date| DomainExpiration {
+        expiration_date,
+        days_until_expiry: crate::dates::days_until(expiration_date, Timestamp::now()),
+        registrar,
+    }))
 }
 
 /// A failed sub-check as the response reports it: the sanitized message
@@ -647,6 +661,26 @@ mod tests {
         assert_eq!(registration_name("example.com"), Some("example.com"));
         assert_eq!(registration_name("co.uk"), None);
         assert_eq!(registration_name("192.0.2.1"), None);
+    }
+
+    /// Regression: a registration no registry could be read for looked the
+    /// same as one with no published expiry.
+    #[test]
+    fn an_unreadable_registration_is_an_error_and_a_missing_date_is_not() {
+        let found = |available, confidence: &str| LookupResult::Available {
+            data: Box::new(crate::availability::AvailabilityResult::new(
+                "example.com",
+                available,
+                confidence,
+                "test",
+            )),
+            rdap_error: String::new(),
+            whois_error: String::new(),
+            whois_data: None,
+        };
+        assert!(expiration_of(found(false, "none")).is_err());
+        assert!(expiration_of(found(false, "medium")).unwrap().is_none());
+        assert!(expiration_of(found(true, "high")).unwrap().is_none());
     }
 
     /// Sub-check errors reach REST/MCP/Python, so they carry the sanitized

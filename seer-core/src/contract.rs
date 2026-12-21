@@ -33,6 +33,16 @@ pub const CONCURRENCY_MAX: usize = 50;
 // The default must itself be a legal choice.
 const _: () = assert!(CONCURRENCY_DEFAULT >= 1 && CONCURRENCY_DEFAULT <= CONCURRENCY_MAX);
 
+/// Most domains one bulk request to a network-facing surface may name, so
+/// a caller cannot make it buffer an unbounded list. The CLI reads local
+/// files and has a higher limit of its own.
+pub const BULK_DOMAINS_MAX: usize = 100;
+
+/// Heavy lookups (an audit, a trace, a Certificate Transparency search) one
+/// server process runs at once, so they cannot take every slot from
+/// ordinary ones.
+pub const HEAVY_SLOTS: usize = 8;
+
 /// Whether `token` is a plausible DNS record-type name: 1 to
 /// [`RECORD_TYPE_MAX_LENGTH`] ASCII uppercase letters or digits. An edge
 /// check only — parsing the name is `RecordType`'s job.

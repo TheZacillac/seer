@@ -375,8 +375,9 @@ fn error_status_table(py: Python<'_>) -> Vec<(Bound<'_, PyType>, u16)> {
 
 /// seer-core's input and rate-limit contract (`seer_core::contract`) as a
 /// dict: the length limits, the record-type token pattern, the error-text
-/// cap, the fan-out concurrency default and ceiling, and `rate_limits` mapping each cost class name to its per-minute
-/// limit. Pure data.
+/// cap, the fan-out concurrency default and ceiling, the bulk domain cap,
+/// the heavy-lookup slots, and `rate_limits` mapping each cost class name to
+/// its per-minute limit. Pure data.
 #[pyfunction]
 fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     use seer_core::contract as shared;
@@ -394,6 +395,8 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dict.set_item("tld_token_pattern", shared::TLD_TOKEN_PATTERN)?;
     dict.set_item("concurrency_default", shared::CONCURRENCY_DEFAULT)?;
     dict.set_item("concurrency_max", shared::CONCURRENCY_MAX)?;
+    dict.set_item("bulk_domains_max", shared::BULK_DOMAINS_MAX)?;
+    dict.set_item("heavy_slots", shared::HEAVY_SLOTS)?;
     dict.set_item("rate_limits", rate_limits)?;
     Ok(dict)
 }
@@ -639,13 +642,6 @@ fn propagation<'py>(
 
 use seer_core::contract::CONCURRENCY_MAX as MAX_CONCURRENCY;
 
-/// Maximum number of domains accepted by a single `bulk_*` call. Mirrors the
-/// FastAPI router's `MAX_BULK_DOMAINS` (seer-api) so the binding — the real
-/// trust boundary for direct seer-py and MCP callers, which bypass the REST
-/// router — rejects oversized lists up front instead of buffering an unbounded
-/// `Vec` / JSON value / Python object graph with no backpressure (issue #58).
-const MAX_BULK_DOMAINS: usize = 100;
-
 /// Extracts an integer argument, so that one too large for `i64` raises the
 /// `ValueError` every other out-of-range value does instead of PyO3's
 /// `OverflowError` (`rdap_asn(2**64)`); the caller's range check then never
@@ -676,12 +672,18 @@ fn validate_concurrency(concurrency: i64) -> PyResult<usize> {
     }
 }
 
+/// Refuses a `bulk_*` list longer than the shared cap. The binding is the
+/// real trust boundary for direct seer-py and MCP callers, which bypass the
+/// REST router, so it rejects oversized lists up front instead of buffering an
+/// unbounded `Vec` / JSON value / Python object graph (issue #58).
 fn validate_domains(domains: &[String]) -> PyResult<()> {
-    if domains.len() > MAX_BULK_DOMAINS {
+    use seer_core::contract::BULK_DOMAINS_MAX;
+
+    if domains.len() > BULK_DOMAINS_MAX {
         return Err(PyValueError::new_err(format!(
             "too many domains: {} (max {})",
             domains.len(),
-            MAX_BULK_DOMAINS
+            BULK_DOMAINS_MAX
         )));
     }
     Ok(())

@@ -130,7 +130,8 @@ fn run_rpki<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 }
 
 /// Records the RPKI run: incomplete when no nameserver address had a
-/// readable RPKI state. Pure.
+/// readable RPKI state, or when some had none and nothing was found among
+/// the rest. Pure.
 fn rpki_output(out: &mut CheckOutput, report: &RoutingReport) {
     if report
         .addresses
@@ -142,8 +143,22 @@ fn rpki_output(out: &mut CheckOutput, report: &RoutingReport) {
             Category::Dns,
             "RPKI validity could not be read for any nameserver address",
         );
+        return;
+    }
+    let findings = assess_rpki(report);
+    let unread = report
+        .addresses
+        .iter()
+        .filter(|a| a.rpki == RpkiStatus::Unknown)
+        .count();
+    if findings.is_empty() && unread > 0 {
+        out.incomplete(
+            RPKI_CHECK,
+            Category::Dns,
+            format!("RPKI validity could not be read for {unread} nameserver address(es)"),
+        );
     } else {
-        out.ran(RPKI_CHECK, Category::Dns, assess_rpki(report));
+        out.ran(RPKI_CHECK, Category::Dns, findings);
     }
 }
 
@@ -354,5 +369,18 @@ mod tests {
         let mut out = CheckOutput::default();
         rpki_output(&mut out, &routing(&[RpkiStatus::Valid]));
         assert!(matches!(out.runs[0].status, CheckStatus::Ran));
+        // Some unread: clean is not known, but a finding still stands.
+        let mut out = CheckOutput::default();
+        rpki_output(
+            &mut out,
+            &routing(&[RpkiStatus::Valid, RpkiStatus::Unknown]),
+        );
+        assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
+        let mut out = CheckOutput::default();
+        rpki_output(
+            &mut out,
+            &routing(&[RpkiStatus::Invalid, RpkiStatus::Unknown]),
+        );
+        assert_eq!(out.findings.len(), 1);
     }
 }

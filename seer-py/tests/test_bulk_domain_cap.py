@@ -1,7 +1,7 @@
 """The bulk_* bindings must cap the number of domains (issue #58).
 
-The binding is the real trust boundary for direct seer-py and MCP callers (the
-MAX_BULK_DOMAINS limit otherwise lives only in the FastAPI router). An oversized
+The binding is the real trust boundary for direct seer-py and MCP callers, and
+its cap is the one seer-api reads from ``seer.contract()``. An oversized
 list must be rejected with ValueError *before* any lookups run, so these tests
 are hermetic (no network).
 """
@@ -10,7 +10,7 @@ import pytest
 
 import seer
 
-MAX_BULK_DOMAINS = 100
+MAX_BULK_DOMAINS = seer.contract()["bulk_domains_max"]
 
 
 def _too_many():

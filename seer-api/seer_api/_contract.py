@@ -15,7 +15,11 @@ from pydantic import BaseModel, Field
 
 from ._core import CONTRACT
 
-MAX_BULK_DOMAINS = 100
+# Most domains in one bulk request: the bindings' own cap, so a list that
+# passes here is never refused there.
+MAX_BULK_DOMAINS: int = CONTRACT["bulk_domains_max"]
+# Heavy calls (audit, DNS trace, CT search) at once; see `_run.py`.
+HEAVY_SLOTS: int = CONTRACT["heavy_slots"]
 # The widest fan-out a caller may ask for: seer-core's ceiling, shared with
 # seer-server and the bindings.
 MAX_CONCURRENCY: int = CONTRACT["concurrency_max"]

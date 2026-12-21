@@ -19,6 +19,10 @@ env:
   # `seer-cli` step.
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
 
+# The jobs only read the repository.
+permissions:
+  contents: read
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -26,7 +30,9 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
 
       - name: Read workspace version
         id: version

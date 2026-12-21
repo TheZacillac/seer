@@ -9,6 +9,11 @@
 //! and MX hosts, leaves out the domain itself, and asks the registry about
 //! each through [`SmartLookup`].
 //!
+//! The NS hosts are the zone's own set together with the parent's
+//! delegation. The delegation matters most when things are at their worst:
+//! once every nameserver's domain has lapsed, no resolver can read the
+//! zone's own records, while the parent still names the hosts.
+//!
 //! Only a high-confidence "available" verdict is [`DependencyState::Available`];
 //! a failed or uncertain lookup is `Unknown`, never a finding. A role whose
 //! NS or MX lookup failed is listed in [`DependencyReport::unresolved`], so
@@ -17,12 +22,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dns::{DnsResolver, RecordType};
+use crate::dns::{DelegationChecker, DnsResolver, RecordType};
 use crate::error::Result;
 use crate::lookup::{LookupResult, SmartLookup};
 use crate::psl::registrable_domain;
 use crate::routing::role_hosts;
-use crate::validation::normalize_domain;
+use crate::validation::{normalize_domain, normalize_host};
 
 /// Registry lookups per run: each is an RDAP (and possibly WHOIS) query.
 const MAX_DEPENDENCIES: usize = 6;
@@ -88,10 +93,12 @@ impl DependencyReport {
 /// Only for a domain that fails normalization.
 pub async fn check_dependencies(
     dns: &DnsResolver,
+    delegation: &DelegationChecker,
     lookup: &SmartLookup,
     domain: &str,
 ) -> Result<DependencyReport> {
-    check_with(dns, domain, |name| async move {
+    let delegated = delegation.delegated_ns(domain);
+    check_with(dns, domain, delegated, |name| async move {
         match lookup.lookup(&name).await {
             Ok(LookupResult::Available { data, .. }) if data.verdict() == "available" => {
                 DependencyState::Available
@@ -103,11 +110,13 @@ pub async fn check_dependencies(
     .await
 }
 
-/// [`check_dependencies`] with the registry lookup as a parameter (the
-/// tests' seam: the DNS half runs against the mock server).
+/// [`check_dependencies`] with the parent's delegation and the registry
+/// lookup as parameters (the tests' seam: the DNS half runs against the mock
+/// server).
 async fn check_with<F, Fut>(
     dns: &DnsResolver,
     domain: &str,
+    delegated: impl std::future::Future<Output = Result<Vec<String>>>,
     state_of: F,
 ) -> Result<DependencyReport>
 where
@@ -118,25 +127,49 @@ where
     let mut notes = Vec::new();
     let mut unresolved = Vec::new();
     let mut found: Vec<Dependency> = Vec::new();
-    let (ns, mx) = futures::join!(
+    let (ns, mx, delegated) = futures::join!(
         dns.resolve(&domain, RecordType::NS, None),
         dns.resolve(&domain, RecordType::MX, None),
+        delegated,
     );
+    let mut delegated = delegated.unwrap_or_else(|e| {
+        notes.push(format!(
+            "The parent zone's delegation could not be read ({}).",
+            e.sanitized_message()
+        ));
+        Vec::new()
+    });
     for (role, record_type, answer) in [
         (DependencyRole::Ns, RecordType::NS, ns),
         (DependencyRole::Mx, RecordType::MX, mx),
     ] {
-        let hosts = match answer {
-            Ok(records) => role_hosts(&records),
+        let from_parent = match role {
+            DependencyRole::Ns => std::mem::take(&mut delegated),
+            DependencyRole::Mx => Vec::new(),
+        };
+        let mut hosts = match answer {
+            // In the delegation's spelling: resolved names print in Unicode.
+            Ok(records) => role_hosts(&records)
+                .into_iter()
+                .map(|host| normalize_host(&host).unwrap_or(host))
+                .collect(),
             Err(e) => {
                 notes.push(format!(
                     "The {record_type} records could not be looked up ({}).",
                     e.sanitized_message()
                 ));
-                unresolved.push(role);
+                // The delegation alone still names the hosts.
+                if from_parent.is_empty() {
+                    unresolved.push(role);
+                }
                 Vec::new()
             }
         };
+        for host in from_parent {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
         for host in hosts {
             let Some(registrable) = registrable_domain(&host) else {
                 continue;
@@ -207,9 +240,12 @@ mod tests {
         })
         .await;
         let dns = mock_dns_resolver_default(port);
-        check_with(&dns, "corp.example", |name| async move { state_of(&name) })
-            .await
-            .unwrap()
+        check_with(&dns, "corp.example", async { Ok(vec![]) }, |name| {
+            let state = state_of(&name);
+            async move { state }
+        })
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -260,7 +296,7 @@ mod tests {
         })
         .await;
         let dns = mock_dns_resolver_default(port);
-        let report = check_with(&dns, "corp.example", |_| async {
+        let report = check_with(&dns, "corp.example", async { Ok(vec![]) }, |_| async {
             DependencyState::Registered
         })
         .await
@@ -274,11 +310,31 @@ mod tests {
         );
     }
 
+    /// Regression: with every nameserver's domain lapsed the zone's own NS
+    /// records cannot be read (SERVFAIL), and the check stopped there: the
+    /// one case it exists for was never found.
+    #[tokio::test]
+    async fn a_lapsed_nameserver_domain_is_found_through_the_parent() {
+        let port = spawn_mock_dns_fn(|_, _| {
+            MockReply::Rcode(hickory_resolver::proto::op::ResponseCode::ServFail)
+        })
+        .await;
+        let dns = mock_dns_resolver_default(port);
+        let delegated = async { Ok(vec!["ns1.lapsed.net".to_string()]) };
+        let report = check_with(&dns, "corp.example", delegated, |_| async {
+            DependencyState::Available
+        })
+        .await
+        .unwrap();
+        assert_eq!(report.available(DependencyRole::Ns)[0].domain, "lapsed.net");
+        assert_eq!(report.unresolved, [DependencyRole::Mx]);
+    }
+
     #[tokio::test]
     async fn no_records_is_resolved_not_unresolved() {
         let port = spawn_mock_dns_fn(|_, _| MockReply::NoData).await;
         let dns = mock_dns_resolver_default(port);
-        let report = check_with(&dns, "corp.example", |_| async {
+        let report = check_with(&dns, "corp.example", async { Ok(vec![]) }, |_| async {
             DependencyState::Registered
         })
         .await

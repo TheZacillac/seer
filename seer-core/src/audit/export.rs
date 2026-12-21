@@ -57,9 +57,7 @@ fn message(f: &Finding) -> String {
 impl AuditReport {
     /// True when the report has a baseline that accepts `f`.
     fn accepted(&self, f: &Finding) -> bool {
-        self.baseline
-            .as_ref()
-            .is_some_and(|b| !b.new.iter().any(|k| k.id == f.id && k.host == f.host))
+        self.baseline.as_ref().is_some_and(|b| !b.is_new(f))
     }
 
     /// The report as a SARIF 2.1.0 log: one rule per finding id, one result
@@ -364,20 +362,21 @@ mod tests {
     }
 
     fn with_baseline(new: &[(&str, &str)]) -> AuditReport {
+        let report = report();
+        let new: Vec<FindingKey> = report
+            .findings
+            .iter()
+            .filter(|f| new.contains(&(f.id, f.host.as_str())))
+            .map(FindingKey::from)
+            .collect();
         AuditReport {
             baseline: Some(BaselineDiff {
                 recorded_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-                new: new
-                    .iter()
-                    .map(|(id, host)| FindingKey {
-                        id: (*id).into(),
-                        host: (*host).into(),
-                    })
-                    .collect(),
+                new,
                 resolved: vec![],
                 unchanged: 0,
             }),
-            ..report()
+            ..report
         }
     }
 

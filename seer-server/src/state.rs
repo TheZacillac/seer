@@ -5,10 +5,11 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use seer_core::contract::CostClass;
+use seer_core::contract::{CostClass, HEAVY_SLOTS};
 use seer_core::dns::{DelegationChecker, PropagationChecker};
 use seer_core::{
     Auditor, AvailabilityChecker, DnsComparator, DnsResolver, DnsTracer, DnssecChecker,
@@ -95,10 +96,6 @@ impl Clients {
     }
 }
 
-/// Most heavy fan-outs (audit, trace, takeover and the like) at once,
-/// mirroring seer-api's bulk cap.
-const HEAVY_SLOTS: usize = 8;
-
 /// Slots for lookups in flight.
 ///
 /// A total pool bounds the server's concurrent work. Anonymous callers
@@ -166,7 +163,8 @@ impl Permits {
     }
 }
 
-/// How many lookups each anonymous client has in flight.
+/// How many of something each client has: lookups in flight for an
+/// anonymous client here, open connections in [`crate::connection`].
 ///
 /// The pools in [`Permits`] bound the server; this bounds one client. An
 /// anonymous caller chooses the target of an SSL, status or DNS lookup, so
@@ -177,9 +175,9 @@ pub struct PerClient {
     in_flight: Mutex<HashMap<IpAddr, u32>>,
 }
 
-/// One client's lookup in flight; released when dropped.
-pub struct ClientSlot<'a> {
-    owner: &'a PerClient,
+/// One client's place in a [`PerClient`]; released when dropped.
+pub struct ClientSlot<O: Deref<Target = PerClient>> {
+    owner: O,
     client: IpAddr,
 }
 
@@ -194,17 +192,36 @@ impl PerClient {
 
     /// Records one more lookup for `client`, or `None` if it already has
     /// the most allowed. Never waits: the caller is told to retry.
-    pub fn enter(&self, client: IpAddr) -> Option<ClientSlot<'_>> {
-        let mut in_flight = self.lock();
-        let count = in_flight.get(&client).copied().unwrap_or(0);
-        if count >= self.limit {
+    pub fn enter(&self, client: IpAddr) -> Option<ClientSlot<&Self>> {
+        if !self.count_one_more(client) {
             return None;
         }
-        in_flight.insert(client, count + 1);
         Some(ClientSlot {
             owner: self,
             client,
         })
+    }
+
+    /// [`enter`](Self::enter), with a slot that can outlive the borrow.
+    pub fn enter_owned(self: &Arc<Self>, client: IpAddr) -> Option<ClientSlot<Arc<Self>>> {
+        if !self.count_one_more(client) {
+            return None;
+        }
+        Some(ClientSlot {
+            owner: self.clone(),
+            client,
+        })
+    }
+
+    /// Whether `client` had room for one more, which is then counted.
+    fn count_one_more(&self, client: IpAddr) -> bool {
+        let mut in_flight = self.lock();
+        let count = in_flight.get(&client).copied().unwrap_or(0);
+        if count >= self.limit {
+            return false;
+        }
+        in_flight.insert(client, count + 1);
+        true
     }
 
     /// Clients with a lookup in flight right now.
@@ -221,7 +238,7 @@ impl PerClient {
     }
 }
 
-impl Drop for ClientSlot<'_> {
+impl<O: Deref<Target = PerClient>> Drop for ClientSlot<O> {
     fn drop(&mut self) {
         let mut in_flight = self.owner.lock();
         if let Some(count) = in_flight.get_mut(&self.client) {

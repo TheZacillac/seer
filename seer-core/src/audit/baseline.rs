@@ -6,7 +6,9 @@
 //! recorded, keyed by finding id and host — the stable contract of
 //! [`Finding`]. [`AuditReport::with_baseline`] diffs a fresh
 //! report against it and changes the gate: accepted findings no longer fail
-//! it, whatever their severity, and any new finding above Info does.
+//! it, at the severity they were accepted with or below, and any new
+//! finding above Info does. An accepted finding counts as new again when it
+//! becomes more severe or affects one more mail host or DKIM selector.
 //!
 //! The baseline is a small JSON file the caller names (kept beside the code
 //! it gates, so CI sees it), not a `~/.seer` store. [`AuditBaseline::load`]
@@ -26,12 +28,28 @@ use crate::error::{Result, SeerError};
 const VERSION: u32 = 1;
 
 /// What identifies a finding across runs.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+///
+/// A baseline written before severities and subjects were recorded has
+/// neither, and accepts its findings at any severity and for any subject.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FindingKey {
     /// The finding id (`<category>.<check>.<condition>`).
     pub id: String,
     /// The host the finding is about.
     pub host: String,
+    /// How severe it was: a finding that has since become more severe is new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
+    /// The parts of the host that had it (the finding's `subjects`): one more
+    /// affected mail host is new.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub subjects: BTreeSet<String>,
+}
+
+impl FindingKey {
+    fn same_finding(&self, other: &Self) -> bool {
+        self.id == other.id && self.host == other.host
+    }
 }
 
 impl From<&Finding> for FindingKey {
@@ -39,6 +57,8 @@ impl From<&Finding> for FindingKey {
         Self {
             id: f.id.to_string(),
             host: f.host.clone(),
+            severity: Some(f.severity),
+            subjects: f.subjects.iter().cloned().collect(),
         }
     }
 }
@@ -59,7 +79,8 @@ pub struct AuditBaseline {
 pub struct BaselineDiff {
     /// When the baseline was recorded.
     pub recorded_at: Timestamp,
-    /// Findings in the report that the baseline does not accept.
+    /// Findings in the report that the baseline does not accept: absent from
+    /// it, now more severe, or affecting a subject it does not name.
     pub new: Vec<FindingKey>,
     /// Accepted findings the report no longer has. A check that did not
     /// finish cannot report its findings, so with an incomplete audit
@@ -106,14 +127,53 @@ impl AuditBaseline {
         std::fs::write(path, text).map_err(|e| failed(e.to_string()))
     }
 
+    /// True when the baseline accepts `key`: an entry for the same finding,
+    /// at least as severe, covers it. A subject counts as covered when any
+    /// entry names it; an entry without subjects covers them all.
+    fn accepts(&self, key: &FindingKey) -> bool {
+        let entries: Vec<&FindingKey> = self
+            .findings
+            .iter()
+            .filter(|e| e.same_finding(key) && e.severity.is_none_or(|s| Some(s) >= key.severity))
+            .collect();
+        !entries.is_empty()
+            && (entries.iter().any(|e| e.subjects.is_empty())
+                || key
+                    .subjects
+                    .iter()
+                    .all(|s| entries.iter().any(|e| e.subjects.contains(s))))
+    }
+
     fn diff(&self, report: &AuditReport) -> BaselineDiff {
         let current: BTreeSet<FindingKey> = report.findings.iter().map(FindingKey::from).collect();
+        let (unchanged, new): (Vec<_>, Vec<_>) =
+            current.iter().cloned().partition(|key| self.accepts(key));
+        let still_there = |entry: &FindingKey| {
+            current.iter().any(|key| {
+                key.same_finding(entry)
+                    && (entry.subjects.is_empty()
+                        || key.subjects.is_empty()
+                        || !entry.subjects.is_disjoint(&key.subjects))
+            })
+        };
         BaselineDiff {
             recorded_at: self.recorded_at,
-            new: current.difference(&self.findings).cloned().collect(),
-            resolved: self.findings.difference(&current).cloned().collect(),
-            unchanged: current.intersection(&self.findings).count(),
+            new,
+            resolved: self
+                .findings
+                .iter()
+                .filter(|entry| !still_there(entry))
+                .cloned()
+                .collect(),
+            unchanged: unchanged.len(),
         }
+    }
+}
+
+impl BaselineDiff {
+    /// True when `finding` is one the baseline does not accept.
+    pub fn is_new(&self, finding: &Finding) -> bool {
+        self.new.contains(&FindingKey::from(finding))
     }
 }
 
@@ -131,9 +191,10 @@ impl AuditReport {
             )));
         }
         let diff = baseline.diff(&self);
-        let regressed = self.findings.iter().any(|f| {
-            f.severity > Severity::Info && diff.new.iter().any(|k| k.id == f.id && k.host == f.host)
-        });
+        let regressed = self
+            .findings
+            .iter()
+            .any(|f| f.severity > Severity::Info && diff.is_new(f));
         self.passed = match &self.overall {
             None => false,
             Some(overall) => {
@@ -175,10 +236,12 @@ mod tests {
         )
     }
 
-    fn key(id: &str) -> FindingKey {
+    fn key(id: &str, severity: Severity) -> FindingKey {
         FindingKey {
             id: id.into(),
             host: "example.com".into(),
+            severity: Some(severity),
+            ..FindingKey::default()
         }
     }
 
@@ -201,15 +264,67 @@ mod tests {
             .unwrap();
         assert!(!after.passed);
         let diff = after.baseline.unwrap();
-        assert_eq!(diff.new, vec![key("web.b.y")]);
-        assert_eq!(diff.resolved, vec![key("web.a.x")]);
+        assert_eq!(diff.new, vec![key("web.b.y", Severity::Low)]);
+        assert_eq!(diff.resolved, vec![key("web.a.x", Severity::Critical)]);
 
         // A new Info finding is listed and does not fail.
         let info = report(&[("web.c.z", Severity::Info)], None)
             .with_baseline(&baseline)
             .unwrap();
         assert!(info.passed);
-        assert_eq!(info.baseline.unwrap().new, vec![key("web.c.z")]);
+        assert_eq!(
+            info.baseline.unwrap().new,
+            vec![key("web.c.z", Severity::Info)]
+        );
+    }
+
+    /// Regression: a finding accepted as Low stayed accepted when it became
+    /// High, and one accepted for a mail host covered every other host.
+    #[test]
+    fn a_worse_or_wider_finding_is_new_again() {
+        let mx = |severity, hosts: &[&str]| {
+            let mut output = CheckOutput::default();
+            output.ran(
+                "email.smtp",
+                Category::Email,
+                hosts
+                    .iter()
+                    .map(|h| {
+                        Finding::new(
+                            "email.smtp.x",
+                            Category::Email,
+                            severity,
+                            "example.com",
+                            "t",
+                        )
+                        .subjects([*h])
+                    })
+                    .collect(),
+            );
+            AuditReport::assemble("example.com".into(), "example.com".into(), output, None)
+        };
+        let baseline = AuditBaseline::of(&mx(Severity::Medium, &["mx1", "mx2"]));
+        let gate = |report: AuditReport| {
+            let report = report.with_baseline(&baseline).unwrap();
+            let diff = report.baseline.clone().unwrap();
+            (report.passed, diff.new.len(), diff.resolved.len())
+        };
+        assert_eq!(gate(mx(Severity::Medium, &["mx1", "mx2"])), (true, 0, 0));
+        assert_eq!(gate(mx(Severity::Low, &["mx1", "mx2"])), (true, 0, 0));
+        assert_eq!(gate(mx(Severity::Medium, &["mx1"])), (true, 0, 1));
+        assert_eq!(gate(mx(Severity::High, &["mx1", "mx2"])), (false, 2, 0));
+        assert_eq!(gate(mx(Severity::Medium, &["mx1", "mx3"])), (false, 1, 1));
+
+        // A file written before either was recorded accepts both.
+        let mut old = baseline.clone();
+        old.findings = std::iter::once(FindingKey {
+            id: "email.smtp.x".into(),
+            host: "example.com".into(),
+            ..FindingKey::default()
+        })
+        .collect();
+        let report = mx(Severity::High, &["mx3"]).with_baseline(&old).unwrap();
+        assert!(report.passed);
     }
 
     #[test]
