@@ -648,11 +648,7 @@ async fn run_query(
         } => {
             let bundle: seer_core::EvidenceBundle = if verify {
                 let text = read_text(std::path::PathBuf::from(&target)).await?;
-                serde_json::from_str(&text).map_err(|e| {
-                    seer_core::SeerError::InvalidInput(format!(
-                        "{target} is not an evidence bundle: {e}"
-                    ))
-                })?
+                seer_core::EvidenceBundle::from_json(&text)?
             } else {
                 let _spinner = spinner(format!("Capturing {}", target));
                 seer_core::EvidenceCollector::from_config(config)

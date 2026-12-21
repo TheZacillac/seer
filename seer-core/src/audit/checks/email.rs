@@ -116,11 +116,18 @@ pub(crate) fn assess(domain: &str, p: &EmailPosture) -> CheckOutput {
             }
         }
         MailExchangers::Null | MailExchangers::Absent => {
+            // A domain with no MX may still send mail: one whose SPF names a
+            // sender is not parked, and its own SPF and DMARC findings grade it.
+            let sends = p
+                .spf
+                .record
+                .as_deref()
+                .is_some_and(crate::posture::authorizes_senders);
             let locked = p.spf.all_qualifier.as_deref() == Some("-")
                 && dmarc_policy(&p.dmarc).as_deref() == Some("reject");
             let unknown = p.spf.verdict == PostureVerdict::Unknown
                 || p.dmarc.verdict == PostureVerdict::Unknown;
-            if locked {
+            if locked || sends {
                 out.ran(MX, E, Vec::new());
             } else if unknown {
                 out.incomplete(MX, E, "SPF or DMARC lookup failed");
@@ -282,6 +289,7 @@ fn mx_findings(domain: &str, issues: &[MxIssue]) -> Vec<Finding> {
                 "MX host has no address record",
             )
             .evidence(unresolvable.join(", "))
+            .subjects(unresolvable)
             .fix("Point the MX record at a host with an A or AAAA record, or remove it."),
         );
     }
@@ -296,6 +304,7 @@ fn mx_findings(domain: &str, issues: &[MxIssue]) -> Vec<Finding> {
                 "MX host is a CNAME alias",
             )
             .evidence(aliases.join(", "))
+.subjects(aliases)
             .fix("Point the MX record at the canonical host name: RFC 2181 forbids an alias, and some senders refuse it."),
         );
     }
@@ -322,7 +331,7 @@ fn spf_findings(domain: &str, spf: &SpfPolicy) -> Vec<Finding> {
             "SPF record is invalid (permerror)",
         )
         .evidence(cause.describe())
-        .fix("Publish exactly one SPF record within the 10-lookup limit.")];
+        .fix("Publish exactly one SPF record within the 10-lookup limit, whose includes each name a domain that publishes one.")];
     }
     match spf.all_qualifier.as_deref() {
         Some("-" | "~") => match spf.dns_lookups {
@@ -723,6 +732,30 @@ mod tests {
         assert!(out.runs.iter().any(
             |r| r.check == "email.dmarc" && matches!(r.status, CheckStatus::Incomplete { .. })
         ));
+    }
+
+    /// Regression: a domain that only sends mail has no MX either, and was
+    /// told to publish `v=spf1 -all`.
+    #[test]
+    fn a_send_only_domain_is_not_parked() {
+        let mut p = hardened();
+        p.mx = MailExchangers::Absent;
+        p.dmarc.effective_policy = Some("quarantine".into());
+        for (record, parked) in [
+            ("v=spf1 include:amazonses.com -all", false),
+            ("v=spf1 +ip4:192.0.2.1 -all", false),
+            ("v=spf1 redirect=_spf.example.net", false),
+            ("v=spf1 -all", true),
+            ("v=spf1 -include:blocked.example ~all", true),
+        ] {
+            p.spf.record = Some(record.into());
+            let found = ids(&assess("example.com", &p));
+            assert_eq!(
+                found.contains(&"email.parked.spoofable"),
+                parked,
+                "{record}"
+            );
+        }
     }
 
     #[test]

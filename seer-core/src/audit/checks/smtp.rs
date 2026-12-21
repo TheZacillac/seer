@@ -107,6 +107,7 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
                     "A mail host is not named by the MTA-STS policy",
                 )
                 .evidence(host.host.clone())
+.subjects([host.host.as_str()])
                 .fix("Add the host to the policy's mx lines (and change the record's id), or remove the MX record."),
             );
         }
@@ -124,6 +125,7 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
                         "A mail host does not offer STARTTLS",
                     )
                     .evidence(host.host.clone())
+                    .subjects([host.host.as_str()])
                     .fix(
                         "Turn on STARTTLS on the mail host; without it mail arrives in clear text.",
                     ),
@@ -149,6 +151,7 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
                             "A mail host presents a certificate senders cannot verify",
                         )
                         .evidence(format!("{}: certificate is {what}", host.host))
+                        .subjects([host.host.as_str()])
                         .fix("Install a current certificate that names the MX host."),
                     );
                 }
@@ -160,6 +163,7 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
                             "A mail host's certificate matches none of its TLSA records",
                         )
                         .evidence(host.host.clone())
+.subjects([host.host.as_str()])
                         .fix("Publish a TLSA record for the certificate in use (publish the new one before rolling the key next time); DANE-validating senders refuse this host."),
                     );
                 }

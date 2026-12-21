@@ -3172,6 +3172,7 @@ mod tests {
                 title: "t".into(),
                 evidence: None,
                 remediation: None,
+                subjects: vec![],
             })
             .collect();
         app.states.insert(

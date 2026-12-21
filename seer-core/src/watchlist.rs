@@ -541,10 +541,7 @@ fn apply_audit(
                 audit.new = compared
                     .findings
                     .iter()
-                    .filter(|f| {
-                        f.severity > Severity::Info
-                            && diff.new.iter().any(|k| k.id == f.id && k.host == f.host)
-                    })
+                    .filter(|f| f.severity > Severity::Info && diff.is_new(f))
                     .map(|f| WatchFinding {
                         id: f.id.to_string(),
                         severity: f.severity,
@@ -556,8 +553,7 @@ fn apply_audit(
         }
     }
     // New findings already say why a grade fell; a fall with none (a
-    // finding that grew more severe, a category that stopped grading) would
-    // otherwise pass unremarked.
+    // category that stopped grading) would otherwise pass unremarked.
     if let Some((before, now)) = fell.filter(|_| audit.new.is_empty()) {
         result
             .issues
@@ -1047,8 +1043,8 @@ mod tests {
         let first = audited(&low, true, &mut baselines);
         let top = first.audit.expect("audit").grade.expect("graded");
         audited(&low, true, &mut baselines);
-        // The same finding, now critical: nothing is new, yet the grade
-        // falls. That must not pass unremarked.
+        // The same finding, now critical: worse than what the baseline
+        // accepted, so it is new again and says why the grade fell.
         let result = audited(
             &[("web.hsts.missing", Severity::Critical)],
             true,
@@ -1057,13 +1053,12 @@ mod tests {
         let audit = result.audit.expect("audit");
         let now = audit.grade.expect("graded");
         assert!(now < top, "a critical finding lowers the grade");
-        assert!(audit.new.is_empty());
+        assert_eq!(audit.new.len(), 1);
+        assert_eq!(audit.new[0].severity, Severity::Critical);
         assert_eq!(audit.trend, vec![top, top, now]);
         assert!(audit.summary().contains("(trend "), "{}", audit.summary());
-        assert_eq!(
-            result.issues,
-            [format!("Audit grade fell from {top} to {now}")]
-        );
+        assert_eq!(result.issues.len(), 1, "{:?}", result.issues);
+        assert!(result.issues[0].starts_with("New audit finding (critical)"));
         assert_eq!(baselines.grades["x.test"].len(), 3);
 
         // The history is capped, oldest dropped.
@@ -1071,6 +1066,35 @@ mod tests {
             audited(&[], true, &mut baselines);
         }
         assert_eq!(baselines.grades["x.test"].len(), GRADE_HISTORY_LIMIT);
+    }
+
+    /// A baseline from before severities were recorded accepts the finding
+    /// at any severity, so only the grade can say that it got worse.
+    #[test]
+    fn a_fallen_grade_with_nothing_new_is_an_issue() {
+        let mut baselines = AuditBaselines::default();
+        let first = audited(&[("web.hsts.missing", Severity::Low)], true, &mut baselines);
+        let top = first.audit.expect("audit").grade.expect("graded");
+        let recorded = baselines.domains.get_mut("x.test").expect("recorded");
+        recorded.findings = std::mem::take(&mut recorded.findings)
+            .into_iter()
+            .map(|k| crate::audit::FindingKey {
+                severity: None,
+                ..k
+            })
+            .collect();
+        let result = audited(
+            &[("web.hsts.missing", Severity::Critical)],
+            true,
+            &mut baselines,
+        );
+        let audit = result.audit.expect("audit");
+        assert!(audit.new.is_empty());
+        let now = audit.grade.expect("graded");
+        assert_eq!(
+            result.issues,
+            [format!("Audit grade fell from {top} to {now}")]
+        );
     }
 
     fn issuance(serial: &str, name: &str) -> Issuance {

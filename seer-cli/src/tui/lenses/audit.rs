@@ -218,6 +218,7 @@ mod tests {
                 title: "No DMARC record".into(),
                 evidence: None,
                 remediation: None,
+                subjects: vec![],
             }],
             runs: vec![],
             complete: false,
@@ -281,6 +282,7 @@ mod tests {
             title: format!("{title} {n}"),
             evidence: None,
             remediation: None,
+            subjects: vec![],
         }
     }
 

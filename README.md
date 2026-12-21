@@ -260,7 +260,7 @@ seer parked example.com           # for sale / parked / redirect / live, with th
 seer stack example.com            # Providers behind DNS, mail and web
 seer sweep example                # The label across 40 TLDs: registered, by whom, or free
 seer sweep example --tlds com,net,de,fr
-seer portfolio                    # Roll up the watchlist (exit 1 when one expires within 30 days)
+seer portfolio                    # Roll up the watchlist (exit 1 when one expires within 30 days, is not registered or could not be looked up)
 seer portfolio domains.txt        # ...or a file, one domain per line
 seer evidence example.com -o evidence.json   # Hashed capture: registration, DNS, cert, HTTP
 seer evidence evidence.json --verify         # Exit 1 when the file was changed since

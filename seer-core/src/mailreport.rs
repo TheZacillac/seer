@@ -15,6 +15,7 @@
 //! entity expansion), and a zip archive is refused with a message rather
 //! than read.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use jiff::Timestamp;
@@ -302,7 +303,7 @@ fn parse_dmarc(text: &str) -> Result<DmarcAggregate> {
             .then_with(|| a.source_ip.cmp(&b.source_ip))
     });
     let total = |keep: fn(&DmarcSource) -> bool| -> u64 {
-        sources.iter().filter(|s| keep(s)).map(|s| s.count).sum()
+        saturating_sum(sources.iter().filter(|s| keep(s)).map(|s| s.count))
     };
     Ok(DmarcAggregate {
         org: metadata
@@ -427,10 +428,15 @@ fn parse_tls_rpt(text: &str) -> Result<TlsReport> {
         report_id: raw.report_id,
         begin,
         end,
-        successful: policies.iter().map(|p| p.successful).sum(),
-        failed: policies.iter().map(|p| p.failed).sum(),
+        successful: saturating_sum(policies.iter().map(|p| p.successful)),
+        failed: saturating_sum(policies.iter().map(|p| p.failed)),
         policies,
     })
+}
+
+/// A total of counts read from a report, which may be any number at all.
+fn saturating_sum(counts: impl Iterator<Item = u64>) -> u64 {
+    counts.fold(0, u64::saturating_add)
 }
 
 /// Folds parsed files into totals. Pure.
@@ -446,18 +452,22 @@ pub fn summarize(files: Vec<MailReportFile>) -> MailReportSummary {
         failing_sources: Vec::new(),
         tls_failure_types: Vec::new(),
     };
+    // Indexes over what was seen: a report can name hundreds of thousands of
+    // sources, so finding each in the lists would take quadratic time.
+    let mut source_index: HashMap<&str, usize> = HashMap::new();
+    let mut seen_from: HashSet<(usize, &str)> = HashSet::new();
+    let mut seen_reporter: HashSet<(usize, &str)> = HashSet::new();
+    let mut failure_types: HashMap<&str, u64> = HashMap::new();
     for file in &files {
         match &file.report {
             Some(MailReport::Dmarc(report)) => {
                 summary.dmarc_reports += 1;
-                summary.dmarc_messages += report.messages;
-                summary.dmarc_failing += report.failing;
+                summary.dmarc_messages = summary.dmarc_messages.saturating_add(report.messages);
+                summary.dmarc_failing = summary.dmarc_failing.saturating_add(report.failing);
                 for source in report.sources.iter().filter(|s| !s.passes()) {
-                    let index = summary
-                        .failing_sources
-                        .iter()
-                        .position(|f| f.source_ip == source.source_ip)
-                        .unwrap_or_else(|| {
+                    let index = *source_index
+                        .entry(source.source_ip.as_str())
+                        .or_insert_with(|| {
                             summary.failing_sources.push(FailingSource {
                                 source_ip: source.source_ip.clone(),
                                 count: 0,
@@ -467,32 +477,26 @@ pub fn summarize(files: Vec<MailReportFile>) -> MailReportSummary {
                             summary.failing_sources.len() - 1
                         });
                     let entry = &mut summary.failing_sources[index];
-                    entry.count += source.count;
+                    entry.count = entry.count.saturating_add(source.count);
                     if let Some(from) = &source.header_from {
-                        if !entry.header_from.contains(from) {
+                        if seen_from.insert((index, from)) {
                             entry.header_from.push(from.clone());
                         }
                     }
-                    if !entry.reporters.contains(&report.org) {
+                    if seen_reporter.insert((index, &report.org)) {
                         entry.reporters.push(report.org.clone());
                     }
                 }
             }
             Some(MailReport::TlsRpt(report)) => {
                 summary.tls_reports += 1;
-                summary.tls_successful += report.successful;
-                summary.tls_failed += report.failed;
+                summary.tls_successful = summary.tls_successful.saturating_add(report.successful);
+                summary.tls_failed = summary.tls_failed.saturating_add(report.failed);
                 for failure in report.policies.iter().flat_map(|p| &p.failures) {
-                    match summary
-                        .tls_failure_types
-                        .iter_mut()
-                        .find(|(t, _)| *t == failure.result_type)
-                    {
-                        Some((_, n)) => *n += failure.count,
-                        None => summary
-                            .tls_failure_types
-                            .push((failure.result_type.clone(), failure.count)),
-                    }
+                    let count = failure_types
+                        .entry(failure.result_type.as_str())
+                        .or_insert(0);
+                    *count = count.saturating_add(failure.count);
                 }
             }
             None => {}
@@ -504,6 +508,10 @@ pub fn summarize(files: Vec<MailReportFile>) -> MailReportSummary {
             .then_with(|| a.source_ip.cmp(&b.source_ip))
     });
     summary.failing_sources.truncate(TOP_SOURCES);
+    summary.tls_failure_types = failure_types
+        .into_iter()
+        .map(|(t, n)| (t.to_string(), n))
+        .collect();
     summary
         .tls_failure_types
         .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -630,6 +638,34 @@ mod tests {
         // A DTD (entity expansion) is refused by the parser.
         let dtd = b"<!DOCTYPE f [<!ENTITY a \"aaaa\">]><feedback>&a;</feedback>";
         assert!(message(dtd).contains("could not be parsed"));
+    }
+
+    /// Regression: hostile counts overflowed the totals, and each source was
+    /// looked for in a list of all the others.
+    #[test]
+    fn hostile_counts_saturate_and_many_sources_stay_quick() {
+        let rows = |n: u32| -> String {
+            (0..n)
+                .map(|i| {
+                    let ip = std::net::Ipv4Addr::from(i);
+                    format!("<record><row><source_ip>{ip}</source_ip></row></record>")
+                })
+                .collect()
+        };
+        let huge = "<record><row><source_ip>x</source_ip><count>18446744073709551615</count></row></record>";
+        let xml = format!("<feedback>{huge}{huge}{}</feedback>", rows(100_000));
+        let report = parse_mail_report(xml.as_bytes()).unwrap();
+        let file = MailReportFile {
+            file: "a.xml".into(),
+            report: Some(report),
+            error: None,
+        };
+        let started = std::time::Instant::now();
+        let s = summarize(vec![file.clone(), file]);
+        // Quadratic took tens of seconds unoptimized.
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!((s.dmarc_messages, s.dmarc_failing), (u64::MAX, u64::MAX));
+        assert_eq!(s.failing_sources[0].count, u64::MAX);
     }
 
     #[test]

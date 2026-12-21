@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::dns::{DnsResolver, DnsStatus, RecordData, RecordType};
-use crate::error::Result;
+use crate::error::{Result, SeerError};
 use crate::validation::{normalize_domain, normalize_host};
 
 /// A coarse enforcement verdict for one posture mechanism, HTTP security
@@ -117,6 +117,9 @@ pub enum SpfPermerror {
     TooManyLookups,
     /// The `redirect=` target could not be evaluated.
     RedirectFailed,
+    /// An `include:` target publishes no SPF record, or several
+    /// (RFC 7208 §5.2): evaluation fails for every message that reaches it.
+    IncludeFailed,
 }
 
 impl SpfPermerror {
@@ -126,6 +129,9 @@ impl SpfPermerror {
             SpfPermerror::MultipleRecords => "more than one SPF record is published",
             SpfPermerror::TooManyLookups => "SPF needs more than 10 DNS lookups",
             SpfPermerror::RedirectFailed => "the SPF redirect= target could not be evaluated",
+            SpfPermerror::IncludeFailed => {
+                "an SPF include: target does not publish exactly one SPF record"
+            }
         }
     }
 }
@@ -454,6 +460,20 @@ fn spf_terminal(record: &str) -> SpfTerminal {
     }
 }
 
+/// True when an SPF record can authorize a sender: any mechanism besides
+/// `all`, or a `redirect=`, with a pass qualifier.
+pub(crate) fn authorizes_senders(record: &str) -> bool {
+    record.split_whitespace().skip(1).any(|token| {
+        let term = token.strip_prefix('+').unwrap_or(token);
+        let name = term.split([':', '/', '=']).next().unwrap_or(term);
+        [
+            "include", "a", "mx", "ptr", "exists", "ip4", "ip6", "redirect",
+        ]
+        .iter()
+        .any(|m| name.eq_ignore_ascii_case(m))
+    })
+}
+
 /// The DNS-querying terms of one SPF record (RFC 7208 §4.6.4): how many it
 /// has, and the `include:` / effective `redirect=` targets whose records
 /// count too.
@@ -580,6 +600,26 @@ struct SpfFollowUp {
     lookups: usize,
     /// The included and redirected records behind that count.
     includes: Vec<SpfInclude>,
+    /// Targets whose evaluation is a permerror, as `name (why)`.
+    broken: Vec<String>,
+    /// Targets seer could not look up, as `name (why)`: `lookups` is then
+    /// only a lower bound, and what they publish is unknown.
+    unread: Vec<String>,
+}
+
+/// What reading one `include:` / `redirect=` target's SPF record gave.
+#[derive(Debug)]
+enum SpfTarget {
+    /// Its one SPF record.
+    Record(String),
+    /// The name uses macros (RFC 7208 §7), which only a receiver can expand.
+    /// Nothing is wrong with the record; the target just adds nothing to the
+    /// count beyond its own term.
+    Macro,
+    /// A permerror for receivers too.
+    Broken(String),
+    /// Seer could not look it up, so nothing is known about it.
+    Unread(String),
 }
 
 fn spf_verdict_note(verdict: PostureVerdict) -> Option<String> {
@@ -677,6 +717,20 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
         );
     }
 
+    // A failed redirect is in `broken` too, and is reported as itself below.
+    let redirect_failed = matches!(follow_up.redirect, Some(RedirectOutcome::Failed { .. }));
+    if !follow_up.broken.is_empty() && !redirect_failed {
+        return settled(
+            PostureVerdict::Weak,
+            Some(SpfPermerror::IncludeFailed),
+            format!(
+                "SPF includes {} — evaluation fails with permerror (RFC 7208 §5.2) for every \
+                 message that reaches it, so receivers get no SPF result. Remove or correct it.",
+                follow_up.broken.join(", ")
+            ),
+        );
+    }
+
     let mut notes = Vec::new();
     let all_qualifier = match (spf_terminal(record), &follow_up.redirect) {
         (SpfTerminal::All(qualifier), _) => Some(qualifier),
@@ -718,8 +772,19 @@ fn build_spf(apex_txt: &[String], follow_up: &SpfFollowUp) -> Assessed<SpfPolicy
         }
         (SpfTerminal::Redirect(_), None) | (SpfTerminal::Neither, _) => None,
     };
-    let verdict = spf_verdict(all_qualifier.as_deref());
+    let mut verdict = spf_verdict(all_qualifier.as_deref());
     notes.extend(spf_verdict_note(verdict));
+    if !follow_up.unread.is_empty() {
+        notes.push(format!(
+            "SPF lookup failed for {} — whether the record stays within the {MAX_SPF_LOOKUPS} \
+             DNS-lookup limit is unknown.",
+            follow_up.unread.join(", ")
+        ));
+        // A record that permits anyone is weak whatever the include holds.
+        if verdict != PostureVerdict::Weak {
+            verdict = PostureVerdict::Unknown;
+        }
+    }
     if follow_up.lookups >= SPF_LOOKUPS_NEAR_LIMIT {
         notes.push(format!(
             "SPF uses {} of its {MAX_SPF_LOOKUPS} DNS lookups — one more include, or a \
@@ -1267,17 +1332,33 @@ impl Dns<'_> {
             .map_err(|e| e.sanitized_message())
     }
 
-    /// The one SPF record at `target`, or `None` when it cannot be read
-    /// (macros, an invalid name, a failed lookup, none or several records).
-    async fn spf_record(&self, target: &str) -> Option<String> {
+    /// Reads the SPF record at an `include:` or `redirect=` target.
+    async fn spf_record(&self, target: &str) -> SpfTarget {
         if target.contains('%') {
-            return None;
+            return SpfTarget::Macro;
         }
-        let name = normalize_host(target).ok()?;
-        match select_spf(&self.txt(&name).await.ok()?) {
-            Selection::One(record) => Some(record.to_string()),
-            _ => None,
+        let name = match normalize_host(target) {
+            Ok(name) => name,
+            Err(e) => return unusable_target(&e),
+        };
+        match self.txt(&name).await {
+            Err(reason) => SpfTarget::Unread(reason),
+            Ok(txts) => match select_spf(&txts) {
+                Selection::One(record) => SpfTarget::Record(record.to_string()),
+                Selection::None => SpfTarget::Broken("no SPF record".to_string()),
+                Selection::Multiple(count) => SpfTarget::Broken(format!("{count} SPF records")),
+            },
         }
+    }
+}
+
+/// What a target name that fails normalization means. One outside
+/// `SEER_DOMAIN_ALLOWLIST` may not be queried from here, but receivers can
+/// read it: that is unknown, not a permerror.
+fn unusable_target(error: &SeerError) -> SpfTarget {
+    match error {
+        SeerError::DomainNotAllowed { .. } => SpfTarget::Unread(error.sanitized_message()),
+        _ => SpfTarget::Broken("not a valid domain name".to_string()),
     }
 }
 
@@ -1292,11 +1373,17 @@ async fn follow_spf_redirect(dns: Dns<'_>, first_target: String) -> RedirectOutc
                 reason: "it uses SPF macros, which seer does not expand".to_string(),
             };
         }
-        let Ok(name) = normalize_host(&target) else {
-            return RedirectOutcome::Failed {
-                target,
-                reason: "not a valid domain name — permerror".to_string(),
-            };
+        let name = match normalize_host(&target) {
+            Ok(name) => name,
+            Err(e) => {
+                return match unusable_target(&e) {
+                    SpfTarget::Unread(reason) => RedirectOutcome::Unevaluated { target, reason },
+                    _ => RedirectOutcome::Failed {
+                        target,
+                        reason: "not a valid domain name — permerror".to_string(),
+                    },
+                }
+            }
         };
         let txts = match dns.txt(&name).await {
             Ok(txts) => txts,
@@ -1346,18 +1433,20 @@ async fn follow_spf_redirect(dns: Dns<'_>, first_target: String) -> RedirectOutc
 /// Counts the DNS-querying terms evaluating `record` needs (RFC 7208
 /// §4.6.4), following `include:` and `redirect=` into their records. Stops
 /// as soon as the count passes [`MAX_SPF_LOOKUPS`], and fetches at most that
-/// many records; a target that cannot be read adds nothing beyond its own
-/// term (the count is then a lower bound).
+/// many records. A target that cannot be read adds nothing beyond its own
+/// term; the result says which ones failed and whether that is the record's
+/// fault (`broken`) or only unknown to seer (`unread`, the count is then a
+/// lower bound). Its `redirect` is left `None`.
 ///
 /// The targets of one level are fetched concurrently (at most
 /// [`MAX_SPF_LOOKUPS`] in flight), so N includes cost one round trip, not
 /// N. Every target was counted as a term when it was found, so a record
 /// within the limit fetches each of its targets either way, and the verdict
 /// (count above the limit or not) is the one a target-by-target walk gives.
-async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> (usize, Vec<SpfInclude>) {
+async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> SpfFollowUp {
     let (mut count, targets) = spf_lookup_terms(record);
     let mut level: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t, None)).collect();
-    let mut includes = Vec::new();
+    let mut out = SpfFollowUp::default();
     let mut fetched = 0;
     while !level.is_empty() && count <= MAX_SPF_LOOKUPS && fetched < MAX_SPF_LOOKUPS {
         level.truncate(MAX_SPF_LOOKUPS - fetched);
@@ -1366,17 +1455,29 @@ async fn count_spf_lookups(dns: Dns<'_>, record: &str) -> (usize, Vec<SpfInclude
             futures::future::join_all(level.iter().map(|(target, _)| dns.spf_record(target))).await;
         let mut next = Vec::new();
         for ((name, via), included) in level.into_iter().zip(records) {
-            let lookups = included.map(|included| {
-                let (terms, targets) = spf_lookup_terms(&included);
-                count += terms;
-                next.extend(targets.into_iter().map(|t| (t, Some(name.clone()))));
-                terms
-            });
-            includes.push(SpfInclude { name, via, lookups });
+            let lookups = match included {
+                SpfTarget::Record(included) => {
+                    let (terms, targets) = spf_lookup_terms(&included);
+                    count += terms;
+                    next.extend(targets.into_iter().map(|t| (t, Some(name.clone()))));
+                    Some(terms)
+                }
+                SpfTarget::Macro => None,
+                SpfTarget::Broken(reason) => {
+                    out.broken.push(format!("{name} ({reason})"));
+                    None
+                }
+                SpfTarget::Unread(reason) => {
+                    out.unread.push(format!("{name} ({reason})"));
+                    None
+                }
+            };
+            out.includes.push(SpfInclude { name, via, lookups });
         }
         level = next;
     }
-    (count, includes)
+    out.lookups = count;
+    out
 }
 
 /// SPF for the apex TXT lookup: follows `redirect=` when the record has no
@@ -1396,12 +1497,10 @@ async fn assess_spf(dns: Dns<'_>, apex_txt: &TxtLookup) -> Assessed<SpfPolicy> {
                 _ => None,
             }
         };
-        let (redirect, (lookups, includes)) =
-            tokio::join!(redirect, count_spf_lookups(dns, record));
+        let (redirect, counted) = tokio::join!(redirect, count_spf_lookups(dns, record));
         follow_up = SpfFollowUp {
             redirect,
-            lookups,
-            includes,
+            ..counted
         };
     }
     build_spf(apex_txt, &follow_up)
@@ -2461,7 +2560,7 @@ mod tests {
         let at_limit = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS,
-            includes: Vec::new(),
+            ..SpfFollowUp::default()
         };
         let limit = build_spf(&record, &at_limit);
         assert_eq!(limit.policy.verdict, PostureVerdict::Strict);
@@ -2475,7 +2574,7 @@ mod tests {
         let roomy = SpfFollowUp {
             redirect: None,
             lookups: 3,
-            includes: Vec::new(),
+            ..SpfFollowUp::default()
         };
         let roomy = build_spf(&record, &roomy);
         assert_eq!(roomy.policy.dns_lookups, Some(3));
@@ -2483,7 +2582,7 @@ mod tests {
         let over = SpfFollowUp {
             redirect: None,
             lookups: MAX_SPF_LOOKUPS + 1,
-            includes: Vec::new(),
+            ..SpfFollowUp::default()
         };
         let spf = build_spf(&record, &over);
         assert_eq!(spf.policy.verdict, PostureVerdict::Weak);
@@ -2541,6 +2640,70 @@ mod tests {
         );
     }
 
+    /// Regression: with an allowlist set, a target outside it was called a
+    /// permerror.
+    #[test]
+    fn a_target_outside_the_allowlist_is_unknown_not_a_permerror() {
+        let refused = SeerError::DomainNotAllowed {
+            domain: "_spf.vendor.test".into(),
+            tld: "test".into(),
+        };
+        assert!(matches!(unusable_target(&refused), SpfTarget::Unread(_)));
+        let invalid = normalize_host("bad..name").unwrap_err();
+        assert!(matches!(unusable_target(&invalid), SpfTarget::Broken(_)));
+    }
+
+    /// Regression: a failed or missing `include:` target was skipped, so the
+    /// record graded Strict. A failed lookup is unknown; a target without
+    /// exactly one SPF record is a permerror (RFC 7208 §5.2); a macro target
+    /// is neither.
+    #[tokio::test]
+    async fn unreadable_includes_never_grade_clean() {
+        let port = spawn_mock_dns_fn(|qname, qtype| {
+            if qtype != WireType::TXT {
+                return MockReply::NxDomain;
+            }
+            match qname {
+                "failed.test" => txt("v=spf1 include:servfail.test -all"),
+                "open.test" => txt("v=spf1 include:servfail.test ?all"),
+                "missing.test" => txt("v=spf1 include:nowhere.test -all"),
+                "nospf.test" => txt("v=spf1 include:plain.test ~all"),
+                "macro.test" => txt("v=spf1 include:%{i}._ip.vendor.test -all"),
+                "plain.test" => txt("just text"),
+                "servfail.test" => MockReply::Rcode(ResponseCode::ServFail),
+                _ => MockReply::NxDomain,
+            }
+        })
+        .await;
+        let resolver = mock_dns_resolver_default(port);
+        for (domain, verdict, permerror) in [
+            ("failed.test", PostureVerdict::Unknown, None),
+            // Anyone may send, whatever the include holds.
+            ("open.test", PostureVerdict::Weak, None),
+            (
+                "missing.test",
+                PostureVerdict::Weak,
+                Some(SpfPermerror::IncludeFailed),
+            ),
+            (
+                "nospf.test",
+                PostureVerdict::Weak,
+                Some(SpfPermerror::IncludeFailed),
+            ),
+            ("macro.test", PostureVerdict::Strict, None),
+        ] {
+            let spf = lookup_email_posture(&resolver, domain, None)
+                .await
+                .unwrap()
+                .spf;
+            assert_eq!(
+                (spf.verdict, spf.permerror),
+                (verdict, permerror),
+                "{domain}"
+            );
+        }
+    }
+
     /// Regression: `include:` targets were fetched one at a time, so N
     /// includes cost N round trips. Each level is now fetched at once: every
     /// first-level target is asked before any second-level one (the
@@ -2569,8 +2732,10 @@ mod tests {
         let record = "v=spf1 include:_a.wide.test include:_b.wide.test include:_c.wide.test -all";
 
         // 3 includes, 2 nested includes, and an `a` in each nested record.
-        let (count, includes) = count_spf_lookups(dns, record).await;
-        assert_eq!(count, 7);
+        let SpfFollowUp {
+            lookups, includes, ..
+        } = count_spf_lookups(dns, record).await;
+        assert_eq!(lookups, 7);
         // The tree: each record with the record that named it and its own cost.
         let entry = |name: &str| includes.iter().find(|i| i.name == name).unwrap();
         assert_eq!(includes.len(), 5);

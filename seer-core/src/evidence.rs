@@ -25,11 +25,12 @@ use hickory_resolver::proto::dnssec::crypto::Digest;
 use hickory_resolver::proto::dnssec::DigestType;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::config::SeerConfig;
 use crate::dns::{DnsRecord, DnsResolver, RecordType};
 use crate::error::{Result, SeerError};
-use crate::http::GuardedFetcher;
+use crate::http::{GuardedFetcher, ResponseHead};
 use crate::lookup::{LookupResult, SmartLookup};
 use crate::parked::page_title;
 use crate::psl::registrable_domain;
@@ -93,6 +94,25 @@ pub struct EvidenceBundle {
 }
 
 impl EvidenceBundle {
+    /// Reads a saved bundle.
+    ///
+    /// # Errors
+    /// When `text` is not a bundle, or holds a member Seer does not write:
+    /// the digest cannot cover one, so [`verify`](Self::verify) would pass a
+    /// file that was added to.
+    pub fn from_json(text: &str) -> Result<Self> {
+        let invalid =
+            |why: String| SeerError::InvalidInput(format!("not an evidence bundle: {why}"));
+        let bundle: Self = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+        let file: Value = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+        match unknown_member(&file, &serde_json::to_value(&bundle)?) {
+            Some(path) => Err(invalid(format!(
+                "the member {path:?} is not part of one; the file was changed"
+            ))),
+            None => Ok(bundle),
+        }
+    }
+
     /// The digest this bundle's content gives now.
     ///
     /// # Errors
@@ -216,24 +236,52 @@ impl EvidenceCollector {
             .with_timeout(self.http_timeout)
             .with_max_body(MAX_BODY);
         let https = format!("https://{host}/");
-        let (url, response) = match fetcher.get(&https).await {
+        let (url, (head, body)) = match fetcher.get_bytes(&https).await {
             Ok(response) => (https, response),
             Err(_) => {
                 let http = format!("http://{host}/");
-                let response = fetcher.get(&http).await?;
+                let response = fetcher.get_bytes(&http).await?;
                 (http, response)
             }
         };
-        Ok(HttpCapture {
-            url,
-            final_url: response.head.final_url,
-            status: response.head.status,
-            redirects: response.head.redirects,
-            headers: response.head.headers,
-            title: page_title(&response.body),
-            body_sha256: sha256_hex(response.body.as_bytes())?,
-            body_bytes: response.body.len(),
-        })
+        http_capture(url, head, &body)
+    }
+}
+
+/// The capture of one response. The hash and the length are of the bytes the
+/// server sent, so anyone holding the same page can reproduce them.
+fn http_capture(url: String, head: ResponseHead, body: &[u8]) -> Result<HttpCapture> {
+    Ok(HttpCapture {
+        url,
+        final_url: head.final_url,
+        status: head.status,
+        redirects: head.redirects,
+        headers: head.headers,
+        title: page_title(&String::from_utf8_lossy(body)),
+        body_sha256: sha256_hex(body)?,
+        body_bytes: body.len(),
+    })
+}
+
+/// The path of the first member of `file` that `known` (the same bundle as
+/// Seer writes it) does not have. A `null` stands for an absent member.
+fn unknown_member(file: &Value, known: &Value) -> Option<String> {
+    match (file, known) {
+        (Value::Object(file), Value::Object(known)) => {
+            file.iter().find_map(|(key, value)| match known.get(key) {
+                Some(known) => unknown_member(value, known).map(|rest| format!("{key}.{rest}")),
+                None => (!value.is_null()).then(|| key.clone()),
+            })
+        }
+        (Value::Array(file), Value::Array(known)) => {
+            file.iter()
+                .zip(known)
+                .enumerate()
+                .find_map(|(i, (file, known))| {
+                    unknown_member(file, known).map(|rest| format!("{i}.{rest}"))
+                })
+        }
+        _ => None,
     }
 }
 
@@ -297,6 +345,38 @@ mod tests {
         edited.http.as_mut().unwrap().status = 404;
         assert!(!edited.verify());
         assert!(!bundle().verify(), "an unsealed bundle has no digest");
+    }
+
+    /// Regression: the digest is over the members Seer knows, so a file with
+    /// members added to it still verified.
+    #[test]
+    fn a_bundle_with_added_members_is_refused() {
+        let text = serde_json::to_string_pretty(&bundle().seal().unwrap()).unwrap();
+        assert!(EvidenceBundle::from_json(&text).unwrap().verify());
+
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        file["certificate"] = Value::Null;
+        assert!(EvidenceBundle::from_json(&file.to_string()).is_ok());
+        file["http"]["injected"] = "x".into();
+        let error = EvidenceBundle::from_json(&file.to_string()).unwrap_err();
+        assert!(error.to_string().contains("http.injected"), "{error}");
+    }
+
+    /// Regression: the hash was of the body re-encoded as UTF-8, which
+    /// nobody else could reproduce for a page in another encoding.
+    #[test]
+    fn the_body_hash_is_of_the_bytes_sent() {
+        let body = b"<title>Caf\xe9</title>";
+        let head = ResponseHead {
+            final_url: "https://shop.example.test/".into(),
+            status: 200,
+            redirects: 0,
+            headers: vec![],
+        };
+        let capture = http_capture("https://shop.example.test/".into(), head, body).unwrap();
+        assert_eq!(capture.body_bytes, body.len());
+        assert_eq!(capture.body_sha256, sha256_hex(body).unwrap());
+        assert_eq!(capture.title.as_deref(), Some("Caf\u{fffd}"));
     }
 
     #[test]

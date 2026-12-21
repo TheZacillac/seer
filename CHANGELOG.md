@@ -55,8 +55,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `init_logging_with_writer` stays as the env-only form.
 - **The MTA-STS policy fetch follows no redirect** (RFC 8461 §3.3), as
   senders do, and requires `text/plain`.
+- **`seer portfolio` exits 1 when a domain is not registered or could not
+  be looked up**, not only for expiry: a dropped domain is the worst case
+  the command exists to catch.
+- **An audit baseline accepts a finding at the severity it was recorded
+  at, for the hosts or selectors it named.** One that grew more severe, or
+  that now names another mail host or DKIM selector, is new again.
+  Baseline files from earlier versions still load and accept any severity
+  until re-recorded. `Finding` and `FindingKey` gain `subjects`, and
+  `FindingKey` gains `severity`.
+- **`check_dependencies` takes a `DelegationChecker`** (library callers),
+  so nameservers that only the parent zone lists are checked too.
 
 ### Fixed
+- **More audit checks say "incomplete" instead of passing when they could
+  not tell.** An SPF record whose `include:` could not be read, or names a
+  domain with no SPF record, no longer counts as a sound policy
+  (`SpfPermerror::IncludeFailed`); `dns.delegation` is incomplete when no
+  delegation could be read; a registration answer with no data, and RPKI
+  that was only partly read, are incomplete too.
+- **`seer audit --estate` no longer skips subdomains it could not
+  resolve.** A dangling CNAME, the case a takeover needs, is audited for
+  takeover; a host whose lookup failed is listed and leaves the estate
+  incomplete.
+- **A parked domain whose SPF record authorizes senders** gets the SPF and
+  DMARC findings of a domain that sends mail.
+- **`seer drift` no longer counts an answer with no registration data as a
+  match.**
+- **`seer evidence --verify` refuses a bundle with members added to it**,
+  which used to verify, and the captured body's hash is of the bytes the
+  server sent, not of the text decoded from them.
+- DMARC and TLS-RPT report totals saturate instead of overflowing, and
+  large reports and domain lists are no longer read in quadratic time.
 - **A failed lookup no longer reads as a clean audit check.**
   `dns.ns-domains` / `email.mx-domains` are incomplete when the NS or MX
   lookup failed (`DependencyReport` gains `unresolved`); `email.blocklist`

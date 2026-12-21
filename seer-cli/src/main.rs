@@ -547,7 +547,8 @@ enum Commands {
     },
     /// Roll up a list of domains: expiry calendar, registrar and DNS
     /// provider spread, lock and DNSSEC coverage (exit 1 when a domain has
-    /// expired or expires within 30 days)
+    /// expired, expires within 30 days, is not registered or could not be
+    /// looked up)
     Portfolio {
         /// File with one domain per line (default: the watchlist)
         file: Option<std::path::PathBuf>,
@@ -2157,6 +2158,21 @@ mod exit_code_tests {
         assert_eq!(exit_code(&portfolio(0, 0)), 0, "60 days out is not urgent");
         assert_eq!(exit_code(&portfolio(1, 0)), 1);
         assert_eq!(exit_code(&portfolio(0, 1)), 1);
+        let unsettled = |unregistered, failed| {
+            Payload::Portfolio(Box::new(seer_core::PortfolioReport {
+                summary: seer_core::PortfolioSummary {
+                    total: 3,
+                    registered: 2,
+                    unregistered,
+                    failed,
+                    ..Default::default()
+                },
+                domains: vec![],
+                notes: vec![],
+            }))
+        };
+        assert_eq!(exit_code(&unsettled(1, 0)), 1, "a domain was lost");
+        assert_eq!(exit_code(&unsettled(0, 1)), 1, "a domain was not checked");
 
         let bundle = seer_core::EvidenceBundle {
             domain: "example.com".into(),

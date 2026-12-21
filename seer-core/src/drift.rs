@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain_info::{DomainInfo, DomainInfoSource};
+use crate::domain_info::DomainInfo;
 use crate::lookup::LookupResult;
 
 /// A single field that differs between two snapshots of a domain.
@@ -165,12 +165,12 @@ impl DriftReport {
     }
 }
 
-/// True when a snapshot carries any registration data at all. A lookup that
-/// was throttled or inconclusive produces a snapshot with none of these, and
+/// True when a snapshot carries any registration data at all, whatever source
+/// it names. A lookup that was throttled or inconclusive, or a WHOIS body
+/// with nothing but a banner, produces a snapshot with none of these, and
 /// diffing it would report every field as "removed".
 fn has_registration_data(info: &DomainInfo) -> bool {
-    info.source != DomainInfoSource::Available
-        || info.registrar.is_some()
+    info.registrar.is_some()
         || !info.nameservers.is_empty()
         || !info.status.is_empty()
         || info.expiration_date.is_some()
@@ -256,6 +256,22 @@ pub fn baseline_snapshot<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain_info::DomainInfoSource;
+
+    /// Regression: a WHOIS body with nothing in it counted as data, so every
+    /// field of the previous snapshot read as removed.
+    #[test]
+    fn a_whois_snapshot_with_no_fields_is_inconclusive() {
+        let old = snapshot("Example Registrar", &["ns1.example.com"], "unsigned");
+        let mut thin = old.clone();
+        thin.registrar = None;
+        thin.nameservers.clear();
+        thin.status.clear();
+        thin.expiration_date = None;
+        assert_eq!(thin.source, DomainInfoSource::Whois);
+        let report = DriftReport::between("example.com", &old, &thin);
+        assert!(report.changes.is_empty() && report.inconclusive.is_some());
+    }
 
     /// Builds a WHOIS-backed snapshot with the given nameservers/registrar so we
     /// can diff two merged `DomainInfo`s without fabricating full lookups.

@@ -220,12 +220,20 @@ impl GuardedFetcher {
     /// * [`SeerError::HttpError`] — bad URL shape, SSRF-blocked host, redirect
     ///   loop, too many hops, or a transport failure.
     pub async fn get(&self, url: &str) -> Result<FetchedResponse> {
+        let (head, body) = self.get_bytes(url).await?;
+        let body = lossy(&body);
+        Ok(FetchedResponse { head, body })
+    }
+
+    /// [`GuardedFetcher::get`] with the body as the server sent it, for a
+    /// caller that needs the exact bytes rather than text.
+    pub(crate) async fn get_bytes(&self, url: &str) -> Result<(ResponseHead, Vec<u8>)> {
         let deadline = self.deadline();
         let mut chain = Vec::new();
         let response = self.send_until(url, &mut chain, deadline).await?;
         let head = ResponseHead::of(&response, chain.len().saturating_sub(1));
         let body = self.read_body_until(response, deadline).await?;
-        Ok(FetchedResponse { head, body })
+        Ok((head, body))
     }
 
     /// The guarded request half of [`GuardedFetcher::get`]: returns the final
@@ -264,7 +272,10 @@ impl GuardedFetcher {
                 let head = ResponseHead::of(&response, chain.len().saturating_sub(1));
                 self.read_body_until(response, deadline)
                     .await
-                    .map(|body| FetchedResponse { head, body })
+                    .map(|body| FetchedResponse {
+                        head,
+                        body: lossy(&body),
+                    })
                     .map_err(SendError::Other)
             }
             Err(e) => Err(e),
@@ -387,7 +398,9 @@ impl GuardedFetcher {
     /// deadline (see [`GuardedFetcher::send`]) and, as a backstop, by one
     /// more timeout of its own.
     pub async fn read_body(&self, response: reqwest::Response) -> Result<String> {
-        self.read_body_until(response, self.deadline()).await
+        self.read_body_until(response, self.deadline())
+            .await
+            .map(|body| lossy(&body))
     }
 
     /// [`GuardedFetcher::read_body`] bounded by `deadline`.
@@ -395,11 +408,11 @@ impl GuardedFetcher {
         &self,
         response: reqwest::Response,
         deadline: tokio::time::Instant,
-    ) -> Result<String> {
+    ) -> Result<Vec<u8>> {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let timed_out =
             || SeerError::Timeout(format!("HTTP body read timed out after {:?}", self.timeout));
-        let body = read_body_capped(response, self.max_body, remaining, Overflow::Truncate)
+        read_body_capped(response, self.max_body, remaining, Overflow::Truncate)
             .await
             .map_err(|e| match e {
                 // A truncated body is still usable for fingerprinting, but a
@@ -409,9 +422,12 @@ impl GuardedFetcher {
                 BodyReadError::Chunk(e) if e.is_timeout() => timed_out(),
                 // A chunk error (a truncating read never reports TooLarge).
                 other => SeerError::HttpError(format!("body chunk: {other}")),
-            })?;
-        Ok(String::from_utf8_lossy(&body).into_owned())
+            })
     }
+}
+
+fn lossy(body: &[u8]) -> String {
+    String::from_utf8_lossy(body).into_owned()
 }
 
 /// Splits a failed request into [`SendError`]: only a connect failure on the

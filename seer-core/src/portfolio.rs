@@ -13,7 +13,7 @@
 //! nothing about locks, so such a domain is in neither the locked nor the
 //! unlocked count. At most [`MAX_DOMAINS`] domains are read in one run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use futures::stream::{self, StreamExt};
 use jiff::Timestamp;
@@ -104,10 +104,12 @@ pub struct PortfolioReport {
 }
 
 impl PortfolioReport {
-    /// True when something needs attention soon: a domain expired or
-    /// expiring within 30 days.
+    /// True when something needs attention soon: a domain expired, expiring
+    /// within 30 days or no longer registered, or one whose lookup failed
+    /// (it may be any of those).
     pub fn needs_attention(&self) -> bool {
-        self.summary.expired > 0 || self.summary.expiring_30 > 0
+        let s = &self.summary;
+        s.expired > 0 || s.expiring_30 > 0 || s.unregistered > 0 || s.failed > 0
     }
 }
 
@@ -135,6 +137,7 @@ where
 {
     let mut notes = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     for raw in domains {
         let raw = raw.trim();
         if raw.is_empty() || raw.starts_with('#') {
@@ -142,7 +145,7 @@ where
         }
         match normalize_domain(raw) {
             Ok(domain) => {
-                if !names.contains(&domain) {
+                if seen.insert(domain.clone()) {
                     names.push(domain);
                 }
             }
@@ -449,7 +452,8 @@ mod tests {
         assert_eq!(report.domains.len(), 1);
         assert_eq!(report.summary.failed, 1);
         assert_eq!(report.notes.len(), 1);
-        assert!(!report.needs_attention());
+        // Nothing is known about the domain, which is not the same as fine.
+        assert!(report.needs_attention());
         let empty = portfolio_with(&["#x".to_string()], Timestamp::UNIX_EPOCH, |_| async {
             Err(SeerError::Timeout("unused".into()))
         })
