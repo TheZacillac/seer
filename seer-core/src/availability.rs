@@ -179,7 +179,8 @@ impl AvailabilityChecker {
     /// confidence. Only the registrable parent (`google.com`) can be
     /// registered, so the verdict is taken from a check of the parent (see
     /// [`subdomain_verdict`]). Results for registrable names, and every
-    /// not-available result, pass through untouched with no extra queries.
+    /// not-available result, pass through with no extra queries; a name no
+    /// registry accepts is not available either ([`refuse_unregistrable`]).
     pub(crate) async fn guard_subdomain_claim(
         &self,
         result: AvailabilityResult,
@@ -188,14 +189,14 @@ impl AvailabilityChecker {
             return result;
         }
         let Some(parent) = crate::psl::registrable_parent(&result.domain) else {
-            return result;
+            return refuse_unregistrable(result);
         };
         debug!(
             domain = %result.domain,
             parent = %parent,
             "No registry object for a subdomain; checking its registrable parent"
         );
-        let parent_result = self.check_registry(parent).await;
+        let parent_result = refuse_unregistrable(self.check_registry(parent).await);
         subdomain_verdict(&result.domain, &parent_result)
     }
 
@@ -297,6 +298,30 @@ pub(crate) fn subdomain_verdict(domain: &str, parent: &AvailabilityResult) -> Av
         Some(block) => result.with_block(block.clone()),
         None => result,
     }
+}
+
+/// Turns an "available" claim for a name no registry accepts into "unknown"
+/// with the reason. A registry answers "no such domain" for `foo_bar.com`
+/// too, but the rules for host names, not a free slot, are why. Pure.
+fn refuse_unregistrable(result: AvailabilityResult) -> AvailabilityResult {
+    if !result.available {
+        return result;
+    }
+    let domain = &result.domain;
+    let label = domain.split('.').next().unwrap_or_default();
+    let tld = domain.rsplit('.').next().unwrap_or_default();
+    let reason = if tld.bytes().all(|b| b.is_ascii_digit()) {
+        "no top-level domain is all digits"
+    } else if label.contains('_') {
+        "a registered name cannot contain an underscore"
+    } else if !crate::confusables::is_valid_label(label) {
+        "\"--\" in the third and fourth position is reserved for internationalized names, and \
+         this is not a valid one"
+    } else {
+        return result;
+    };
+    AvailabilityResult::new(domain, false, "none", "not_registrable")
+        .with_details(format!("{domain} cannot be registered: {reason}."))
 }
 
 /// Pure decision function: build an `AvailabilityResult` from a successful
@@ -1335,6 +1360,27 @@ mod tests {
         assert!(!r.available);
         assert_eq!(r.verdict(), "unknown");
         assert!(r.details.unwrap().contains("could not be determined"));
+    }
+
+    /// Regression: "no such domain" for a name no registry accepts was
+    /// reported as available.
+    #[tokio::test]
+    async fn a_name_no_registry_accepts_is_never_available() {
+        let checker = AvailabilityChecker::new();
+        for name in ["foo_bar.com", "ab--cd.com", "123.456", "xn--a.com"] {
+            let r = checker
+                .guard_subdomain_claim(avail(name, true, "high"))
+                .await;
+            assert_eq!(r.verdict(), "unknown", "{name}: {r:?}");
+            assert_eq!(r.method, "not_registrable");
+            assert!(r.details.unwrap().contains(name));
+        }
+        for name in ["xn--mnchen-3ya.de", "a-b.com", "123.com", "x.xn--p1ai"] {
+            let r = checker
+                .guard_subdomain_claim(avail(name, true, "high"))
+                .await;
+            assert_eq!(r.verdict(), "available", "{name}");
+        }
     }
 
     #[tokio::test]

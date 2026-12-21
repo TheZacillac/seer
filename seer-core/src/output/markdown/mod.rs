@@ -229,7 +229,7 @@ impl MarkdownFormatter {
 /// table, and how the certificate's issuer compares to it.
 fn caa_body(out: &mut Vec<String>, caa: &CaaPolicy) {
     if !caa.has_policy {
-        out.push("*No CAA records (any CA may issue)*".to_string());
+        out.push(format!("*{}*", caa.absence()));
     } else {
         Bullets(out).code_opt("Found at", &caa.effective_domain);
         out.push(String::new());
@@ -250,7 +250,7 @@ fn caa_body(out: &mut Vec<String>, caa: &CaaPolicy) {
             IssuerCaaMatch::NoPolicy => "no policy — any CA permitted",
             IssuerCaaMatch::Permitted => "issuer permitted by current CAA policy",
             IssuerCaaMatch::Mismatch => "issuer not in current CAA policy (informational)",
-            IssuerCaaMatch::Indeterminate => "CAA present but no issue/issuewild tags",
+            IssuerCaaMatch::Indeterminate => caa.indeterminate_reason(),
         };
         out.push(String::new());
         Bullets(out).raw("Issuer vs CAA", rendered);

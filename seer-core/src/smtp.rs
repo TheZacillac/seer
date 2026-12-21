@@ -425,6 +425,10 @@ fn unanswered(host: &str, state: SmtpState, detail: String) -> SmtpHost {
     }
 }
 
+/// How many timeouts one host's whole conversation may take. Each read has
+/// one of its own, but a host dripping lines would otherwise chain them.
+const CONVERSATION_TIMEOUTS: u32 = 3;
+
 /// One SMTP reply: the code and the text of each line.
 struct Reply {
     code: u16,
@@ -505,7 +509,7 @@ async fn converse(
     };
     let mut reader = BufReader::new(tcp);
     let mut answer = unanswered(host, SmtpState::Failed, String::new());
-    let outcome: std::result::Result<Option<PresentedChain>, String> = async {
+    let conversation = async {
         let greeting = read_reply(&mut reader, timeout).await?;
         answer.banner = greeting.lines.first().cloned();
         if greeting.code != 220 {
@@ -536,8 +540,12 @@ async fn converse(
             .await
             .map(Some)
             .map_err(|e| e.sanitized_message())
-    }
-    .await;
+    };
+    let budget = timeout.saturating_mul(CONVERSATION_TIMEOUTS);
+    let outcome: std::result::Result<Option<PresentedChain>, String> =
+        tokio::time::timeout(budget, conversation)
+            .await
+            .unwrap_or_else(|_| Err(format!("not done after {budget:?}")));
     match outcome {
         Ok(None) => {
             answer.state = SmtpState::NoStarttls;
@@ -723,6 +731,24 @@ mod tests {
         let host = converse("chain.test", &[addr], TIMEOUT, &[]).await;
         assert_eq!(host.state, SmtpState::Failed);
         assert_eq!(host.detail.as_deref(), Some("greeting was 554"));
+    }
+
+    /// Regression: each reply line had a timeout of its own, so a host that
+    /// dripped lines held the probe for minutes.
+    #[tokio::test]
+    async fn a_dripping_host_is_bounded_by_one_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            while tcp.write_all(b"220-still here\r\n").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let started = std::time::Instant::now();
+        let host = converse("chain.test", &[addr], Duration::from_millis(300), &[]).await;
+        assert_eq!(host.state, SmtpState::Failed);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     fn tlsa(usage: u8, selector: u8, matching: u8, data: &str) -> TlsaRecord {

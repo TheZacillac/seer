@@ -87,6 +87,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server sent, not of the text decoded from them.
 - DMARC and TLS-RPT report totals saturate instead of overflowing, and
   large reports and domain lists are no longer read in quadratic time.
+- **`seer zone --ns` no longer reports every delegation as missing.** An
+  authoritative server refers a delegated name on instead of answering;
+  the referral's nameservers are now what the file is held against, and
+  glue is counted in a note instead of compared. Internationalized targets
+  compare by their ASCII form.
+- **`seer sweep` accepts Unicode labels and TLDs** (`münchen`, `рф`), which
+  it refused as invalid.
+- **Look-alikes of an internationalized brand are permutations of the name
+  as it is read**, and include its plain ASCII spellings (`munchen.de`,
+  `muenchen.de`); the `xn--` form used to be permuted.
+- **Availability never says "available" for a name no registry accepts**
+  (an underscore, `--` in the third and fourth position, an all-digit TLD):
+  the verdict is unknown, method `not_registrable`.
+- **`www.co.uk` and the like keep their `www.`**: stripping it left a bare
+  public suffix.
+- **DNSSEC: the reported DNSKEY signature is the one the chain rests on**,
+  the longest-lived by a key a DS record vouches for, not whichever expires
+  first. A leftover signature no longer reads as an expired zone.
+- **A CAA policy found above a level that could not be read** is marked
+  `lookup_failed`, its issuer comparison is indeterminate and the audit
+  check incomplete.
+- **`seer svcb` reads `Alt-Svc` from the host itself**, not from
+  wherever it redirects to, and no longer needs the page body.
+- **CSP sources such as `https://*` and `*:443` count as any origin**, for
+  scripts and for `frame-ancestors`.
+- **A certificate whose SAN extension is malformed or duplicated matches no
+  host**; the common name used to stand in for it.
+- The origin of an address is taken from the longest announced prefix, an
+  SMTP probe is bounded as a whole and not per line, and the TCP follow-up
+  to a truncated DNS answer is sent once per server.
 - **A failed lookup no longer reads as a clean audit check.**
   `dns.ns-domains` / `email.mx-domains` are incomplete when the NS or MX
   lookup failed (`DependencyReport` gains `unresolved`); `email.blocklist`

@@ -90,8 +90,10 @@ pub struct DnssecReport {
     /// `None` for an NSEC zone, an unsigned one, or a failed read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsec3: Option<Nsec3Params>,
-    /// The validity window of the DNSKEY RRset's signature that expires
-    /// first. `None` when no RRSIG was returned or the read failed.
+    /// The validity window of the DNSKEY RRset's signature the chain rests
+    /// on: of the signatures by a key a DS record vouches for (of all of
+    /// them when none is), the one that expires last, since a validator
+    /// needs only one. `None` when no RRSIG was returned or the read failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SignatureValidity>,
     /// Signing choices that still validate today but put the zone at risk
@@ -374,11 +376,11 @@ impl DnssecChecker {
             })
     }
 
-    /// The validity window of the signature over `zone`'s DNSKEY RRset that
-    /// expires first. One query with the DO bit (so the RRSIGs come back)
-    /// and the CD bit (so a validating upstream still hands over a set
-    /// whose signature has expired). `None` when nothing usable came back.
-    async fn lookup_dnskey_signature(&self, zone: &str) -> Option<SignatureValidity> {
+    /// The signatures over `zone`'s DNSKEY RRset: the signing key's tag and
+    /// the validity window of each. One query with the DO bit (so the RRSIGs
+    /// come back) and the CD bit (so a validating upstream still hands over
+    /// a set whose signature has expired). `None` when the read failed.
+    async fn lookup_dnskey_signatures(&self, zone: &str) -> Option<Vec<(u16, SignatureValidity)>> {
         let qname = Name::from_ascii(fqdn(zone)).ok()?;
         let request = self
             .transport
@@ -392,7 +394,7 @@ impl DnssecChecker {
             )
             .await
             .ok()?;
-        message
+        let signatures = message
             .answers
             .iter()
             .filter_map(|record| match &record.data {
@@ -400,14 +402,18 @@ impl DnssecChecker {
                     if sig.input().type_covered == HickoryRecordType::DNSKEY =>
                 {
                     let at = |serial: u32| jiff::Timestamp::from_second(i64::from(serial)).ok();
-                    Some(SignatureValidity {
-                        inception: at(sig.input().sig_inception.get())?,
-                        expiration: at(sig.input().sig_expiration.get())?,
-                    })
+                    Some((
+                        sig.input().key_tag,
+                        SignatureValidity {
+                            inception: at(sig.input().sig_inception.get())?,
+                            expiration: at(sig.input().sig_expiration.get())?,
+                        },
+                    ))
                 }
                 _ => None,
             })
-            .min_by_key(|validity| validity.expiration)
+            .collect();
+        Some(signatures)
     }
 
     /// Finds the apex of the zone that holds `name`.
@@ -558,14 +564,14 @@ impl DnssecChecker {
         };
         // The NSEC3 parameters and the DNSKEY signature ride along: they
         // only add advisories, so a failed or late read is simply `None`.
-        let (ds_result, dnskey_result, nsec3, signature) = tokio::join!(
+        let (ds_result, dnskey_result, nsec3, signatures) = tokio::join!(
             tokio::time::timeout_at(deadline, self.lookup_ds(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_dnskeys(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_nsec3(&zone)),
-            tokio::time::timeout_at(deadline, self.lookup_dnskey_signature(&zone)),
+            tokio::time::timeout_at(deadline, self.lookup_dnskey_signatures(&zone)),
         );
         let nsec3 = nsec3.ok().flatten();
-        let signature = signature.ok().flatten();
+        let signatures = signatures.ok().flatten().unwrap_or_default();
         let ds_result = ds_result.unwrap_or_else(|_| Err(out_of_time()));
         let dnskey_result = dnskey_result.unwrap_or_else(|_| Err(out_of_time()));
         // With neither record set read there is no evidence either way:
@@ -753,7 +759,7 @@ impl DnssecChecker {
         // Advisories on a zone that has keys; without any there is nothing
         // signed for them to describe.
         let (nsec3, signature) = if has_dnskey {
-            (nsec3, signature)
+            (nsec3, governing_signature(&signatures, &ds_info))
         } else {
             (None, None)
         };
@@ -893,6 +899,28 @@ fn deprecation_issues(ds_info: &[DsInfo], dnskey_info: &[DnskeyInfo]) -> Vec<Str
 
 /// The weak signing choices in a zone, in a fixed order. Pure.
 ///
+/// The signature the chain of trust rests on (see
+/// [`DnssecReport::signature`]). Pure.
+fn governing_signature(
+    signatures: &[(u16, SignatureValidity)],
+    ds: &[DsInfo],
+) -> Option<SignatureValidity> {
+    let vouched_for = |tag: u16| {
+        ds.iter()
+            .any(|d| d.key_tag == tag && d.matched_key && d.digest_verified)
+    };
+    let latest = |windows: &mut dyn Iterator<Item = SignatureValidity>| {
+        windows.max_by_key(|validity| validity.expiration)
+    };
+    latest(
+        &mut signatures
+            .iter()
+            .filter(|(tag, _)| vouched_for(*tag))
+            .map(|(_, validity)| *validity),
+    )
+    .or_else(|| latest(&mut signatures.iter().map(|(_, validity)| *validity)))
+}
+
 /// A signature is "expiring" with under a tenth of its validity window
 /// left. A fixed number of days would misread zones signed on the fly,
 /// whose signatures only ever live a day or two; every scheduled signer
@@ -1522,6 +1550,61 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.contains("signature expired")));
+    }
+
+    /// Regression: the signature that expires first was reported, though a
+    /// validator needs only one good signature by a key the DS vouches for.
+    /// A leftover one by another key read as an expired zone.
+    #[tokio::test]
+    async fn the_signature_reported_is_the_one_the_chain_rests_on() {
+        use crate::dns::test_support::record;
+        use hickory_resolver::proto::dnssec::rdata::{SigInput, RRSIG};
+        use hickory_resolver::proto::rr::SerialNumber;
+
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("roll.test", WireType::SOA) => MockReply::Answer(vec![soa_rdata("roll.test")]),
+            ("roll.test", WireType::DS) => {
+                MockReply::Answer(vec![ds_rdata(ds_for("roll.test", &test_key()))])
+            }
+            ("roll.test", WireType::DNSKEY) => {
+                let linked = test_key().calculate_key_tag().unwrap();
+                let sig = |key_tag: u16, inception: u32, expiration: u32| {
+                    let input = SigInput {
+                        type_covered: WireType::DNSKEY,
+                        algorithm: Algorithm::ED25519,
+                        num_labels: 2,
+                        original_ttl: 300,
+                        sig_expiration: SerialNumber::new(expiration),
+                        sig_inception: SerialNumber::new(inception),
+                        key_tag,
+                        signer_name: Name::from_ascii("roll.test.").unwrap(),
+                    };
+                    record(
+                        "roll.test.",
+                        300,
+                        RData::DNSSEC(DNSSECRData::RRSIG(RRSIG::from_sig(input, vec![0; 64]))),
+                    )
+                };
+                MockReply::Records(vec![
+                    record("roll.test.", 300, dnskey_rdata(test_key())),
+                    // Another key's, expired and far-off; then the linked
+                    // key's own old and current ones.
+                    sig(linked.wrapping_add(1), 1_590_000_000, 1_600_000_000),
+                    sig(linked.wrapping_add(1), 1_590_000_000, 4_200_000_000),
+                    sig(linked, 1_590_000_000, 1_600_000_001),
+                    sig(linked, 1_590_000_000, 4_100_000_000),
+                ])
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+
+        let report = mock_checker(port).check("roll.test").await.unwrap();
+        assert_eq!(
+            report.signature.map(|s| s.expiration.as_second()),
+            Some(4_100_000_000)
+        );
+        assert!(report.weaknesses.is_empty(), "{:?}", report.weaknesses);
     }
 
     /// A negative answer's AUTHORITY-section SOA names the apex in one step.

@@ -419,6 +419,15 @@ fn build_report(
     let mut warnings =
         derive_cert_warnings(&leaf_detail, is_valid, hostname_verified, days_until_expiry);
     let embedded_scts = embedded_sct_count(&x509);
+    if x509.subject_alternative_name().is_err() {
+        for warning in &mut warnings {
+            if warning.kind == CertWarningKind::HostnameMismatch {
+                warning.message = "Certificate's subject alternative name extension is malformed \
+                                   or duplicated, so it identifies no host"
+                    .to_string();
+            }
+        }
+    }
 
     // The chain as the server sent it, leaf first. Every verdict above comes
     // from the leaf, so an extra certificate that fails to parse is skipped

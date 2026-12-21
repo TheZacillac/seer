@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain_info::DomainInfo;
 use crate::error::{Result, SeerError};
 use crate::lookup::{LookupResult, SmartLookup};
-use crate::validation::normalize_domain;
+use crate::validation::{domain_to_ascii, normalize_domain};
 
 /// TLDs swept in one run at most: each is a registry lookup.
 pub const MAX_TLDS: usize = 100;
@@ -164,6 +164,8 @@ fn plan(label: &str, tlds: &[String]) -> Result<Plan> {
     } else {
         tlds
     };
+    // Normalization writes a Unicode label or TLD in its ASCII form.
+    let ascii_label = domain_to_ascii(&label).unwrap_or_else(|_| label.clone());
     let mut notes = Vec::new();
     let mut targets: Vec<(String, String)> = Vec::new();
     for tld in tlds {
@@ -171,9 +173,13 @@ fn plan(label: &str, tlds: &[String]) -> Result<Plan> {
         if tld.is_empty() {
             continue;
         }
-        match normalize_domain(&format!("{label}.{tld}")) {
+        let wanted = format!(
+            "{ascii_label}.{}",
+            domain_to_ascii(&tld).unwrap_or_else(|_| tld.clone())
+        );
+        match normalize_domain(&wanted) {
             // Normalization must not have changed which name is asked.
-            Ok(domain) if domain == format!("{label}.{tld}") => {
+            Ok(domain) if domain == wanted => {
                 if !targets.iter().any(|(d, _)| *d == domain) {
                     targets.push((domain, tld));
                 }
@@ -269,6 +275,22 @@ mod tests {
             ]
         );
         assert!(notes.is_empty());
+    }
+
+    /// Regression: normalization punycodes the name, and the result was
+    /// compared with the Unicode input, so every such label was refused.
+    #[test]
+    fn unicode_labels_and_tlds_are_swept_by_their_ascii_form() {
+        let swept = plan("München", &tlds(&["de", "рф"])).unwrap();
+        assert_eq!(swept.label, "münchen");
+        assert_eq!(
+            swept.targets,
+            vec![
+                ("xn--mnchen-3ya.de".to_string(), "de".to_string()),
+                ("xn--mnchen-3ya.xn--p1ai".to_string(), "рф".to_string()),
+            ]
+        );
+        assert!(swept.notes.is_empty(), "{:?}", swept.notes);
     }
 
     #[test]

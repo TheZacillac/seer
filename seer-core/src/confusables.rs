@@ -6,7 +6,8 @@
 //! brand-protection / phishing-defense capability built entirely on primitives
 //! seer already has (normalization, smart lookup, availability inference) — no
 //! new protocol code. The brand label is found with the Public Suffix List, so
-//! `example.co.uk` permutes `example`, not `co`.
+//! `example.co.uk` permutes `example`, not `co`. An internationalized label
+//! is permuted in its Unicode form, and also spelled in plain ASCII.
 //!
 //! Candidate generation is pure and unit-tested; only the registration scoring
 //! is async.
@@ -139,6 +140,61 @@ fn homoglyphs(c: char) -> &'static [&'static str] {
     }
 }
 
+/// How a non-ASCII letter is written without it: the plain letter it is
+/// read as, then a transliteration where one is customary.
+fn ascii_forms(c: char) -> &'static [&'static str] {
+    match c {
+        'ä' | 'æ' => &["a", "ae"],
+        'å' => &["a", "aa"],
+        'à' | 'á' | 'â' | 'ã' | 'ā' | 'ă' | 'ą' | 'а' | 'α' => &["a"],
+        'ç' | 'ć' | 'č' | 'с' => &["c"],
+        'ď' | 'đ' | 'ð' => &["d"],
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' | 'е' | 'ё' => &["e"],
+        'ğ' => &["g"],
+        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' | 'ı' | 'і' | 'ї' => &["i"],
+        'ł' | 'ľ' => &["l"],
+        'ñ' | 'ń' | 'ň' => &["n"],
+        'ö' | 'ø' | 'œ' => &["o", "oe"],
+        'ò' | 'ó' | 'ô' | 'õ' | 'ō' | 'ő' | 'о' | 'ο' => &["o"],
+        'р' => &["p"],
+        'ŕ' | 'ř' => &["r"],
+        'ß' => &["ss"],
+        'ś' | 'š' | 'ş' | 'ș' => &["s"],
+        'ť' | 'ţ' | 'ț' => &["t"],
+        'ü' => &["u", "ue"],
+        'ù' | 'ú' | 'û' | 'ū' | 'ů' | 'ű' | 'ų' => &["u"],
+        'х' => &["x"],
+        'ý' | 'ÿ' | 'у' => &["y"],
+        'ź' | 'ž' | 'ż' => &["z"],
+        _ => &[],
+    }
+}
+
+/// A Unicode label spelled in ASCII throughout: once with each letter's
+/// plain form and once with its transliteration. Empty for a label that is
+/// ASCII already or has a letter with no such form.
+fn ascii_spellings(chars: &[char]) -> Vec<String> {
+    if chars.iter().all(char::is_ascii) {
+        return Vec::new();
+    }
+    let spelled = |pick: fn(&'static [&'static str]) -> Option<&'static &'static str>| {
+        chars
+            .iter()
+            .map(|&c| {
+                if c.is_ascii() {
+                    Some(c.to_string())
+                } else {
+                    pick(ascii_forms(c)).map(|s| s.to_string())
+                }
+            })
+            .collect::<Option<String>>()
+    };
+    [spelled(|f| f.first()), spelled(|f| f.last())]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Whether a character is legal in an LDH (letter-digit-hyphen) DNS label.
 fn is_ldh(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
@@ -149,7 +205,7 @@ fn is_ldh(c: char) -> bool {
 /// A-label (RFC 5891 §4.2.3.1). Permuting an `xn--` label, or inserting a
 /// hyphen, otherwise yields names no registry accepts (`nx--…`, undecodable
 /// punycode).
-fn is_valid_label(label: &str) -> bool {
+pub(crate) fn is_valid_label(label: &str) -> bool {
     if label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-') {
         return false;
     }
@@ -235,6 +291,13 @@ pub fn generate_candidates(domain: &str) -> Vec<ConfusableCandidate> {
     // Rebuilds the candidate name around a permuted label, rejecting labels
     // (and names, RFC 1035's 253 octets) that are not valid in DNS.
     let with_label = |variant: &str| -> Option<String> {
+        let ascii;
+        let variant = if variant.is_ascii() {
+            variant
+        } else {
+            ascii = idna::domain_to_ascii(variant).ok()?;
+            &ascii
+        };
         let valid = is_valid_label(variant) && variant.len() + 1 + tld.len() <= 253;
         valid.then(|| format!("{variant}.{tld}"))
     };
@@ -253,7 +316,14 @@ pub fn generate_candidates(domain: &str) -> Vec<ConfusableCandidate> {
         buckets.push(bucket);
     };
 
-    let chars: Vec<char> = label.chars().collect();
+    // A brand is confused as it is read, so an A-label is permuted in its
+    // Unicode form and each variant encoded again.
+    let read_as = if label.starts_with("xn--") {
+        idna::domain_to_unicode(label).0
+    } else {
+        label.to_string()
+    };
+    let chars: Vec<char> = read_as.chars().collect();
     let join_chars = |v: Vec<char>| v.into_iter().collect::<String>();
 
     // Omission: drop each character.
@@ -314,14 +384,16 @@ pub fn generate_candidates(domain: &str) -> Vec<ConfusableCandidate> {
     }
     emit("insertion", insertions);
 
-    // Bitsquatting: flip each bit of each byte; keep valid LDH results. The
-    // label is an A-label (normalized), so every char is ASCII.
+    // Bitsquatting: flip each bit of each byte; keep valid LDH results. A
+    // memory error hits the name as it is sent, so this one permutes the
+    // A-label, whose chars are all ASCII.
     let mut bitsquats = Vec::new();
-    for (i, &c) in chars.iter().enumerate() {
+    let sent: Vec<char> = label.chars().collect();
+    for (i, &c) in sent.iter().enumerate() {
         for bit in 0..7 {
             let fc = ((c as u8) ^ (1 << bit)) as char;
             if is_ldh(fc) && fc != c {
-                let mut v = chars.clone();
+                let mut v = sent.clone();
                 v[i] = fc;
                 bitsquats.push(join_chars(v));
             }
@@ -330,7 +402,7 @@ pub fn generate_candidates(domain: &str) -> Vec<ConfusableCandidate> {
     emit("bitsquat", bitsquats);
 
     // Homoglyph substitution.
-    let mut glyphs = Vec::new();
+    let mut glyphs = ascii_spellings(&chars);
     for (i, &c) in chars.iter().enumerate() {
         for &sub_str in homoglyphs(c) {
             let mut variant = String::new();
@@ -557,6 +629,31 @@ mod tests {
         assert!(d.contains(&"example.net"), "tld-swap missing");
         // Homoglyph e -> 3.
         assert!(d.contains(&"3xample.com"), "homoglyph missing");
+    }
+
+    /// Regression: the punycode spelling was permuted, giving names that
+    /// look nothing like the brand, and the plain ASCII one was missing.
+    #[test]
+    fn a_unicode_brand_is_permuted_as_it_is_read() {
+        let cands = generate_candidates("münchen.de");
+        let d = domains(&cands);
+        for want in [
+            "münchen.net",
+            "munchen.de",
+            "muenchen.de",
+            "mnchen.de",
+            "müchen.de",
+            "müncchen.de",
+        ] {
+            let ascii = idna::domain_to_ascii(want).unwrap();
+            assert!(d.contains(&ascii.as_str()), "{want} missing");
+        }
+        assert!(!d
+            .iter()
+            .any(|c| c.contains("n--mnchen") && !c.starts_with("xn--")));
+        assert!(d.iter().all(|c| c.is_ascii()));
+        assert!(cands.len() <= MAX_CANDIDATES);
+        assert!(!d.contains(&"xn--mnchen-3ya.de"));
     }
 
     #[test]

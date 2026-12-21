@@ -139,11 +139,7 @@ impl HumanFormatter {
         let mut rows = block.section("CAA Policy");
 
         if !caa.has_policy {
-            let line = format!(
-                "{}{}",
-                rows.indent,
-                self.value("No CAA records (any CA may issue)")
-            );
+            let line = format!("{}{}", rows.indent, self.value(caa.absence()));
             rows.push(line);
         } else {
             rows.opt("Found at", &caa.effective_domain);
@@ -165,9 +161,7 @@ impl HumanFormatter {
                 IssuerCaaMatch::Permitted => self.success("issuer permitted by current CAA policy"),
                 IssuerCaaMatch::Mismatch => self
                     .warning("issuer not in current CAA policy (informational — see note below)"),
-                IssuerCaaMatch::Indeterminate => {
-                    self.warning("CAA present but no issue/issuewild tags")
-                }
+                IssuerCaaMatch::Indeterminate => self.warning(caa.indeterminate_reason()),
             };
             rows.kv("Issuer vs CAA", rendered);
         }

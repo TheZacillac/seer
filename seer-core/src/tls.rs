@@ -235,10 +235,15 @@ fn describe_failure(e: &std::io::Error) -> String {
 /// cert issued for other hosts. The subject CN is a legacy fallback consulted
 /// only when there is no DNS-ID — an iPAddress SAN is not one.
 ///
+/// A SAN extension that cannot be read (malformed, or there twice) matches
+/// nothing: it is not the absence the fallback is for.
+///
 /// An IP-literal `host` matches only an equal iPAddress SAN: never a dNSName
 /// (not even one spelled as that IP), never a wildcard, and never the CN.
 pub(crate) fn cert_matches_host(cert: &X509Certificate<'_>, host: &str) -> bool {
-    let san = cert.subject_alternative_name().ok().flatten();
+    let Ok(san) = cert.subject_alternative_name() else {
+        return false;
+    };
     let sans = san
         .as_ref()
         .map(|san| san.value.general_names.as_slice())
@@ -268,9 +273,12 @@ pub(crate) fn cert_matches_host(cert: &X509Certificate<'_>, host: &str) -> bool 
 }
 
 /// Whether `cert` names a wildcard (`*.example.com`) among its DNS-IDs — or,
-/// with none, in its CN — which is what makes CAA `issuewild` govern it.
+/// with none, in its CN — which is what makes CAA `issuewild` govern it. A
+/// SAN extension that cannot be read names none.
 pub(crate) fn cert_names_wildcard(cert: &X509Certificate<'_>) -> bool {
-    let san = cert.subject_alternative_name().ok().flatten();
+    let Ok(san) = cert.subject_alternative_name() else {
+        return false;
+    };
     let dns_ids: Vec<&str> = san
         .iter()
         .flat_map(|san| &san.value.general_names)
@@ -351,6 +359,9 @@ pub(crate) mod test_support {
     pub const CN_VICTIM_SAN_OTHER: &str = "MIIBoDCCAUegAwIBAgIUdStRrtt0ycIGUV74700+xRrFcJ0wCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOdmljdGltLmV4YW1wbGUwHhcNMjYwOTIyMTcwMzA4WhcNMzYwOTE5MTcwMzA4WjAZMRcwFQYDVQQDDA52aWN0aW0uZXhhbXBsZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJPCvcjh/aeA2qb1taFaBCxI/ue4srU8jUNjjvQW9IKMqdsUluEGjW7fcYSa8w/79MWZ/naVmgZKQs/eSXCU/AWjbTBrMB0GA1UdDgQWBBSG5So71BSr3DZri66kQaPKzWbjNDAfBgNVHSMEGDAWgBSG5So71BSr3DZri66kQaPKzWbjNDAPBgNVHRMBAf8EBTADAQH/MBgGA1UdEQQRMA+CDW90aGVyLmV4YW1wbGUwCgYIKoZIzj0EAwIDRwAwRAIgEnAMNQMytsawL+CuV7N9z/ftwHVzdFunp+oG7QjIou4CIHsf9vyIXQUPs5iBrhprcRiwyuZQWy0mZyRdavp4Kgbh";
     /// Self-signed `CN=victim.example`, no SAN extension.
     pub const CN_VICTIM_NO_SAN: &str = "MIIBhzCCAS2gAwIBAgIUeGkzmcc68l5FOH5NOBgS3Ybcg4gwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOdmljdGltLmV4YW1wbGUwHhcNMjYwOTIyMTcwMzA4WhcNMzYwOTE5MTcwMzA4WjAZMRcwFQYDVQQDDA52aWN0aW0uZXhhbXBsZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABC6rgHiHBhd3vxpcRHm7VH2YgCybc0Bl4ewS1lMjdtM5+R+pX/STje36olq5IDx9AEJfxtdRMvtiWp9jfb5vdB6jUzBRMB0GA1UdDgQWBBS5JfZqENT0bfsAazBNLiAVb77UdzAfBgNVHSMEGDAWgBS5JfZqENT0bfsAazBNLiAVb77UdzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIQD5zMnpSHSVr3vSmZM0vh0R345Rg3wc+OgeZwmsDxDJQQIgBNJ0CS0bpChCAQls0oFZUPD6u7iX7uBOD/QRPZ2Ub1k=";
+    /// Self-signed `CN=victim.example.test` whose SAN extension is not a
+    /// list of names (`-addext "2.5.29.17=DER:0403616263"`).
+    pub const CN_VICTIM_SAN_GARBLED: &str = "MIIBbjCCARWgAwIBAgIUDK0B5SSiVFxue8DRjOHYsOVgu18wCgYIKoZIzj0EAwIwHjEcMBoGA1UEAwwTdmljdGltLmV4YW1wbGUudGVzdDAgFw0yNjEyMjEyMDM0MzlaGA8yMTI2MTEyNzIwMzQzOVowHjEcMBoGA1UEAwwTdmljdGltLmV4YW1wbGUudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLUEptb1Z9YCYZOUe++GvKUBFTkNGW4YBxT8hGceSTaqtrDQfqIBM3M7KTt4VhdZGCi3txM+BLTbsZibH+6b6V2jLzAtMAwGA1UdEQQFBANhYmMwHQYDVR0OBBYEFLMANT9zZooG99bN/ihF60Nu1qtSMAoGCCqGSM49BAMCA0cAMEQCIDHWHohzSKkvxTOl3kwakZ2a2vhvRn0Yu5jbzNALKGnfAiBkjdcIoY0J2wQ/iOhej18B3LqIRQ4EKsEPHU+NG2w+/w==";
     /// Self-signed `CN=victim.example`, SAN `IP:203.0.113.7` only.
     pub const CN_VICTIM_SAN_IP: &str = "MIIBmTCCAUCgAwIBAgIUNLKX5hfp150WybxH1TK4/buhJpkwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOdmljdGltLmV4YW1wbGUwIBcNMjYwOTIzMDAxNzA0WhgPMjEyNjA4MzAwMDE3MDRaMBkxFzAVBgNVBAMMDnZpY3RpbS5leGFtcGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE34KvRRWyPfrfW30NuPRHBL/o0xYniAlVPTcjaEbsksvvSTPk0uPM2FA9GSrD8YQa+BqxdfCjZ3vMARvA95A9e6NkMGIwHQYDVR0OBBYEFCUaB8nqqyd/yXM9pZGqBITswjqTMB8GA1UdIwQYMBaAFCUaB8nqqyd/yXM9pZGqBITswjqTMA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0RBAgwBocEywBxBzAKBggqhkjOPQQDAgNHADBEAiBpAbhxdLJCQWa6M9mMTKL+iXYo1FMxb0BZYOTngYts5wIgIDTiVbjBH69Uozws5X7IxMhoeF7dNXNaSzo+Fnd2zEM=";
     /// Self-signed `CN=ip-san.test`, SAN `DNS:203.0.113.7` — an IP spelled as
@@ -484,6 +495,9 @@ mod tests {
         assert!(matches(CN_VICTIM_SAN_IP, "victim.example"));
         assert!(matches(CN_VICTIM_SAN_IP, "203.0.113.7"));
         assert!(!matches(CN_VICTIM_SAN_IP, "203.0.113.8"));
+        // Regression: a SAN that cannot be read is not "no SAN", so the CN
+        // must not stand in for it.
+        assert!(!matches(CN_VICTIM_SAN_GARBLED, "victim.example.test"));
     }
 
     #[test]

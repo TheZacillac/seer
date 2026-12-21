@@ -51,7 +51,7 @@ impl CaaRecord {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum IssuerCaaMatch {
-    /// No CAA records exist (any CA may issue per default).
+    /// No CAA records exist (any CA may issue by default).
     NoPolicy,
     /// CAA records exist and at least one value of the tag governing the
     /// certificate (`issue`, or `issuewild` for a wildcard — RFC 8659 §4.3)
@@ -62,7 +62,8 @@ pub enum IssuerCaaMatch {
     Mismatch,
     /// CAA records exist but none governs the certificate (only `iodef` /
     /// unknown tags, or only `issuewild` for a non-wildcard certificate) — no
-    /// authoritative answer about issuance.
+    /// authoritative answer about issuance. Also when a level nearer the
+    /// host could not be read (`lookup_failed`), which may override these.
     Indeterminate,
 }
 
@@ -93,8 +94,10 @@ pub struct CaaPolicy {
     /// `issuewild` inherits `issue`, which is NOT a gap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wildcard_note: Option<String>,
-    /// True when no policy was found AND at least one level of the tree walk
-    /// failed to resolve — the absence is then unknown, not established.
+    /// True when at least one level of the tree walk failed to resolve
+    /// before the walk ended. With no policy, its absence is then unknown,
+    /// not established; with one, it is a parent's, and the level that could
+    /// not be read may have a policy of its own that replaces it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lookup_failed: bool,
     /// Informational note about CAA semantics. Always populated.
@@ -102,6 +105,26 @@ pub struct CaaPolicy {
 }
 
 impl CaaPolicy {
+    /// What reports say in place of the records when there are none.
+    #[cfg(feature = "cli")]
+    pub(crate) fn absence(&self) -> &'static str {
+        if self.lookup_failed {
+            "CAA lookup failed (policy unknown)"
+        } else {
+            "No CAA records (any CA may issue)"
+        }
+    }
+
+    /// Why the issuer comparison is [`IssuerCaaMatch::Indeterminate`].
+    #[cfg(feature = "cli")]
+    pub(crate) fn indeterminate_reason(&self) -> &'static str {
+        if self.lookup_failed {
+            "unknown \u{2014} a CAA lookup failed, so a policy closer to this host may apply"
+        } else {
+            "CAA present but no issue/issuewild tags"
+        }
+    }
+
     /// Empty policy — used when no CAA records were found anywhere in the tree.
     pub fn empty() -> Self {
         Self {
@@ -191,9 +214,10 @@ pub(crate) const CAA_WALK_BUDGET_TIMEOUTS: u32 = 3;
 /// policy, so `www.` is kept (it can carry its own records). `nameserver`
 /// is an optional nameserver spec, as for [`DnsResolver::resolve`].
 ///
-/// Errors only on invalid input. A resolver error yields
-/// [`CaaPolicy::empty`] with `lookup_failed` set — CAA is advisory, so a CAA
-/// query that did not return never fails a higher-level check.
+/// Errors only on invalid input. A resolver error sets `lookup_failed` on
+/// whatever the rest of the climb finds ([`CaaPolicy::empty`] if nothing) —
+/// CAA is advisory, so a CAA query that did not return never fails a
+/// higher-level check.
 ///
 /// The whole climb shares one deadline (`CAA_WALK_BUDGET_TIMEOUTS` resolver
 /// timeouts): each level is bounded on its own, but a silent resolver would
@@ -232,7 +256,10 @@ pub async fn lookup_caa(
                     .collect();
 
                 if !caa.is_empty() {
-                    return Ok(CaaPolicy::from_records(caa, current));
+                    return Ok(CaaPolicy {
+                        lookup_failed: failed,
+                        ..CaaPolicy::from_records(caa, current)
+                    });
                 }
             }
             Ok(_) => {}
@@ -260,6 +287,11 @@ pub async fn lookup_caa(
 /// issuance — falling back to `issue` when the policy has no `issuewild` —
 /// and is ignored for every other name, which `issue` alone governs.
 pub fn classify_issuer(issuer: &str, policy: &CaaPolicy, wildcard: bool) -> IssuerCaaMatch {
+    // A level nearer the host could not be read, so what the rest of the
+    // climb found (or did not) may not be what governs it.
+    if policy.lookup_failed {
+        return IssuerCaaMatch::Indeterminate;
+    }
     if !policy.has_policy {
         return IssuerCaaMatch::NoPolicy;
     }
@@ -808,6 +840,31 @@ mod tests {
             .unwrap();
         assert!(!policy.has_policy);
         assert!(policy.lookup_failed, "{policy:?}");
+    }
+
+    /// Regression: the parent's policy was reported as the host's own with
+    /// nothing said about the level that could not be read.
+    #[tokio::test]
+    async fn a_parent_policy_behind_a_failed_level_is_flagged() {
+        use hickory_resolver::proto::rr::{rdata::CAA, RData};
+        let port = spawn_mock_dns_fn(|qname, _| match qname {
+            "www.caa.test" => MockReply::Rcode(ResponseCode::ServFail),
+            _ => MockReply::Answer(vec![RData::CAA(CAA::new_issue(
+                false,
+                Some(crate::dns::test_support::fq_name("digicert.com")),
+                vec![],
+            ))]),
+        })
+        .await;
+        let policy = lookup_caa(&mock_dns_resolver_default(port), "www.caa.test", None)
+            .await
+            .unwrap();
+        assert!(policy.has_policy);
+        assert!(policy.lookup_failed, "{policy:?}");
+        assert_eq!(
+            classify_issuer("CN=R3, O=Let's Encrypt", &policy, false),
+            IssuerCaaMatch::Indeterminate
+        );
     }
 
     #[tokio::test]
