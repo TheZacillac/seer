@@ -11,9 +11,7 @@ from seer_api import _run, streaming
 
 def test_stream_bulk_caps_concurrent_jobs(monkeypatch):
     # Force a single concurrent slot and a fresh per-loop semaphore.
-    monkeypatch.setattr(_run, "_MAX_CONCURRENT_BULK", 1, raising=False)
-    monkeypatch.setattr(_run, "_bulk_semaphore", None, raising=False)
-    monkeypatch.setattr(_run, "_bulk_semaphore_loop", None, raising=False)
+    monkeypatch.setattr(_run, "_BULK", _run.JobCap("bulk", 1))
 
     release = threading.Event()
     first_started = threading.Event()

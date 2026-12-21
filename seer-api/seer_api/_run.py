@@ -1,8 +1,9 @@
 """Helpers for dispatching blocking seer calls from async handlers.
 
 Every FastAPI route and MCP tool that calls into the PyO3 bindings uses
-``run_seer`` (a bulk job: ``run_bulk``) so the call runs on the bounded
-dispatch pool rather than pinning the event loop thread. A request makes ONE
+``run_seer`` (a bulk job: ``run_bulk``; an audit, DNS trace or Certificate
+Transparency search: ``run_heavy``) so the call runs on the bounded dispatch
+pool rather than pinning the event loop thread. A request makes ONE
 dispatch: its SSRF pre-check runs in the same call (``ssrf.guarded``), so the
 check and the work share one thread and one ``SEER_REQUEST_TIMEOUT`` budget.
 Pure-data bindings (``all_tlds``, ``record_types``) are called directly instead.
@@ -15,9 +16,12 @@ subdomain classification, which walk up to thousands of hosts in one call)
 first takes a slot from one shared cap,
 ``SEER_MAX_CONCURRENT_BULK``, kept below the pool size: a client staying
 inside its rate limits cannot pin every thread with batches and stall the
-single-domain routes. There is no separate pool per operation class: every
-job is a bounded core call, and the deadline below frees the client even when
-a job holds its thread for its full core timeout.
+single-domain routes. The single calls that hold a thread longest (an audit
+runs for up to a minute) take a slot from a cap of their own, the size of
+seer-server's heavy pool, so batches and audits cannot starve each other
+either. The two caps together leave at least one thread for everything else.
+The deadline below frees the client, not the thread: a running job cannot be
+cancelled.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, TypeVar
 
+from ._contract import HEAVY_SLOTS
 from ._env import env_int
 from .errors import ServerBusy
 
@@ -44,9 +49,9 @@ logger = logging.getLogger("seer_api")
 # per pending lookup, each holding a Tokio runtime handle, ballooning
 # memory and contention. Bound it at ``SEER_DISPATCH_THREADS`` (default 50,
 # matching the bulk-concurrency cap) so a malicious traffic pattern can't
-# drive thread-count growth at will. At least 2: one for bulk jobs, one kept
-# for everything else (see `_bulk_cap`).
-_DISPATCH_THREADS = env_int("SEER_DISPATCH_THREADS", 50, min_value=2)
+# drive thread-count growth at will. At least 3: one for bulk jobs, one for
+# heavy ones, one kept for everything else (see `_bulk_cap`, `_heavy_cap`).
+_DISPATCH_THREADS = env_int("SEER_DISPATCH_THREADS", 50, min_value=3)
 _DISPATCH_EXECUTOR = ThreadPoolExecutor(
     max_workers=_DISPATCH_THREADS, thread_name_prefix="seer-dispatch"
 )
@@ -64,8 +69,8 @@ def _bulk_cap(dispatch_threads: int) -> int:
 
     ``SEER_MAX_CONCURRENT_BULK``, falling back to ``SEER_MAX_CONCURRENT_STREAMS``
     (its name from when only SSE streams were capped), default 8. Clamped to
-    ``dispatch_threads - 1`` so a saturated cap always leaves the single-domain
-    routes a thread.
+    ``dispatch_threads - 2`` so a saturated cap always leaves a thread for the
+    heavy calls and one for everything else.
     """
     name = (
         "SEER_MAX_CONCURRENT_BULK"
@@ -73,11 +78,11 @@ def _bulk_cap(dispatch_threads: int) -> int:
         else "SEER_MAX_CONCURRENT_STREAMS"
     )
     configured = env_int(name, 8, min_value=1)
-    cap = min(configured, dispatch_threads - 1)
+    cap = min(configured, dispatch_threads - 2)
     if cap < configured:
         logger.warning(
-            "%s=%d leaves no dispatch thread for single-domain requests; "
-            "using %d (SEER_DISPATCH_THREADS=%d minus one)",
+            "%s=%d leaves too few dispatch threads for single-domain requests; "
+            "using %d (SEER_DISPATCH_THREADS=%d minus two)",
             name,
             configured,
             cap,
@@ -86,23 +91,38 @@ def _bulk_cap(dispatch_threads: int) -> int:
     return cap
 
 
-_MAX_CONCURRENT_BULK = _bulk_cap(_DISPATCH_THREADS)
-_bulk_semaphore: asyncio.Semaphore | None = None
-_bulk_semaphore_loop: asyncio.AbstractEventLoop | None = None
+def _heavy_cap(dispatch_threads: int, bulk_cap: int) -> int:
+    """Concurrent heavy calls allowed per worker process: seer-core's
+    ``contract::HEAVY_SLOTS``, or what the bulk cap leaves of the pool less
+    the one thread kept for everything else."""
+    return max(1, min(HEAVY_SLOTS, dispatch_threads - bulk_cap - 1))
 
 
-def _bulk_slots() -> asyncio.Semaphore:
-    """The per-event-loop bulk-slot semaphore, created lazily.
+class JobCap:
+    """A cap on the jobs of one kind running at once in this process."""
 
-    Built inside the running loop (not at import) so it binds to the correct
-    loop, and rebuilt if the running loop changes (e.g. across test loops).
-    """
-    global _bulk_semaphore, _bulk_semaphore_loop
-    loop = asyncio.get_running_loop()
-    if _bulk_semaphore is None or _bulk_semaphore_loop is not loop:
-        _bulk_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_BULK)
-        _bulk_semaphore_loop = loop
-    return _bulk_semaphore
+    def __init__(self, kind: str, limit: int) -> None:
+        self.kind = kind
+        self.limit = limit
+        self._semaphore: asyncio.Semaphore | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def slots(self) -> asyncio.Semaphore:
+        """The per-event-loop semaphore, created lazily.
+
+        Built inside the running loop (not at import) so it binds to the
+        correct loop, and rebuilt if the running loop changes (e.g. across
+        test loops).
+        """
+        loop = asyncio.get_running_loop()
+        if self._semaphore is None or self._loop is not loop:
+            self._semaphore = asyncio.Semaphore(self.limit)
+            self._loop = loop
+        return self._semaphore
+
+
+_BULK = JobCap("bulk", _bulk_cap(_DISPATCH_THREADS))
+_HEAVY = JobCap("heavy", _heavy_cap(_DISPATCH_THREADS, _BULK.limit))
 
 
 class Deadline:
@@ -147,14 +167,17 @@ async def run_seer(fn: Callable[..., Any], *args: Any) -> Any:
     requests while the lookup is in flight.
 
     Bounded by a fresh :class:`Deadline` when ``SEER_REQUEST_TIMEOUT`` is set.
-    A bulk binding goes through :func:`run_bulk` instead.
+    A bulk binding goes through :func:`run_bulk` instead, and one that holds
+    its thread for long through :func:`run_heavy`.
     """
     loop = asyncio.get_running_loop()
     return await Deadline().bound(loop.run_in_executor(_DISPATCH_EXECUTOR, fn, *args))
 
 
-async def dispatch_bulk(deadline: Deadline, call: Callable[[], T]) -> asyncio.Future[T]:
-    """Take a bulk slot, then start ``call()`` on the dispatch pool.
+async def _dispatch_capped(
+    cap: JobCap, deadline: Deadline, call: Callable[[], T]
+) -> asyncio.Future[T]:
+    """Take one of ``cap``'s slots, then start ``call()`` on the dispatch pool.
 
     Waiting for the slot is bounded by ``deadline``; running out of it there
     raises :class:`ServerBusy` (HTTP 503) — nothing has started, so the client
@@ -166,12 +189,12 @@ async def dispatch_bulk(deadline: Deadline, call: Callable[[], T]) -> asyncio.Fu
     job cannot be cancelled, and it holds its thread until it ends.
     """
     loop = asyncio.get_running_loop()
-    slots = _bulk_slots()
+    slots = cap.slots()
     try:
         await deadline.bound(slots.acquire())
     except TimeoutError:
         raise ServerBusy(
-            f"server busy: all {_MAX_CONCURRENT_BULK} bulk job slots are in use; "
+            f"server busy: all {cap.limit} {cap.kind} job slots are in use; "
             "retry later"
         ) from None
 
@@ -190,12 +213,29 @@ async def dispatch_bulk(deadline: Deadline, call: Callable[[], T]) -> asyncio.Fu
     return asyncio.wrap_future(job, loop=loop)
 
 
+async def dispatch_bulk(deadline: Deadline, call: Callable[[], T]) -> asyncio.Future[T]:
+    """:func:`_dispatch_capped` under the bulk cap, for a caller that reads
+    the job's progress while it runs (``streaming.py``)."""
+    return await _dispatch_capped(_BULK, deadline, call)
+
+
+async def _run_capped(cap: JobCap, fn: Callable[..., T], *args: Any) -> T:
+    deadline = Deadline()
+    job = await _dispatch_capped(cap, deadline, functools.partial(fn, *args))
+    return await deadline.bound(job)
+
+
 async def run_bulk(fn: Callable[..., T], *args: Any) -> T:
     """:func:`run_seer` for a bulk binding: the job takes a bulk slot first.
 
     One :class:`Deadline` covers the wait for a slot (:class:`ServerBusy`
     when it runs out) and the job (``TimeoutError``).
     """
-    deadline = Deadline()
-    job = await dispatch_bulk(deadline, functools.partial(fn, *args))
-    return await deadline.bound(job)
+    return await _run_capped(_BULK, fn, *args)
+
+
+async def run_heavy(fn: Callable[..., T], *args: Any) -> T:
+    """:func:`run_bulk`, for a single-domain call that holds its thread for
+    long (audit, DNS trace, Certificate Transparency search): the slot comes
+    from the heavy cap, shared by REST and MCP."""
+    return await _run_capped(_HEAVY, fn, *args)

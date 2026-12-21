@@ -40,7 +40,7 @@ pub struct FindingKey {
     /// How severe it was: a finding that has since become more severe is new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
-    /// The parts of the host that had it ([`Finding::subjects`]): one more
+    /// The parts of the host that had it (the finding's `subjects`): one more
     /// affected mail host is new.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub subjects: BTreeSet<String>,

@@ -94,9 +94,7 @@ def test_precheck_and_work_share_one_deadline(monkeypatch, client):
 
 @pytest.fixture
 def one_stream_slot(monkeypatch):
-    monkeypatch.setattr(_run, "_MAX_CONCURRENT_BULK", 1, raising=False)
-    monkeypatch.setattr(_run, "_bulk_semaphore", None, raising=False)
-    monkeypatch.setattr(_run, "_bulk_semaphore_loop", None, raising=False)
+    monkeypatch.setattr(_run, "_BULK", _run.JobCap("bulk", 1))
 
 
 def test_stream_wait_for_a_slot_is_bounded(monkeypatch, one_stream_slot):

@@ -169,6 +169,8 @@ def _install_seer_stub() -> None:
             "tld_token_pattern": r"^\.?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
             "concurrency_default": 10,
             "concurrency_max": 50,
+            "bulk_domains_max": 100,
+            "heavy_slots": 8,
             "rate_limits": {"light": 60, "standard": 30, "moderate": 20, "heavy": 5},
         }
 

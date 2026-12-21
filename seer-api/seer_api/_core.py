@@ -39,6 +39,8 @@ _CONTRACT_KEYS = (
     "message_max_length",
     "tld_token_pattern",
     "concurrency_max",
+    "bulk_domains_max",
+    "heavy_slots",
     "rate_limits",
 )
 

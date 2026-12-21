@@ -486,7 +486,9 @@ steps:
 ```
 
 Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
-(the Seer release to install: a tag, or `latest`). Outputs: `sarif-file`, `passed`.
+(the Seer release to install: a tag, or `latest`). Used at a release tag, the
+action installs that same release. Used at a branch or a commit it installs
+the latest one, so set `version` as well when you pin a commit. Outputs: `sarif-file`, `passed`.
 It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
@@ -1047,8 +1049,8 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `SEER_RATE_LIMIT` | Per-client limit for the MCP endpoint (`POST /mcp`) as `<count>/<period>`; `;`-separated limits are all enforced. REST routes keep their own fixed limits | `30/minute` |
 | `SEER_RATE_LIMIT_STORAGE` | Rate-limit storage URI (e.g. `redis://host:6379`); blank counts as unset | `memory://` |
 | `SEER_REQUEST_TIMEOUT` | Per-request deadline (seconds) covering the SSRF pre-check, the core call and bulk jobs (slot wait included); on expiry the client gets a 504 (a stream: an `error` event), or a 503 when it was still waiting for a bulk slot. `0` disables (a bulk job then waits for a slot as long as it takes) | `0` |
-| `SEER_DISPATCH_THREADS` | Max threads in the pool running blocking core calls (REST + `/mcp`); at least `2` | `50` |
-| `SEER_MAX_CONCURRENT_BULK` | Max in-flight bulk jobs per worker process, shared by every `/bulk` and `/bulk/stream` route and the MCP `seer_bulk_*` tools; clamped to `SEER_DISPATCH_THREADS` − 1 so single-domain requests always keep a thread. `SEER_MAX_CONCURRENT_STREAMS` (its old, streams-only name) is still read when this is unset | `8` |
+| `SEER_DISPATCH_THREADS` | Max threads in the pool running blocking core calls (REST + `/mcp`); at least `3` | `50` |
+| `SEER_MAX_CONCURRENT_BULK` | Max in-flight bulk jobs per worker process, shared by every `/bulk` and `/bulk/stream` route and the MCP `seer_bulk_*` tools; clamped to `SEER_DISPATCH_THREADS` − 2 so single-domain requests always keep a thread. `SEER_MAX_CONCURRENT_STREAMS` (its old, streams-only name) is still read when this is unset | `8` |
 | `SEER_MAX_CONCURRENT_STREAMS` | Former name of `SEER_MAX_CONCURRENT_BULK`; still read when that is unset | — |
 | `SEER_TRUST_PROXY` | Trust `X-Forwarded-For` from `SEER_TRUSTED_PROXY_IPS` | `false` |
 | `SEER_TRUSTED_PROXY_IPS` | Comma-separated IPs allowed to set `X-Forwarded-For` (compared in canonical form: `::ffff:10.0.0.1` is `10.0.0.1`) | — |

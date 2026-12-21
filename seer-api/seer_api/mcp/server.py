@@ -57,7 +57,7 @@ from .._contract import (
     TLD_TOKEN_RE,
 )
 from .._env import rate_limit_storage_uri
-from .._run import run_bulk, run_seer
+from .._run import run_bulk, run_heavy, run_seer
 from ..errors import ServerBusy, clean_message
 from ..ssrf import guarded
 from ._drain import drain_grace, drain_on_eof
@@ -285,7 +285,7 @@ async def _audit(arguments: dict[str, Any]) -> Any:
     fmt = arguments.get("format", "json")
     if fmt not in ("json", "sarif", "junit"):
         raise ValueError("'format' must be json, sarif or junit")
-    return await run_seer(
+    return await run_heavy(
         seer.audit,
         domain,
         _check_list(arguments, "only"),
@@ -299,13 +299,13 @@ async def _audit(arguments: dict[str, Any]) -> Any:
 _MAX_AUDIT_CHECKS = 64
 
 
-def _typed(binding: str) -> Handler:
+def _typed(binding: str, dispatch: Callable[..., Awaitable[Any]] = run_seer) -> Handler:
     """``seer.<binding>(domain, record_type)``: one name, one record type."""
 
     async def run(arguments: dict[str, Any]) -> Any:
         domain = _require_str(arguments, "domain")
         record_type = _require_record_type(arguments)
-        return await run_seer(getattr(seer, binding), domain, record_type)
+        return await dispatch(getattr(seer, binding), domain, record_type)
 
     return run
 
@@ -389,7 +389,7 @@ async def _subdomains(arguments: dict[str, Any]) -> Any:
     if resolve:
         concurrency = _get_concurrency(arguments, default=10)
         return await run_bulk(seer.subdomains_classify, domain, concurrency)
-    return await run_seer(seer.subdomains, domain)
+    return await run_heavy(seer.subdomains, domain)
 
 
 async def _dns_compare(arguments: dict[str, Any]) -> Any:
@@ -660,7 +660,7 @@ _TOOLS: dict[str, _Tool] = {
             domain=_string("Name to trace (e.g., 'www.example.com')"),
             record_type=_RECORD_TYPE,
         ),
-        _typed("dns_trace"),
+        _typed("dns_trace", run_heavy),
         HEAVY_LIMIT,
     ),
     "seer_propagation": _Tool(

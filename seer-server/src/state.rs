@@ -9,7 +9,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use seer_core::contract::CostClass;
+use seer_core::contract::{CostClass, HEAVY_SLOTS};
 use seer_core::dns::{DelegationChecker, PropagationChecker};
 use seer_core::{
     Auditor, AvailabilityChecker, DnsComparator, DnsResolver, DnsTracer, DnssecChecker,
@@ -95,10 +95,6 @@ impl Clients {
         }
     }
 }
-
-/// Most heavy fan-outs (audit, trace, takeover and the like) at once,
-/// mirroring seer-api's bulk cap.
-const HEAVY_SLOTS: usize = 8;
 
 /// Slots for lookups in flight.
 ///

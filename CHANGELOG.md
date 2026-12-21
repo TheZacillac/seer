@@ -58,6 +58,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`seer portfolio` exits 1 when a domain is not registered or could not
   be looked up**, not only for expiry: a dropped domain is the worst case
   the command exists to catch.
+- **seer-api caps audits, DNS traces and plain `subdomains` searches at 8 at
+  once per worker**, apart from bulk jobs and across REST and MCP. Each can
+  hold a dispatch thread for up to a minute, so a few callers could take
+  the whole pool. Past the cap they wait, and with `SEER_REQUEST_TIMEOUT`
+  set answer 503. `SEER_DISPATCH_THREADS` is now at least 3, and
+  `SEER_MAX_CONCURRENT_BULK` is clamped to two below it.
+- **The GitHub Action installs the release it is pinned to**: at
+  `TheZacillac/seer@vX.Y.Z` it now runs that version instead of the latest.
+  At a branch or a commit it still installs the latest; set `version` to
+  choose.
+- `seer.contract()` (Python) carries `bulk_domains_max` and `heavy_slots`,
+  which the bindings, seer-api and seer-server now share.
+- CI and publish workflows pin third-party actions to commits and run with
+  a read-only token.
 - **seer-server limits one client to 128 open connections**
   (`[server] max_connections_per_client`); trusted proxies and loopback are
   not counted.
@@ -145,6 +159,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unchecked`); and `email.bimi` is incomplete, not "not applicable", when
   the DMARC or MX lookup failed. The dependency check now runs its NS and
   MX lookups together.
+- **The GitHub Action uploads a SARIF file written outside the workspace**
+  (`${{ runner.temp }}`), which it skipped without a word, and warns when
+  there is none.
 - **seer-server: a client that stops reading no longer keeps its
   connection for ever.** Only requests were timed, so enough unread
   responses held every connection. One that takes none of a response for

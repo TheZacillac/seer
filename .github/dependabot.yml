@@ -46,11 +46,11 @@ updates:
       github-actions:
         patterns: ["*"]
     ignore:
-      # `dtolnay/rust-toolchain@<ver>` overloads the action ref to mean the Rust
-      # TOOLCHAIN (e.g. `@1.88.0` is the MSRV pin, `@stable` is stable), not the
-      # action's own version. Dependabot misreads it and would "bump" the pin to
-      # a newer Rust tag, silently changing what the MSRV job verifies. Pin Rust
-      # versions by editing the ref directly.
+      # `dtolnay/rust-toolchain` tags its refs by Rust TOOLCHAIN (`@1.88.0`,
+      # `@stable`), not by the action's own version, so Dependabot would "bump"
+      # the pin to a commit that installs another toolchain. The workflows pin a
+      # commit of its `master` branch and name the toolchain in `with:`; to
+      # update it, take a newer commit from that branch by hand.
       - dependency-name: "dtolnay/rust-toolchain"
 
   # seer-api (FastAPI + MCP): PEP 621 pyproject.toml managed with pip/hatchling.

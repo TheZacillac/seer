@@ -70,7 +70,7 @@ in `seer-core`. The other four parse input, call core and present results.
   also goes in the `#[pymodule_export]` list and in
   `python/seer/__init__.py` + `__all__`.
 - `seer-api/seer_api/` — `main.py` (auth, middleware, startup checks),
-  `_run.py` (`run_seer` dispatch + deadline, the shared bulk-job cap), `_core.py` (seer-core's contract, loaded once),
+  `_run.py` (`run_seer` dispatch + deadline, the bulk-job and heavy-call caps), `_core.py` (seer-core's contract, loaded once),
   `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
   `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in
   `mcp/ui/`).
@@ -283,8 +283,8 @@ step). The tables:
 | MCP Apps views | `_UI_RESOURCES` in `seer-api/seer_api/mcp/server.py` (bound with `_Tool.ui`) |
 | seer-server routes | `routes::routes()` in `seer-server/src/routes/mod.rs` |
 | Error categories / HTTP statuses | `error::ErrorCategory` (Python: `seer.error_status_table()`) |
-| Input limits / rate-limit classes / fan-out concurrency ceiling | `seer_core::contract` (Python: `seer.contract()`, via `seer-api/seer_api/_core.py`) |
-| Bulk limits | `seer-api/seer_api/_contract.py` |
+| Input limits / rate-limit classes / fan-out concurrency ceiling / bulk domain cap / heavy slots | `seer_core::contract` (Python: `seer.contract()`, via `seer-api/seer_api/_core.py`) |
+| Bulk rate limit | `seer-api/seer_api/_contract.py` |
 
 ### Code
 
