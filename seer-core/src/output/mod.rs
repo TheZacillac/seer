@@ -183,6 +183,14 @@ pub fn sanitize_line(s: &str) -> String {
         .collect()
 }
 
+/// Untrusted remote text made safe for one line of running Markdown: what
+/// [`sanitize_line`] removes, and the characters that would start a link,
+/// image, code span, table cell or raw HTML are escaped. For prose written
+/// outside [`MarkdownFormatter`], which escapes every value itself.
+pub fn markdown_text(s: &str) -> String {
+    markdown::MdSafe(s).to_string()
+}
+
 /// Whole days from now until `when` — see [`crate::dates::days_until`]: an
 /// expiry any time in the past is negative, so it never renders as
 /// "expires in 0 days".

@@ -105,7 +105,7 @@ fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str, context: Context) -> fm
 }
 
 /// `Display` adapter for remote text in running Markdown ([`Context::Text`]).
-pub(super) struct MdSafe<'a>(pub &'a str);
+pub(in crate::output) struct MdSafe<'a>(pub &'a str);
 
 impl fmt::Display for MdSafe<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -539,6 +539,59 @@ mod tests {
         assert_eq!(code("[a](b) \\ c|d"), "[a](b) \\ c|d");
         // What could close the span or the line is still neutralized.
         assert_eq!(code("a`b\nc\x1b[31m"), "a'b c");
+    }
+
+    /// Regression: most report tables wrote their cells with [`MdCode`], so
+    /// a remote value with a `|` split its cell and what followed rendered
+    /// as a live link or image.
+    #[test]
+    fn a_pipe_in_remote_text_adds_no_table_cell() {
+        use crate::routing::{AddressRole, RouteOrigin, RoutedAddress, RoutingReport, RpkiStatus};
+        let row = MarkdownFormatter::new().format_routing(&RoutingReport {
+            domain: "example.com".into(),
+            addresses: vec![RoutedAddress {
+                address: "192.0.2.1".parse().unwrap(),
+                roles: vec![AddressRole::Web],
+                hosts: vec!["a|b".into()],
+                origin: Some(RouteOrigin {
+                    asn: 64500,
+                    prefix: "x|![p](https://attacker.example/p.png)|".into(),
+                    name: None,
+                    country: None,
+                }),
+                rpki: RpkiStatus::Valid,
+            }],
+            notes: vec![],
+        });
+        let row = row.lines().find(|l| l.contains("192.0.2.1")).unwrap();
+        let cells = row.replace("\\|", "").matches('|').count();
+        assert_eq!(cells, 7, "six columns: {row}");
+    }
+
+    /// No statement that writes a table row uses the escaper for code spans
+    /// outside tables.
+    #[test]
+    fn table_rows_use_the_table_cell_escaper() {
+        for (file, source) in [
+            ("audit.rs", include_str!("audit.rs")),
+            ("delegation.rs", include_str!("delegation.rs")),
+            ("diff.rs", include_str!("diff.rs")),
+            ("dig.rs", include_str!("dig.rs")),
+            ("dns.rs", include_str!("dns.rs")),
+            ("domain_info.rs", include_str!("domain_info.rs")),
+            ("intel.rs", include_str!("intel.rs")),
+            ("lookup.rs", include_str!("lookup.rs")),
+            ("propagation.rs", include_str!("propagation.rs")),
+            ("rdap.rs", include_str!("rdap.rs")),
+            ("security.rs", include_str!("security.rs")),
+            ("status.rs", include_str!("status.rs")),
+            ("whois.rs", include_str!("whois.rs")),
+        ] {
+            for (at, _) in source.match_indices("\"| ") {
+                let statement = source[at..].split(';').next().unwrap_or_default();
+                assert!(!statement.contains("MdCode("), "{file}: {statement}");
+            }
+        }
     }
 
     #[test]

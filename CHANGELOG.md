@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FindingKey` gains `severity`.
 - **`check_dependencies` takes a `DelegationChecker`** (library callers),
   so nameservers that only the parent zone lists are checked too.
+- **Library:** `CertBaselines.domains` maps to `SeenCertificates` (each
+  certificate with its expiry); `~/.seer/cert-baselines.json` from earlier
+  versions still loads. New: `recheck_watchlist_with_config`, which checks
+  only the domains it has no result for, and `output::markdown_text`.
 
 ### Fixed
 - **More audit checks say "incomplete" instead of passing when they could
@@ -117,6 +121,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The origin of an address is taken from the longest announced prefix, an
   SMTP probe is bounded as a whole and not per line, and the TCP follow-up
   to a truncated DNS answer is sent once per server.
+- **Markdown tables escape `|` in remote text**, so a DNS or HTTP value can
+  no longer add columns to a report row. `watch list`, `history` and error
+  messages are escaped under `--format markdown` too.
+- **`seer status` and `seer watch` say when the registration check failed**
+  (an `errors` entry with check `registration`, a warning in the watch)
+  instead of leaving the expiry blank as though there were none.
+- **`seer watch --certs` no longer reports old certificates as new** when
+  the CT log answers with only part of its list: a certificate stays in the
+  baseline until it expires.
+- **Input files are read up to 20 MiB**, whatever size the filesystem
+  reports, so a pipe or a device can no longer fill memory.
+- `seer logs` does its file work off the async runtime, and an edit in the
+  TUI's Watch lens checks only what changed instead of every domain, once.
 - **A failed lookup no longer reads as a clean audit check.**
   `dns.ns-domains` / `email.mx-domains` are incomplete when the NS or MX
   lookup failed (`DependencyReport` gains `unresolved`); `email.blocklist`

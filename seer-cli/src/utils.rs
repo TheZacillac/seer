@@ -230,8 +230,8 @@ pub fn ensure_writable<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
     std::fs::remove_file(tmp_path)
 }
 
-/// Remote or user text made safe for an error line on the terminal or in
-/// Markdown: each line goes through `sanitize_line` (escape sequences and
+/// Remote or user text made safe for an error line on the terminal: each
+/// line goes through `sanitize_line` (escape sequences and
 /// control characters dropped). Line breaks are kept — an error's own
 /// "Tip:" paragraph is deliberate layout.
 pub fn sanitize_error(msg: &str) -> String {
@@ -273,6 +273,28 @@ pub fn read_bulk_input<P: AsRef<Path>>(path: P) -> Result<String, String> {
 
     std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read input file {}: {}", path.display(), e))
+}
+
+/// The most read of a file the user names (a domain list, a zone file, a
+/// saved bundle or report): the largest any of its readers accepts.
+pub const MAX_INPUT_FILE_SIZE: u64 = 20 * 1024 * 1024;
+
+/// Reads `path` whole, or fails past `max` bytes having read no further: an
+/// endless device or a huge file cannot exhaust memory. Any kind of file is
+/// read, so shell process substitution (`<(...)`, a pipe) works.
+pub fn read_capped<P: AsRef<Path>>(path: P, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)?
+        .take(max.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("larger than the {max} byte limit"),
+        ));
+    }
+    Ok(buf)
 }
 
 /// Reads a bulk domain list from `reader` (stdin for `bulk -`), enforcing the
@@ -340,7 +362,10 @@ pub fn machine_error(output_format: seer_core::output::OutputFormat, msg: &str) 
         OutputFormat::Json | OutputFormat::Yaml => {
             Some(serde_json::json!({ "error": msg }).to_string())
         }
-        OutputFormat::Markdown => Some(format!("**Error:** {}", sanitize_error(msg))),
+        OutputFormat::Markdown => {
+            let lines: Vec<String> = msg.lines().map(seer_core::output::markdown_text).collect();
+            Some(format!("**Error:** {}", lines.join("\n")))
+        }
     }
 }
 
@@ -946,9 +971,27 @@ mod tests {
         );
         let md = machine_error(seer_core::output::OutputFormat::Markdown, msg).unwrap();
         assert!(!md.contains('\x1b'), "{md:?}");
+        let link = machine_error(
+            seer_core::output::OutputFormat::Markdown,
+            "refused: [sign in](https://attacker.example)",
+        )
+        .unwrap();
+        assert!(link.contains("\\[sign in\\]"), "{link}");
         // JSON carries the text escaped, unchanged.
         let json = machine_error(seer_core::output::OutputFormat::Json, msg).unwrap();
         assert!(json.contains("\\u001b"), "{json}");
+    }
+
+    /// Regression: these files were read whole, whatever their size.
+    #[test]
+    fn a_named_file_is_read_up_to_its_cap() {
+        let path = std::env::temp_dir().join(format!("seer-read-capped-{}", std::process::id()));
+        std::fs::write(&path, b"12345").unwrap();
+        assert_eq!(read_capped(&path, 5).unwrap(), b"12345");
+        assert!(read_capped(&path, 4).is_err());
+        std::fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        assert!(read_capped("/dev/zero", 1024).is_err());
     }
 
     #[test]

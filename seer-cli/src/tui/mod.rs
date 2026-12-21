@@ -386,25 +386,36 @@ impl Tasks {
         }
     }
 
-    /// Run a store edit, toast its notice, then run `refresh` under `gen`
-    /// (the lens's current generation, bumped by `App` when it emitted the
-    /// edit, so the refresh survives the staleness guard). Not registered
-    /// for cancellation: a store write must finish once started.
-    fn spawn_store_edit<F>(&self, refresh: FetchReq, gen: u64, edit: F)
+    /// Run a store edit, toast its notice, then send `done`, on which `App`
+    /// asks for the refresh. Not registered for cancellation: a store write
+    /// must finish once started. The refresh is a fetch like any other, so
+    /// a newer one cancels it.
+    fn spawn_store_edit<F>(&self, done: Msg, edit: F)
     where
         F: std::future::Future<Output = Option<(&'static str, String)>> + Send + 'static,
     {
         let tx = self.tx.clone();
-        let clients = Arc::clone(&self.clients);
-        let config = self.config.clone();
-        let lens = refresh.lens_key();
         tokio::spawn(async move {
             if let Some((tone, msg)) = edit.await {
                 let _ = tx.send(Msg::Toast { tone, msg });
             }
-            let result = data::fetch(refresh, &clients, &config).await;
-            let _ = tx.send(Msg::Data { lens, gen, result });
+            let _ = tx.send(done);
         });
+    }
+
+    /// Show the edited watchlist, checking only what `known` does not cover.
+    fn spawn_watch_refresh(&mut self, gen: u64, known: Vec<seer_core::WatchResult>) {
+        let tx = self.tx.clone();
+        let config = self.config.clone();
+        let lens = LensKey::Watch;
+        let handle = tokio::spawn(async move {
+            let result = data::watchlist(known, &config).await;
+            let _ = tx.send(Msg::Data { lens, gen, result });
+        })
+        .abort_handle();
+        if let Some(prev) = self.fetches.insert(lens, handle) {
+            prev.abort();
+        }
     }
 
     /// Execute a side-effecting Action returned by `App::update`.
@@ -425,11 +436,19 @@ impl Tasks {
                 };
                 let _ = self.tx.send(Msg::CopyResult { ok, label });
             }
-            Action::WatchMutate { add, remove, gen } => {
-                self.spawn_store_edit(FetchReq::Watch, gen, edit_watchlist(add, remove));
+            Action::WatchMutate {
+                add,
+                remove,
+                gen,
+                known,
+            } => {
+                self.cancel_fetch(LensKey::Watch);
+                self.spawn_store_edit(Msg::WatchEdited { gen, known }, edit_watchlist(add, remove));
             }
+            Action::RefreshWatch { gen, known } => self.spawn_watch_refresh(gen, known),
             Action::HistoryClear { gen } => {
-                self.spawn_store_edit(FetchReq::History, gen, async {
+                self.cancel_fetch(LensKey::History);
+                self.spawn_store_edit(Msg::HistoryCleared { gen }, async {
                     crate::ops::clear_history().await.err().map(|e| ("fail", e))
                 });
             }

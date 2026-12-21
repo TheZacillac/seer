@@ -78,12 +78,57 @@ impl WatchCertificates {
     }
 }
 
-/// The certificates each watched domain's last certificate-log run saw,
-/// by [`Issuance::key`] (`~/.seer/cert-baselines.json`).
+/// The certificates certificate-log runs have seen for each watched domain
+/// (`~/.seer/cert-baselines.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CertBaselines {
     #[serde(default)]
-    pub domains: BTreeMap<String, BTreeSet<String>>,
+    pub domains: BTreeMap<String, SeenCertificates>,
+}
+
+/// One domain's certificates seen so far: [`Issuance::key`] to when the
+/// certificate expires. An entry outlives a run that did not list it (a log
+/// search can answer with less than it has) until that time, so the set
+/// stays as small as the unexpired certificates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SeenFile")]
+pub struct SeenCertificates(pub BTreeMap<String, Option<Timestamp>>);
+
+/// The shapes the file has had: versions before the expiry was kept wrote
+/// the keys alone.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SeenFile {
+    Dated(BTreeMap<String, Option<Timestamp>>),
+    Keys(BTreeSet<String>),
+}
+
+impl From<SeenFile> for SeenCertificates {
+    fn from(file: SeenFile) -> Self {
+        Self(match file {
+            SeenFile::Dated(seen) => seen,
+            SeenFile::Keys(keys) => keys.into_iter().map(|key| (key, None)).collect(),
+        })
+    }
+}
+
+/// How long a certificate with no known expiry is remembered: the longest
+/// a publicly trusted one may be valid (CA/Browser Forum, 398 days).
+const ASSUMED_VALIDITY: jiff::SignedDuration = jiff::SignedDuration::from_hours(398 * 24);
+
+impl SeenCertificates {
+    /// Adds `certificates` and drops the entries expired at `now`.
+    fn update(&mut self, certificates: &[Issuance], now: Timestamp) {
+        for cert in certificates {
+            self.0.insert(cert.key(), cert.not_after);
+        }
+        for expires in self.0.values_mut() {
+            if expires.is_none() {
+                *expires = now.checked_add(ASSUMED_VALIDITY).ok();
+            }
+        }
+        self.0.retain(|_, expires| expires.is_none_or(|t| t >= now));
+    }
 }
 
 crate::fsutil::persisted_store!(
@@ -323,6 +368,11 @@ fn assess(domain: String, outcome: Result<crate::status::StatusResponse>) -> Wat
             "ssl" => watch_result
                 .issues
                 .push(format!("SSL check failed: {}", err.message)),
+            // The expiry this watch exists to catch is unknown: a warning,
+            // since a registry outage says nothing about the domain.
+            "registration" => watch_result
+                .issues
+                .push(format!("Registration check failed: {}", err.message)),
             _ => {}
         }
     }
@@ -389,9 +439,35 @@ pub async fn check_watchlist_with_config(
     .await
 }
 
+/// [`check_watchlist_with_config`] for a list that was just edited: a
+/// domain with a result in `known` keeps it, and only the others are
+/// checked. Results for domains no longer listed are dropped.
+pub async fn recheck_watchlist_with_config(
+    domains: &[String],
+    known: Vec<WatchResult>,
+    config: &crate::config::SeerConfig,
+) -> WatchReport {
+    recheck_watchlist_with(
+        domains,
+        known,
+        StatusClient::from_config(config),
+        config.bulk.concurrency,
+    )
+    .await
+}
+
 /// Checks all given domains with `client`, at most `concurrency` at a time.
 pub async fn check_watchlist_with(
     domains: &[String],
+    client: StatusClient,
+    concurrency: usize,
+) -> WatchReport {
+    recheck_watchlist_with(domains, Vec::new(), client, concurrency).await
+}
+
+async fn recheck_watchlist_with(
+    domains: &[String],
+    mut known: Vec<WatchResult>,
     client: StatusClient,
     concurrency: usize,
 ) -> WatchReport {
@@ -404,7 +480,13 @@ pub async fn check_watchlist_with(
     // the higher-ranked `FnOnce` bound `tokio::spawn` requires.
     let client = std::sync::Arc::new(client);
 
-    let results: Vec<WatchResult> = stream::iter(domains.iter().cloned())
+    known.retain(|r| domains.contains(&r.domain));
+    let unchecked: Vec<String> = domains
+        .iter()
+        .filter(|d| !known.iter().any(|r| r.domain == **d))
+        .cloned()
+        .collect();
+    let checked: Vec<WatchResult> = stream::iter(unchecked)
         .map(|domain| {
             let client = client.clone();
             async move {
@@ -416,6 +498,8 @@ pub async fn check_watchlist_with(
         .collect()
         .await;
 
+    let mut results = known;
+    results.extend(checked);
     let total = results.len();
     let (warnings, critical) = tally(&results);
 
@@ -627,7 +711,7 @@ fn apply_certificates(
         Some(seen) => report
             .certificates
             .iter()
-            .filter(|c| !seen.contains(&c.key()))
+            .filter(|c| !seen.0.contains_key(&c.key()))
             .cloned()
             .collect(),
         None => Vec::new(),
@@ -644,11 +728,11 @@ fn apply_certificates(
         ));
     }
     let had_baseline = previous.is_some();
-    // Unexpired certificates only: the set cannot grow without bound.
-    baselines.domains.insert(
-        result.domain.clone(),
-        report.certificates.iter().map(Issuance::key).collect(),
-    );
+    baselines
+        .domains
+        .entry(result.domain.clone())
+        .or_default()
+        .update(&report.certificates, Timestamp::now());
     result.certificates = Some(WatchCertificates {
         total: report.certificates.len(),
         had_baseline,
@@ -713,9 +797,44 @@ mod tests {
             )),
         );
         assert_eq!(r.issues.len(), 2, "issues: {:?}", r.issues);
-        assert!(!r.issues.is_empty());
         // Mail-only domains legitimately serve no website: warn, not critical.
         assert!(!result_is_critical(&r));
+    }
+
+    /// Regression: a registration that could not be read left the expiry
+    /// empty and said nothing, so the domain read as healthy.
+    #[test]
+    fn an_unreadable_registration_is_a_warning() {
+        let r = assess(
+            "example.com".to_string(),
+            Ok(status_with(
+                Some(resolution(true)),
+                &[("registration", "rate limited")],
+            )),
+        );
+        assert_eq!(r.issues, ["Registration check failed: rate limited"]);
+        assert!(!result_is_critical(&r));
+    }
+
+    /// Domains with a known result are not probed again, gone ones are
+    /// dropped and the tallies re-counted. (Nothing here touches the
+    /// network: every listed domain is known.)
+    #[tokio::test]
+    async fn a_recheck_keeps_the_results_it_has() {
+        let mut a = result_with(None, None, &["HTTP status 503"]);
+        a.domain = "a.test".into();
+        let mut gone = result_with(Some(1), None, &["SSL expires in 1 day"]);
+        gone.domain = "gone.test".into();
+        let report = recheck_watchlist_with(
+            &["a.test".to_string()],
+            vec![gone, a],
+            StatusClient::new(),
+            1,
+        )
+        .await;
+        assert_eq!(report.total, 1);
+        assert_eq!(report.results[0].domain, "a.test");
+        assert_eq!((report.warnings, report.critical), (1, 0));
     }
 
     #[test]
@@ -1166,7 +1285,52 @@ mod tests {
         );
         assert!(result.certificates.is_none());
         assert!(result.issues[0].starts_with("Certificate log unavailable"));
-        assert_eq!(baselines.domains["x.test"].len(), 1);
+        assert_eq!(baselines.domains["x.test"].0.len(), 1);
+    }
+
+    /// Regression: each run replaced the baseline, so one short answer from
+    /// the log made every old certificate "new" on the next run.
+    #[test]
+    fn a_short_answer_from_the_log_forgets_nothing() {
+        let mut baselines = CertBaselines::default();
+        logged(vec![issuance("01", "x.test")], &mut baselines);
+        assert!(logged(vec![], &mut baselines).issues.is_empty());
+        let back = logged(vec![issuance("01", "x.test")], &mut baselines);
+        assert!(back.issues.is_empty(), "{:?}", back.issues);
+    }
+
+    #[test]
+    fn seen_certificates_are_dropped_once_expired() {
+        let at = |s: &str| Some(s.parse::<Timestamp>().expect("timestamp"));
+        let now = at("2026-12-01T00:00:00Z").expect("now");
+        let mut seen = SeenCertificates::default();
+        let dated = |serial: &str, not_after| Issuance {
+            not_after,
+            ..issuance(serial, "x.test")
+        };
+        seen.update(
+            &[
+                dated("01", at("2026-12-10T00:00:00Z")),
+                dated("02", at("2027-12-10T00:00:00Z")),
+                dated("03", None),
+            ],
+            now,
+        );
+        assert_eq!(seen.0.len(), 3);
+        seen.update(&[], at("2027-01-01T00:00:00Z").expect("later"));
+        assert_eq!(seen.0.len(), 2);
+        seen.update(&[], at("2028-06-01T00:00:00Z").expect("much later"));
+        assert!(seen.0.is_empty(), "{seen:?}");
+    }
+
+    #[test]
+    fn certificate_baselines_of_earlier_versions_load() {
+        let old: CertBaselines =
+            serde_json::from_str(r#"{"domains":{"x.test":["a","b"]}}"#).expect("the old shape");
+        assert_eq!(old.domains["x.test"].0.len(), 2);
+        let text = serde_json::to_string(&old).expect("serializes");
+        let new: CertBaselines = serde_json::from_str(&text).expect("the new shape");
+        assert_eq!(new.domains, old.domains);
     }
 
     #[test]

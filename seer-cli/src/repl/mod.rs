@@ -280,7 +280,7 @@ impl Repl {
             "follow" => self.execute_follow(args).await,
             "watch" => self.execute_watch(args).await,
             "history" => self.execute_history(args).await,
-            "logs" => self.execute_logs(args),
+            "logs" => self.execute_logs(args).await,
             "set" => self.execute_set(args),
             "copy" => self.execute_copy(args),
             "clear" => {
@@ -443,12 +443,12 @@ impl Repl {
         }
     }
 
-    fn execute_logs(&self, args: &[&str]) -> CommandResult {
+    async fn execute_logs(&self, args: &[&str]) -> CommandResult {
         let action = match commands::parse_logs_args(args) {
             Ok(action) => action,
             Err(e) => return CommandResult::Error(e),
         };
-        match crate::manage::logs(action, &self.context.config) {
+        match crate::manage::logs(action, &self.context.config).await {
             Ok(Some(listing)) => {
                 println!("{}", listing.render(self.context.output_format));
                 CommandResult::Continue
