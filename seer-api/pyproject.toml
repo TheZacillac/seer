@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "seer-api"
-version = "0.63.0"
+version = "0.64.0"
 description = "FastAPI server and MCP integration for Seer domain utilities"
 readme = "README.md"
 license = { text = "MIT" }
@@ -58,7 +58,7 @@ dependencies = [
     # stack and svcb routes and tools.
     # A lower resolution installs cleanly and then fails, so bump this
     # whenever a new binding is used.
-    "domain-seer>=0.62.0",
+    "domain-seer>=0.64.0",
     "slowapi>=0.1.9",
     # Imported directly (the /mcp and per-tool MCP rate limiters; the raw
     # /mcp route, middleware and SSE responses), so declared rather than left
