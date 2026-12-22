@@ -970,6 +970,20 @@ impl DnsResolver {
         self.resolve_on(domain, record_type, nameserver, true).await
     }
 
+    /// A copy of this resolver whose caches start empty: a new default
+    /// resolver and no memoized custom-nameserver resolvers. For a caller
+    /// that asks many names in one run and must not see an earlier run's
+    /// answers (`zone`): [`resolve`](Self::resolve) on the copy reuses one
+    /// resolver, and so one DoT or DoH connection, for the whole run, where
+    /// [`resolve_uncached`](Self::resolve_uncached) would open one per query.
+    pub(crate) fn emptied(&self) -> Self {
+        Self {
+            default_resolver: build_plain_resolver(self.default_config.clone(), self.timeout),
+            custom: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// [`resolve_uncached`](Self::resolve_uncached) for a name already
     /// prepared, which it must not prepare again (see [`PreparedName`]):
     /// `follow` prepares its name once, before the first iteration.
@@ -3051,6 +3065,23 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(queries.load(Ordering::SeqCst), 4);
+    }
+
+    /// `emptied` (zone) keeps one cache for a run and none from before it.
+    #[tokio::test]
+    async fn an_emptied_copy_caches_within_a_run_but_not_across_runs() {
+        use std::sync::atomic::Ordering;
+        let (port, queries) = counting_server().await;
+        let resolver = mock_dns_resolver(port);
+        for _ in 0..2 {
+            let run = resolver.emptied();
+            for _ in 0..3 {
+                run.resolve("seer.test", RecordType::A, Some("127.0.0.1"))
+                    .await
+                    .unwrap();
+            }
+        }
+        assert_eq!(queries.load(Ordering::SeqCst), 2);
     }
 
     /// Regression: `resolve_uncached` with no nameserver ran on the cached

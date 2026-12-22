@@ -171,7 +171,9 @@ where
             let result = lookup(domain.clone()).await;
             row(domain, result, now)
         })
-        .buffered(CONCURRENCY)
+        // Unordered: the rows are sorted below, and `buffered` would start
+        // nothing new while a slow lookup holds the head of its queue.
+        .buffer_unordered(CONCURRENCY)
         .collect()
         .await;
     let summary = summarize(&rows);
