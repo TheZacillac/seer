@@ -56,7 +56,7 @@ pub fn parse_domains_input(s: &str) -> Result<Vec<String>, String> {
 impl BulkState {
     /// Op the current results were produced with (the first op before any run).
     pub fn results_op(&self) -> &str {
-        self.run_op.unwrap_or(BULK_OPS[0].0)
+        self.run_op.unwrap_or(BULK_OPS[0].name)
     }
 
     /// Start a run of `op` over `input` (the options' Op and Source), or say
@@ -241,7 +241,7 @@ impl BulkState {
                     Some(PaneOutcome::Action(Action::WriteCsv {
                         name: format!("seer-bulk-{op}.csv"),
                         // The CLI's table-driven exporter: the op's own columns.
-                        contents: crate::utils::bulk_results_to_csv(&self.rows, op),
+                        contents: crate::bulk_csv::bulk_results_to_csv(&self.rows, op),
                     }))
                 }
             }
@@ -553,7 +553,7 @@ mod tests {
             "caa",
         ] {
             assert!(
-                BULK_OPS.iter().any(|(name, _)| *name == op),
+                BULK_OPS.iter().any(|row| row.name == op),
                 "op preset {op} should be selectable"
             );
         }
@@ -563,7 +563,7 @@ mod tests {
     fn every_op_preset_is_a_valid_bulk_operation() {
         // The pane's presets must all map through the shared ops-module
         // mapping (no preset may silently fall back to `lookup`).
-        for (op, _) in BULK_OPS {
+        for op in BULK_OPS.iter().map(|row| row.name) {
             assert!(
                 crate::ops::bulk_operation_for(op, "a.com".into(), seer_core::RecordType::A)
                     .is_some(),
@@ -594,7 +594,7 @@ mod tests {
         };
         assert_eq!(
             contents,
-            crate::utils::bulk_results_to_csv(&s.rows, "lookup")
+            crate::bulk_csv::bulk_results_to_csv(&s.rows, "lookup")
         );
         let header = contents.lines().next().unwrap();
         assert!(header.starts_with("domain,success,"), "{header}");

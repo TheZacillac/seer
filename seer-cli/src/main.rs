@@ -1,4 +1,5 @@
 mod bulk;
+mod bulk_csv;
 mod clipboard;
 mod dig_args;
 mod display;

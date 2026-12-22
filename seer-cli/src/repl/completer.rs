@@ -77,7 +77,7 @@ fn completions(line_to_cursor: &str) -> Option<(usize, Vec<Pair>, Case)> {
                 Case::Any,
             ),
             (1, Some("bulk")) => (
-                crate::ops::BULK_OPS.iter().map(|(op, _)| *op).collect(),
+                crate::ops::BULK_OPS.iter().map(|op| op.name).collect(),
                 Case::Exact,
             ),
             (1, Some("set")) => (vec!["output"], Case::Exact),

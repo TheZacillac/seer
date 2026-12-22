@@ -321,7 +321,10 @@ impl Repl {
         println!("  {}", catalog::usage("bulk").trim_start_matches("Usage: "));
         println!();
         println!("{}", "Operations:".bright_cyan());
-        for (op, about) in crate::ops::BULK_OPS {
+        for crate::ops::BulkOp {
+            name: op, about, ..
+        } in crate::ops::BULK_OPS
+        {
             println!("  {:<12} {}", op.bright_green(), about);
         }
         println!();

@@ -53,7 +53,7 @@ in `seer-core`. The other four parse input, call core and present results.
   for the CLI, REPL and TUI. `payload.rs` is the serializable result enum.
 - `dig_args.rs` / `dns_args.rs` — the one dig and compare/follow grammars.
 - `bulk.rs`, `manage.rs` (watch/history/config/logs), `ops.rs` (shared pieces,
-  `BULK_OPS`, `STORE_LOCK`), `utils.rs`.
+  `BULK_OPS`, `STORE_LOCK`), `bulk_csv.rs` (each op's CSV layout), `utils.rs`.
 - `repl/` — `catalog.rs` is the command table driving completion, hints,
   help and usage errors (plus the welcome screen's `STARTERS` and `TIPS`);
   `banner.rs` lays the welcome screen out (`[repl] banner`).
@@ -178,7 +178,7 @@ informational coverage. Python test failures block merges like Rust ones.
   - Formatters: `seer-core/tests/format_snapshots.rs` (`insta`, one
     `snapshot_tests!` row per snapshot). Run, inspect the `.snap.new`
     files, then `cargo insta review`.
-  - Bulk CSV: `csv_golden` in `seer-cli/src/utils.rs` (byte-exact).
+  - Bulk CSV: `csv_golden` in `seer-cli/src/bulk_csv.rs` (byte-exact).
   - MCP `tools/list`: `cd seer-api && python -m tests.test_mcp_tool_snapshot`.
   - CLI exit codes: the table test beside `exit_code` (a scripting contract).
   - seer-server route table: `the_whole_table_is_snapshotted` in
@@ -276,7 +276,7 @@ step). The tables:
 | WHOIS servers / parsers | `whois/servers.rs` (sorted, test-enforced), `whois/parsers/mod.rs` |
 | WHOIS servers known not to answer port 43 | `servers::UNRESPONSIVE_WHOIS_TLDS` (sorted, test-enforced; adds a hint, never removes a server) |
 | Nameserver-spec parser | `NameserverSpec::parse` (exposed to Python for seer-api's SSRF check) |
-| Bulk ops | `ops::BULK_OPS` |
+| Bulk ops (name, alias, core op, CSV layout) | `ops::BULK_OPS` |
 | REPL commands | `repl/catalog.rs` |
 | dig / compare / follow grammar | `dig_args.rs`, `dns_args.rs` |
 | TUI lenses | `LENSES` |
