@@ -198,7 +198,7 @@ informational coverage. Python test failures block merges like Rust ones.
   `net::client_builder` (redirects and proxies off). Redirects are followed
   manually with validation at every hop, and vetted addresses are **pinned**
   against DNS rebinding. Nameserver addresses learned from DNS data pass
-  `delegation::partition_reserved`; a user's nameserver spec is vetted once
+  `dns::transport::partition_reserved`; a user's nameserver spec is vetted once
   in `DnsResolver::custom_upstream_config`. `dns::transport` never resolves
   a name.
 - **Remote text is hostile.** Human output goes through `sanitize_line` (or

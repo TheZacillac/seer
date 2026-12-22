@@ -37,7 +37,6 @@ mod trace;
 mod transport;
 
 pub use compare::{DnsComparator, DnsComparison, ServerResult};
-pub(crate) use delegation::is_local_no_route;
 pub use delegation::{
     DelegationChecker, DelegationReport, DnsNameservers, LameKind, LameNs, NsAddresses,
 };
@@ -56,6 +55,7 @@ pub use propagation::{
     ServerVerdict, UnreachableServer,
 };
 pub use query::{DnsQueryResult, DnsStatus, FailedType, WildcardProbe};
+pub(crate) use transport::is_local_no_route;
 // Crate-internal: the one wildcard-probe label generator, shared with
 // subdomain classification.
 pub(crate) use query::random_probe_label;

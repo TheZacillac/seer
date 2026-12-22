@@ -369,6 +369,19 @@ pub(crate) fn google_or_pinned(upstream: Option<(IpAddr, u16)>) -> ResolverConfi
     }
 }
 
+/// Builds the recursive resolver: Google DNS (UDP+TCP) in production, or a
+/// pinned loopback upstream for the `#[cfg(test)]` seam. Shared by the
+/// delegation checker and the trace walker (`dns::trace`), which resolves glueless nameservers through
+/// it. Built by [`build_plain_resolver`], the one builder for plain
+/// UDP/TCP upstreams, so the option set cannot drift from the main
+/// resolver's (a hand-copied version once lacked the pinned server ordering).
+pub(crate) fn build_recursive_resolver(
+    timeout: Duration,
+    upstream: Option<(IpAddr, u16)>,
+) -> TokioResolver {
+    build_plain_resolver(google_or_pinned(upstream), timeout)
+}
+
 /// Appends the root dot so hickory treats `name` as fully qualified (no
 /// search-list expansion).
 pub(crate) fn fqdn(name: &str) -> String {

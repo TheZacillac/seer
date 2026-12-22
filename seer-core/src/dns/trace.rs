@@ -48,7 +48,7 @@
 //!
 //! **SSRF:** every server address — root hint, glue or resolved — passes
 //! [`crate::validation::describe_reserved_ip`] (via
-//! `delegation::partition_reserved`) before a query is sent; a reserved one
+//! `transport::partition_reserved`) before a query is sent; a reserved one
 //! is skipped and noted in the hop's `failed_servers`. Tests reach loopback
 //! fixtures only through `#[cfg(test)]` seams (`allowing_private_hosts`,
 //! `with_root_hints`, `with_port_map`, `with_recursive_upstream`, and
@@ -87,11 +87,12 @@ use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
-use super::delegation::{build_recursive_resolver, is_local_no_route, partition_reserved};
 use super::query::{duration_ms, DnsStatus};
 use super::records::{DnsRecord, RecordType};
-use super::resolver::{fqdn, prepare_query, to_dns_record, wire_query_name, wire_type};
-use super::transport::{transport_reason, Transport};
+use super::resolver::{
+    build_recursive_resolver, fqdn, prepare_query, to_dns_record, wire_query_name, wire_type,
+};
+use super::transport::{is_local_no_route, partition_reserved, transport_reason, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
 
@@ -996,7 +997,7 @@ fn server_note(host: &Name, ip: IpAddr, reason: &str) -> String {
 
 /// True when an exchange failed before its query left this host: the
 /// kernel had no route to the server, or no socket of its address family
-/// (see `delegation::is_local_no_route`).
+/// (see `transport::is_local_no_route`).
 fn is_no_route(err: &NetError) -> bool {
     matches!(err, NetError::Io(io) if is_local_no_route(io))
 }
@@ -1024,12 +1025,12 @@ mod tests {
     use hickory_resolver::proto::rr::Record;
 
     use super::*;
-    use crate::dns::delegation::ADDRESS_FAMILY_UNSUPPORTED;
     use crate::dns::records::RecordData;
     use crate::dns::test_support::{
         a_rdata, cname_rdata, fq_name, record, soa_rdata, spawn_mock_dns, spawn_mock_dns_fn,
         spawn_mock_dns_fn_with_tcp, MockMode, MockReply,
     };
+    use crate::dns::transport::ADDRESS_FAMILY_UNSUPPORTED;
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
