@@ -119,14 +119,18 @@ where
         notes,
     } = plan(label, tlds)?;
     let lookup = &lookup;
-    let entries: Vec<SweepEntry> = stream::iter(targets)
-        .map(|(domain, tld)| async move {
+    // Unordered, then put back in the TLDs' order: `buffered` would start
+    // nothing new while a slow registry holds the head of its queue.
+    let mut entries: Vec<(usize, SweepEntry)> = stream::iter(targets.into_iter().enumerate())
+        .map(|(i, (domain, tld))| async move {
             let result = lookup(domain.clone()).await;
-            entry(domain, tld, result)
+            (i, entry(domain, tld, result))
         })
-        .buffered(CONCURRENCY)
+        .buffer_unordered(CONCURRENCY)
         .collect()
         .await;
+    entries.sort_unstable_by_key(|(i, _)| *i);
+    let entries: Vec<SweepEntry> = entries.into_iter().map(|(_, e)| e).collect();
     let count = |state| entries.iter().filter(|e| e.state == state).count();
     Ok(SweepReport {
         label,
@@ -329,5 +333,35 @@ mod tests {
         assert_eq!(report.entries[0].tld, "com");
         assert_eq!(report.entries[1].tld, "net");
         assert!(report.entries[0].detail.is_some());
+    }
+
+    /// Regression: an ordered `buffered` fan-out counted finished lookups
+    /// waiting behind a slow first one as in flight, so nothing past the
+    /// first few started until the slow registry answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_registry_does_not_hold_up_the_rest_and_order_is_kept() {
+        use std::time::Duration;
+        use tokio::time::Instant;
+        let names: Vec<String> = (0..CONCURRENCY * 3).map(|i| format!("t{i}")).collect();
+        let started = Instant::now();
+        let last_start = std::sync::Mutex::new(Duration::ZERO);
+        let report = sweep_with("example", &names, |domain| {
+            let last_start = &last_start;
+            async move {
+                *last_start.lock().unwrap() = started.elapsed();
+                if domain == "example.t0" {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                Err(SeerError::Timeout(format!("{domain} timed out")))
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            *last_start.lock().unwrap() < Duration::from_secs(60),
+            "the last lookup waited for the slow one"
+        );
+        let order: Vec<&str> = report.entries.iter().map(|e| e.tld.as_str()).collect();
+        assert_eq!(order, names);
     }
 }

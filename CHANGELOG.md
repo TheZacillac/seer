@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+- **`portfolio`, `sweep`, `zone` and `audit --estate` no longer stall
+  behind one slow lookup.** Their fan-outs kept results in order with
+  `buffered`, which starts nothing new while a slow item holds the head of
+  the queue; they now run unordered and restore the order afterwards. A
+  slow registry or a lost DNS packet costs one slot instead of the whole
+  pipeline, and `zone` no longer spends its deadline waiting.
+- **`audit --estate` checks each certificate-log name in one round trip.**
+  The A, AAAA and CNAME lookups that decide whether a host is live go out
+  together instead of one after another.
+- **`zone` reuses one resolver per check.** Each RRset was asked through a
+  resolver built for that query alone, so a DoT or DoH nameserver paid a
+  new TLS handshake per RRset. A check still starts with an empty cache.
+
 ## [0.64.0] - 2026-12-21
 
 ### Added

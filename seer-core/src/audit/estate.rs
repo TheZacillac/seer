@@ -121,21 +121,26 @@ impl Auditor {
         let apex = apex?;
         let enumerated = enumerated?;
 
-        let found: Vec<(String, Liveness)> = stream::iter(enumerated.subdomains.iter().cloned())
-            .map(|host| async move {
-                let liveness = liveness(&self.dns, &host).await;
-                (host, liveness)
-            })
-            .buffered(concurrency.max(8))
-            .collect()
-            .await;
+        // Unordered, then put back in the CT order the cap goes by:
+        // `buffered` would start nothing new while a slow lookup holds the
+        // head of its queue.
+        let mut found: Vec<(usize, String, Liveness)> =
+            stream::iter(enumerated.subdomains.iter().cloned().enumerate())
+                .map(|(i, host)| async move {
+                    let liveness = liveness(&self.dns, &host).await;
+                    (i, host, liveness)
+                })
+                .buffer_unordered(concurrency.max(8))
+                .collect()
+                .await;
+        found.sort_unstable_by_key(|(i, ..)| *i);
         let takeover_skipped = self
             .skip
             .iter()
             .chain(&options.audit.skip)
             .any(|s| s == "takeover");
         let (mut live, mut resolving, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
-        for (host, liveness) in found {
+        for (_, host, liveness) in found {
             match liveness {
                 // First: they are the cheapest to audit and the likeliest
                 // to matter, so the cap never drops them for a web host.
@@ -229,26 +234,26 @@ enum Liveness {
     Unknown,
 }
 
+/// The three lookups go out together: most CT names are dead, and asking
+/// one after another cost a dead name three round trips.
 async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
-    let mut failed = false;
-    for (record_type, found) in [
-        (RecordType::A, Liveness::Resolves),
-        (RecordType::AAAA, Liveness::Resolves),
-        (RecordType::CNAME, Liveness::Dangling),
-    ] {
-        match dns.resolve(host, record_type, None).await {
-            // With a failed address lookup, a CNAME alone proves nothing.
-            Ok(records) if !records.is_empty() && !(failed && found == Liveness::Dangling) => {
-                return found
-            }
-            Ok(_) => {}
-            Err(_) => failed = true,
-        }
+    let (a, aaaa, cname) = tokio::join!(
+        dns.resolve(host, RecordType::A, None),
+        dns.resolve(host, RecordType::AAAA, None),
+        dns.resolve(host, RecordType::CNAME, None),
+    );
+    let found = |r: &Result<Vec<_>>| r.as_ref().is_ok_and(|records| !records.is_empty());
+    if found(&a) || found(&aaaa) {
+        return Liveness::Resolves;
     }
-    if failed {
-        Liveness::Unknown
-    } else {
-        Liveness::Dead
+    // With a failed address lookup, a CNAME alone proves nothing.
+    if a.is_err() || aaaa.is_err() {
+        return Liveness::Unknown;
+    }
+    match cname {
+        Ok(records) if !records.is_empty() => Liveness::Dangling,
+        Ok(_) => Liveness::Dead,
+        Err(_) => Liveness::Unknown,
     }
 }
 
@@ -318,7 +323,7 @@ mod tests {
     use crate::audit::SummaryFinding;
     use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
     use hickory_resolver::proto::op::ResponseCode;
-    use hickory_resolver::proto::rr::rdata::{A, CNAME};
+    use hickory_resolver::proto::rr::rdata::{A, AAAA, CNAME};
     use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
 
     /// Regression: a subdomain whose CNAME target is gone has no address, so
@@ -334,6 +339,14 @@ mod tests {
                 Name::from_ascii("gone.herokudns.com.").unwrap(),
             ))]),
             ("down.example.com", _) => MockReply::Rcode(ResponseCode::ServFail),
+            ("v6.example.com", WireType::AAAA) => MockReply::Answer(vec![RData::AAAA(AAAA::new(
+                0x2001, 0xdb8, 0, 0, 0, 0, 0, 1,
+            ))]),
+            // A failed address lookup: the CNAME beside it proves nothing.
+            ("half.example.com", WireType::A) => MockReply::Rcode(ResponseCode::ServFail),
+            ("half.example.com", WireType::CNAME) => MockReply::Answer(vec![RData::CNAME(CNAME(
+                Name::from_ascii("gone.herokudns.com.").unwrap(),
+            ))]),
             _ => MockReply::NxDomain,
         })
         .await;
@@ -343,6 +356,8 @@ mod tests {
             ("shop.example.com", Liveness::Dangling),
             ("dead.example.com", Liveness::Dead),
             ("down.example.com", Liveness::Unknown),
+            ("v6.example.com", Liveness::Resolves),
+            ("half.example.com", Liveness::Unknown),
         ] {
             assert_eq!(liveness(&dns, host).await, expected, "{host}");
         }

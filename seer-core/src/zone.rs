@@ -20,9 +20,10 @@
 //! text given is read.
 //!
 //! Bounded: `MAX_ZONE_BYTES` of text, `MAX_RRSETS` RRsets queried, a
-//! few at a time under one overall deadline. Each RRset is asked once
-//! (`resolve_uncached`, so a server changed a moment ago is seen as it is
-//! now).
+//! few at a time under one overall deadline. Each RRset is asked once,
+//! through a resolver whose cache starts empty for each check
+//! (`DnsResolver::emptied`), so a server changed a moment ago is seen as it
+//! is now, and one DoT or DoH connection serves the whole check.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -456,22 +457,20 @@ impl ZoneChecker {
     /// delegates the name: hickory's resolver folds a referral into "no
     /// records", so those are asked through the raw query path.
     async fn live(
-        &self,
+        dns: &DnsResolver,
         name: &str,
         record_type: RecordType,
         nameserver: Option<&str>,
         below_cut: bool,
     ) -> std::result::Result<Option<Vec<DnsRecord>>, String> {
         if below_cut {
-            let answer = self
-                .dns
+            let answer = dns
                 .query_unprobed(name, record_type, nameserver)
                 .await
                 .map_err(|e| e.sanitized_message())?;
             records_at_cut(name, record_type, answer)
         } else {
-            self.dns
-                .resolve_uncached(name, record_type, nameserver)
+            dns.resolve(name, record_type, nameserver)
                 .await
                 .map(Some)
                 .map_err(|e| e.sanitized_message())
@@ -520,29 +519,35 @@ impl ZoneChecker {
                     .any(|ancestor| cuts.contains(ancestor))
         };
         let deadline = Instant::now() + self.deadline;
-        let outcomes: Vec<Outcome> = stream::iter(sets)
-            .map(|((name, record_type), expected)| {
+        let dns = &self.dns.emptied();
+        // Unordered, then put back in the file's order: `buffered` would
+        // start nothing new while a slow query holds the head of its queue,
+        // and those stalls spend the overall deadline.
+        let mut outcomes: Vec<(usize, Outcome)> = stream::iter(sets.into_iter().enumerate())
+            .map(|(i, ((name, record_type), expected))| {
                 let below_cut = below_cut(&name);
                 async move {
-                    let lookup = self.live(&name, record_type, nameserver, below_cut);
+                    let lookup = Self::live(dns, &name, record_type, nameserver, below_cut);
                     let live = match tokio::time::timeout_at(deadline, lookup).await {
-                        Ok(Ok(None)) => return Outcome::NotCompared,
+                        Ok(Ok(None)) => return (i, Outcome::NotCompared),
                         Ok(Ok(Some(records))) => Ok(records),
                         Ok(Err(reason)) => Err(reason),
                         Err(_) => Err("not asked before the deadline".to_string()),
                     };
-                    match compare(name, record_type, expected, live) {
+                    let outcome = match compare(name, record_type, expected, live) {
                         Some(difference) => Outcome::Different(difference),
                         None => Outcome::Same,
-                    }
+                    };
+                    (i, outcome)
                 }
             })
-            .buffered(CONCURRENCY)
+            .buffer_unordered(CONCURRENCY)
             .collect()
             .await;
+        outcomes.sort_unstable_by_key(|(i, _)| *i);
         let mut differences = Vec::new();
         let mut not_compared = 0;
-        for outcome in outcomes {
+        for (_, outcome) in outcomes {
             match outcome {
                 Outcome::Same => {}
                 Outcome::Different(difference) => differences.push(difference),
