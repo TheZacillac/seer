@@ -148,6 +148,8 @@ CI also runs clippy with `--features otel`, the rustdoc gate with
 `--no-default-features`, tests on Linux/macOS/Windows, an MSRV
 `cargo check --locked` (Rust 1.95, set by rustyline 19's `cfg_select!`) and
 informational coverage. Python test failures block merges like Rust ones.
+`ci-runner-retry.yml` re-runs a CI run (twice at most) only when every
+non-passing job never got a hosted runner; a real failure stays red.
 
 ---
 
