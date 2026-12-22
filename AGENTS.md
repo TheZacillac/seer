@@ -57,7 +57,8 @@ in `seer-core`. The other four parse input, call core and present results.
 - `repl/` — `catalog.rs` is the command table driving completion, hints,
   help and usage errors (plus the welcome screen's `STARTERS` and `TIPS`);
   `banner.rs` lays the welcome screen out (`[repl] banner`).
-- `tui/` — `app.rs` is pure state + `update()` (no I/O, no ratatui);
+- `tui/` — `app.rs` is pure state + `update()` (no I/O, no ratatui), with its
+  key maps in `app/keys.rs` and `:` commands in `app/commands.rs`;
   `mod.rs` owns the event loop and I/O; `lenses/` holds the `LENSES`
   registry + renderers; `options.rs` the per-lens option specs and values
   (`App::default_req` turns them into requests); `layout.rs` the four
