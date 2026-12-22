@@ -1278,7 +1278,31 @@ fn exit_code(payload: &Payload) -> i32 {
         // its status (NXDOMAIN, SERVFAIL), and a trace reports where it
         // stopped. Failed queries are errors, which exit 1 on their own.
         Payload::Dig(_) | Payload::DigMany(_) | Payload::Trace(_) => false,
-        _ => false,
+        // Reports, not checks: a result is a success. Listed one by one, with
+        // no wildcard, so a new variant cannot compile until its rule is chosen.
+        Payload::Overview(_)
+        | Payload::Whois(_)
+        | Payload::Rdap(_)
+        | Payload::Ssl(_)
+        | Payload::Prop(_)
+        | Payload::Reverse(_)
+        | Payload::Tld(_)
+        | Payload::Diff(_)
+        | Payload::Watch(_)
+        | Payload::History(_)
+        | Payload::Subdomains(_)
+        | Payload::Info(_)
+        | Payload::Posture(_)
+        | Payload::Headers(_)
+        | Payload::Caa(_)
+        | Payload::Routing(_)
+        | Payload::Abuse(_)
+        | Payload::Parked(_)
+        | Payload::Stack(_)
+        | Payload::Sweep(_)
+        | Payload::Service(_)
+        | Payload::Confusables(_)
+        | Payload::SubdomainClassification(_) => false,
     };
     i32::from(failed)
 }
