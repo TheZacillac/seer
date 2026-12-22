@@ -15,7 +15,7 @@ use seer_core::grade::Letter;
 use seer_core::output::sanitize_line;
 
 use crate::tui::action::LensData;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::inspector::Field;
 use crate::tui::widgets::page::{Block, Detail, Page, TableBlock};
 use crate::tui::widgets::{dot, gauge};
@@ -24,19 +24,19 @@ use crate::tui::widgets::{dot, gauge};
 const GAUGE: u16 = 30;
 
 /// Letter band → tone: A/A+ pass, B/C partial, D and below fail.
-fn letter_tone(letter: Letter) -> &'static str {
+fn letter_tone(letter: Letter) -> Tone {
     match letter {
-        Letter::APlus | Letter::A => "ok",
-        Letter::B | Letter::C => "warn",
-        _ => "fail",
+        Letter::APlus | Letter::A => Tone::Ok,
+        Letter::B | Letter::C => Tone::Warn,
+        _ => Tone::Fail,
     }
 }
 
-fn severity_tone(severity: Severity) -> &'static str {
+fn severity_tone(severity: Severity) -> Tone {
     match severity {
-        Severity::Critical | Severity::High => "fail",
-        Severity::Medium | Severity::Low => "warn",
-        Severity::Info => "info",
+        Severity::Critical | Severity::High => Tone::Fail,
+        Severity::Medium | Severity::Low => Tone::Warn,
+        Severity::Info => Tone::Info,
     }
 }
 
@@ -103,8 +103,8 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
         .flat_map(|c| {
             let (text, tone) = match (c.state, c.letter) {
                 (CategoryState::Graded, Some(l)) => (l.as_str(), letter_tone(l)),
-                (CategoryState::NotApplicable, _) => ("n/a", ""),
-                _ => ("?", "warn"),
+                (CategoryState::NotApplicable, _) => ("n/a", Tone::Muted),
+                _ => ("?", Tone::Warn),
             };
             [
                 Span::styled(
@@ -121,7 +121,7 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
     if !a.complete {
         header.push(dot::line(
             theme,
-            "warn",
+            Tone::Warn,
             format!("incomplete: {skipped} check(s) did not finish — see raw view"),
         ));
     }
@@ -131,7 +131,7 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
         // "No findings" is only good news when every check ran and graded.
         let good = a.complete && a.overall.is_some();
         return Some(page.push_if(good, || {
-            Block::Lines(vec![dot::line(theme, "ok", "no findings")])
+            Block::Lines(vec![dot::line(theme, Tone::Ok, "no findings")])
         }));
     }
 

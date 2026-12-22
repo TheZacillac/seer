@@ -8,7 +8,7 @@ use seer_core::output::sanitize_line;
 
 use crate::tui::app::SPIN;
 use crate::tui::panes::bulk::BulkState;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::page::{Block, Page, TableBlock};
 use crate::tui::widgets::{dot, gauge};
 
@@ -99,9 +99,9 @@ pub fn page(theme: &Theme, bulk: &BulkState, spin: usize) -> Page {
                 sanitize_line(r.error.as_deref().unwrap_or("failed"))
             };
             let flag = if r.success {
-                dot::line(theme, "ok", "●")
+                dot::line(theme, Tone::Ok, "●")
             } else {
-                dot::line(theme, "fail", "●")
+                dot::line(theme, Tone::Fail, "●")
             };
             Row::new(vec![
                 Line::from(domain),

@@ -19,17 +19,17 @@ impl App {
             CmdOutcome::SetFormat(f) => {
                 self.format = f.parse().unwrap_or(OutputFormat::Human);
                 self.raw_scroll = 0;
-                self.set_toast("ok", &format!("output → {f}"));
+                self.set_toast(Tone::Ok, &format!("output → {f}"));
                 vec![]
             }
             CmdOutcome::BadFormat => {
-                self.set_toast("fail", "formats: human · json · yaml · markdown");
+                self.set_toast(Tone::Fail, "formats: human · json · yaml · markdown");
                 vec![]
             }
             CmdOutcome::SetTheme(name) => {
                 if self.set_theme_by_name(&name) {
                     let msg = format!("theme → {}", self.theme.name);
-                    self.set_toast("ok", &msg);
+                    self.set_toast(Tone::Ok, &msg);
                 } else {
                     // Parser validates names, but stay robust if they drift.
                     self.bad_theme_toast();
@@ -140,11 +140,11 @@ impl App {
                 vec![self.watch_mutate(add, remove)]
             }
             CmdOutcome::Invalid(msg) => {
-                self.set_toast("fail", &msg);
+                self.set_toast(Tone::Fail, &msg);
                 vec![]
             }
             CmdOutcome::Unknown(c) => {
-                self.set_toast("fail", &format!("unknown command: {c}"));
+                self.set_toast(Tone::Fail, &format!("unknown command: {c}"));
                 vec![]
             }
         }
@@ -161,7 +161,7 @@ impl App {
         let mut scratch = Options::default();
         for &(id, raw) in values {
             if let Err(msg) = scratch.commit_text(key, id, raw) {
-                self.set_toast("fail", &msg);
+                self.set_toast(Tone::Fail, &msg);
                 return false;
             }
         }
@@ -199,7 +199,7 @@ impl App {
     /// not one of the known slots, show an error toast and change nothing.
     pub(super) fn tld_command(&mut self, tld: &str) -> Vec<Action> {
         if !self.panes.tld.select(tld) {
-            self.set_toast("fail", &format!("unknown tld: {tld}"));
+            self.set_toast(Tone::Fail, &format!("unknown tld: {tld}"));
             return vec![];
         }
         self.goto_lens(LensKey::Tld.index());
@@ -210,6 +210,6 @@ impl App {
     /// Standard `:theme` error, naming the valid themes (mirrors BadFormat).
     pub(super) fn bad_theme_toast(&mut self) {
         let msg = format!("themes: {}", Theme::NAMES.join(" · "));
-        self.set_toast("fail", &msg);
+        self.set_toast(Tone::Fail, &msg);
     }
 }

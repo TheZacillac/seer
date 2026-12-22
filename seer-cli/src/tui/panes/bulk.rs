@@ -6,6 +6,7 @@ use crate::ops::BULK_OPS;
 use crate::tui::action::{Action, BulkParams};
 use crate::tui::options::BulkInput;
 use crate::tui::panes::{already_running, PaneOutcome};
+use crate::tui::theme::Tone;
 
 /// Runtime state for the Bulk lens — rows and run status. What to run
 /// (op, domains, file) is in the options (`options::BULK`).
@@ -69,7 +70,7 @@ impl BulkState {
             BulkInput::File(path) => {
                 if path.is_empty() {
                     return PaneOutcome::Toast {
-                        tone: "info",
+                        tone: Tone::Info,
                         msg: "set a file in Options first".to_string(),
                     };
                 }
@@ -86,12 +87,17 @@ impl BulkState {
                 let domains = match parse_domains_input(&text) {
                     Ok(d) if d.is_empty() => {
                         return PaneOutcome::Toast {
-                            tone: "info",
+                            tone: Tone::Info,
                             msg: "enter domains in Options first".to_string(),
                         }
                     }
                     Ok(d) => d,
-                    Err(msg) => return PaneOutcome::Toast { tone: "fail", msg },
+                    Err(msg) => {
+                        return PaneOutcome::Toast {
+                            tone: Tone::Fail,
+                            msg,
+                        }
+                    }
                 };
                 self.begin_run(op);
                 self.total = domains.len();
@@ -324,7 +330,13 @@ mod tests {
             BulkInput::Domains(list(crate::ops::MAX_BULK_DOMAINS + 1)),
         );
         assert!(!s.running, "an over-long list must not start");
-        assert!(matches!(out, PaneOutcome::Toast { tone: "fail", .. }));
+        assert!(matches!(
+            out,
+            PaneOutcome::Toast {
+                tone: Tone::Fail,
+                ..
+            }
+        ));
     }
 
     #[test]

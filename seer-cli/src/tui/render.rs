@@ -449,7 +449,7 @@ fn status_or_command(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     if let Some(t) = &app.toast {
         spans.push(Span::styled(
             format!("● {}", sanitize_line(&t.msg)),
-            Style::default().fg(theme.tone(&t.tone)),
+            Style::default().fg(theme.tone(t.tone)),
         ));
     }
     // Show an active committed in-lens filter (press `/` on the pane to edit).
@@ -708,6 +708,7 @@ mod tests {
     use super::*;
     use crate::tui::app::App;
     use crate::tui::test_util::{render_buffer, render_lines, render_text};
+    use crate::tui::theme::Tone;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
     fn full_buf(app: &App, theme: &Theme) -> String {
@@ -933,7 +934,7 @@ mod tests {
             "{}",
             last(&app, 100)
         );
-        app.set_toast("info", &"x".repeat(120));
+        app.set_toast(Tone::Info, &"x".repeat(120));
         assert!(!last(&app, 100).contains("frappe"), "{}", last(&app, 100));
     }
 

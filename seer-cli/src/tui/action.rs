@@ -285,10 +285,9 @@ pub enum Msg {
         label: String,
     },
     /// A status-bar notice from a side effect that is not a clipboard copy
-    /// (CSV export, bulk file load, watchlist edit). `tone` uses the shared
-    /// `Theme::tone` vocabulary ("ok" | "info" | "warn" | "fail").
+    /// (CSV export, bulk file load, watchlist edit). `tone` colors it.
     Toast {
-        tone: &'static str,
+        tone: crate::tui::theme::Tone,
         msg: String,
     },
     FollowStep {

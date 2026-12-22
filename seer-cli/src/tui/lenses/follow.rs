@@ -7,7 +7,7 @@ use seer_core::output::sanitize_line;
 
 use crate::tui::app::SPIN;
 use crate::tui::panes::FollowState;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::page::{Block, Page, TableBlock};
 use crate::tui::widgets::{dot, gauge, or_dash};
 
@@ -74,14 +74,14 @@ pub fn page(theme: &Theme, follow: &FollowState, next: Option<(usize, u64)>, spi
                     let msg = it.error.as_deref().unwrap_or("error");
                     (
                         sanitize_line(msg).chars().take(40).collect::<String>(),
-                        dot::line(theme, "fail", "ERROR"),
+                        dot::line(theme, Tone::Fail, "ERROR"),
                     )
                 } else {
                     let a = sanitize_line(&or_dash(it.records.first().map(|r| r.format_short())));
                     let d = if it.changed {
-                        dot::line(theme, "warn", "CHANGED")
+                        dot::line(theme, Tone::Warn, "CHANGED")
                     } else {
-                        dot::line(theme, "ok", "—")
+                        dot::line(theme, Tone::Ok, "—")
                     };
                     (a, d)
                 };

@@ -178,7 +178,7 @@ impl App {
                         // Refused: keep the editor open on the typed text,
                         // as Domain does, so it can be corrected.
                         self.opt_error = Some(id);
-                        self.set_toast("fail", &msg);
+                        self.set_toast(Tone::Fail, &msg);
                         self.input_mode = InputMode::Field {
                             target,
                             buf: value.into(),
@@ -191,7 +191,7 @@ impl App {
                 Some(&i) => self.nav_to(i),
                 None => {
                     let msg = format!("no lens matches “{value}”");
-                    self.set_toast("warn", &seer_core::output::sanitize_line(&msg));
+                    self.set_toast(Tone::Warn, &seer_core::output::sanitize_line(&msg));
                     vec![]
                 }
             },
@@ -278,7 +278,7 @@ impl App {
     /// Arm `action` for a confirming second press of the same key, telling
     /// the user what it will do.
     pub(super) fn arm(&mut self, action: Confirm, msg: &str) {
-        self.set_toast("warn", msg);
+        self.set_toast(Tone::Warn, msg);
         self.confirm = Some((action, TOAST_TICKS));
     }
 
@@ -455,7 +455,7 @@ impl App {
                 };
                 if section == Section::Options && self.visible_options().is_empty() {
                     let msg = format!("no options for {}", self.current_lens().label);
-                    self.set_toast("info", &msg);
+                    self.set_toast(Tone::Info, &msg);
                     return vec![];
                 }
                 self.set_section(section);
@@ -518,10 +518,10 @@ impl App {
             KeyAction::ToggleRaw => {
                 self.raw_scroll = 0;
                 self.format = if self.format == OutputFormat::Human {
-                    self.set_toast("info", "raw output → json (:set output yaml|markdown)");
+                    self.set_toast(Tone::Info, "raw output → json (:set output yaml|markdown)");
                     OutputFormat::Json
                 } else {
-                    self.set_toast("ok", "human view");
+                    self.set_toast(Tone::Ok, "human view");
                     OutputFormat::Human
                 };
                 vec![]
@@ -547,7 +547,7 @@ impl App {
                 vec![]
             }
             KeyAction::QuitHint => {
-                self.set_toast("info", "type :q to quit");
+                self.set_toast(Tone::Info, "type :q to quit");
                 vec![]
             }
         }
@@ -621,7 +621,7 @@ impl App {
             LensKey::Follow => {
                 let Some(domain) = self.domain.clone() else {
                     return Some(PaneOutcome::Toast {
-                        tone: "info",
+                        tone: Tone::Info,
                         msg: "enter a domain first (1)".to_string(),
                     });
                 };
@@ -644,7 +644,7 @@ impl App {
         // on the clipboard and still report success.
         if self.current_lens().key == LensKey::History {
             self.set_toast(
-                "info",
+                Tone::Info,
                 "history can't be copied — ↵ replays an entry, then y copies it",
             );
             return vec![];
@@ -663,7 +663,7 @@ impl App {
                 }]
             }
             _ => {
-                self.set_toast("fail", "nothing to copy yet");
+                self.set_toast(Tone::Fail, "nothing to copy yet");
                 vec![]
             }
         }

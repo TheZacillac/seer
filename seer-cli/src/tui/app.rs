@@ -20,7 +20,7 @@ use crate::tui::event::{self, KeyAction};
 use crate::tui::lenses;
 use crate::tui::options::{OptId, OptSpec, Options};
 use crate::tui::panes::{PaneOutcome, Panes};
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 
 mod commands;
 mod keys;
@@ -37,7 +37,7 @@ pub const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "
 
 #[derive(Debug, Clone)]
 pub struct Toast {
-    pub tone: String,
+    pub tone: Tone,
     pub msg: String,
     ticks_left: u32,
 }
@@ -207,9 +207,9 @@ impl App {
             .unwrap_or(&LensState::Idle)
     }
 
-    pub fn set_toast(&mut self, tone: &str, msg: &str) {
+    pub fn set_toast(&mut self, tone: Tone, msg: &str) {
         self.toast = Some(Toast {
-            tone: tone.to_string(),
+            tone,
             msg: msg.to_string(),
             ticks_left: TOAST_TICKS,
         });
@@ -472,7 +472,7 @@ impl App {
             Ok(target) => Some(target),
             Err(e) => {
                 let msg = seer_core::output::sanitize_line(&e.to_string());
-                self.set_toast("fail", &msg);
+                self.set_toast(Tone::Fail, &msg);
                 None
             }
         }
@@ -497,7 +497,7 @@ impl App {
         if self.domain.as_deref() != Some(target.as_str()) {
             // Advisory, like the CLI's stderr warning: the lookup still runs.
             if let Some(tld) = seer_core::unknown_tld(&target, false) {
-                self.set_toast("warn", &crate::query::unknown_tld_message(&tld));
+                self.set_toast(Tone::Warn, &crate::query::unknown_tld_message(&tld));
             }
             self.states.clear();
             self.last_req.clear();
@@ -786,12 +786,12 @@ impl App {
             }
             Msg::CopyResult { ok, label } => {
                 if ok {
-                    self.set_toast("ok", &format!("copied {label}"));
+                    self.set_toast(Tone::Ok, &format!("copied {label}"));
                 } else {
                     // The failure label carries the handler's message (e.g.
                     // clipboard unavailable), so it is shown verbatim. Non-copy
                     // side effects (CSV writes, bulk file loads) use Msg::Toast.
-                    self.set_toast("fail", &label);
+                    self.set_toast(Tone::Fail, &label);
                 }
                 vec![]
             }
@@ -1060,7 +1060,7 @@ mod tests {
         let actions = key(&mut app, KeyCode::Enter);
         assert!(!actions.iter().any(|a| matches!(a, Action::Fetch { .. })));
         assert_eq!(app.opt_error, Some(OptId::Server));
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
     }
 
     #[test]
@@ -1323,7 +1323,7 @@ mod tests {
                 &app.input_mode,
                 InputMode::Field { target: EditTarget::Target, buf } if buf.as_str() == "example.com bad!"
             ));
-            assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+            assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
             assert_eq!(app.domain.as_deref(), Some("example.com"));
         }
     }
@@ -1358,7 +1358,7 @@ mod tests {
         let actions = key(&mut app, KeyCode::Enter);
         assert!(!actions.iter().any(|a| matches!(a, Action::Fetch { .. })));
         assert_eq!(app.opt_error, Some(OptId::Server));
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
         // The editor is still open on what was typed, as Domain's is.
         assert!(matches!(
             &app.input_mode,
@@ -1568,7 +1568,7 @@ mod tests {
         let mut app = app_on_lens(Some("example.com"), "whois");
         let actions = app.exec_command("compare other.com ftp://ns.example 1.1.1.1");
         assert!(actions.is_empty(), "{actions:?}");
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
         assert_eq!(app.current_lens().key, LensKey::Whois, "no lens switch");
         assert_eq!(
             app.options.server(LensKey::Compare, OptId::ServerA),
@@ -1596,7 +1596,7 @@ mod tests {
         let mut app = app_on_lens(Some("example.com"), "whois");
         let actions = app.exec_command("dig @ftp://ns.example example.com MX");
         assert!(actions.is_empty(), "{actions:?}");
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
         assert_eq!(app.current_lens().key, LensKey::Whois);
         assert_eq!(app.options.record_type(LensKey::Dns), Some(RecordType::A));
     }
@@ -1623,7 +1623,7 @@ mod tests {
         let actions = app.exec_command("diff a.com b!d");
         assert!(actions.is_empty(), "{actions:?}");
         assert_eq!(app.current_lens().key, LensKey::Whois);
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
     }
 
     // Review Focus 3.
@@ -1851,7 +1851,7 @@ mod tests {
     #[test]
     fn tick_clears_expired_toast() {
         let mut app = idle_app();
-        app.set_toast("ok", "hi");
+        app.set_toast(Tone::Ok, "hi");
         for _ in 0..40 {
             app.update(Msg::Tick);
         }
@@ -2434,7 +2434,7 @@ mod tests {
         assert!(!actions.is_empty(), "the lookup still runs");
         assert_eq!(app.domain.as_deref(), Some("example.comm"));
         assert!(
-            matches!(&app.toast, Some(t) if t.tone == "warn" && t.msg.starts_with(".comm ")),
+            matches!(&app.toast, Some(t) if t.tone == Tone::Warn && t.msg.starts_with(".comm ")),
             "an unknown TLD sets a warn toast",
         );
     }
@@ -2447,7 +2447,7 @@ mod tests {
         assert!(actions.is_empty(), "unknown tld should emit no fetch");
         assert_eq!(app.domain.as_deref(), Some("example.com"));
         assert!(
-            matches!(&app.toast, Some(t) if t.tone == "fail"),
+            matches!(&app.toast, Some(t) if t.tone == Tone::Fail),
             "unknown tld should set a fail toast",
         );
     }
@@ -2717,7 +2717,7 @@ mod tests {
         assert_eq!(app.theme().base, Theme::latte().base);
         assert_eq!(app.theme().text, Theme::latte().text);
         assert!(
-            matches!(&app.toast, Some(t) if t.tone == "ok" && t.msg.contains("latte")),
+            matches!(&app.toast, Some(t) if t.tone == Tone::Ok && t.msg.contains("latte")),
             "expected ok toast naming latte, got {:?}",
             app.toast
         );
@@ -2737,14 +2737,14 @@ mod tests {
         assert!(
             matches!(
                 &app.toast,
-                Some(t) if t.tone == "fail" && t.msg.contains("frappe") && t.msg.contains("latte")
+                Some(t) if t.tone == Tone::Fail && t.msg.contains("frappe") && t.msg.contains("latte")
             ),
             "error toast must name the valid themes, got {:?}",
             app.toast
         );
         // Bare `:theme` gets the same error.
         let _ = app.exec_command("theme");
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
         assert_eq!(app.theme().name, "latte");
     }
 
@@ -2913,7 +2913,10 @@ mod tests {
             let actions = app.exec_command(line);
             assert!(actions.is_empty(), "{line}: {actions:?}");
             assert_eq!(app.domain.as_deref(), Some("example.com"), "{line}");
-            assert!(matches!(&app.toast, Some(t) if t.tone == "fail"), "{line}");
+            assert!(
+                matches!(&app.toast, Some(t) if t.tone == Tone::Fail),
+                "{line}"
+            );
         }
     }
 
@@ -2971,14 +2974,14 @@ mod tests {
         );
         let actions = app.exec_command("dig example.com BOGUS");
         assert!(actions.is_empty());
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail" && t.msg.contains("BOGUS")));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail && t.msg.contains("BOGUS")));
     }
 
     #[test]
     fn side_effect_toasts_are_shown_verbatim() {
         let mut app = idle_app();
         app.update(Msg::Toast {
-            tone: "ok",
+            tone: Tone::Ok,
             msg: "wrote seer-bulk-lookup.csv".into(),
         });
         assert!(
@@ -3042,7 +3045,7 @@ mod tests {
             !actions.iter().any(|a| matches!(a, Action::Copy { .. })),
             "got {actions:?}"
         );
-        assert!(matches!(&app.toast, Some(t) if t.tone != "ok"));
+        assert!(matches!(&app.toast, Some(t) if t.tone != Tone::Ok));
     }
 
     #[test]
@@ -3241,7 +3244,7 @@ mod tests {
         let actions = app.exec_command("dig example.org A MX");
         assert!(actions.is_empty());
         assert!(
-            matches!(&app.toast, Some(t) if t.tone == "fail" && t.msg.contains("one record type"))
+            matches!(&app.toast, Some(t) if t.tone == Tone::Fail && t.msg.contains("one record type"))
         );
     }
 
@@ -3444,7 +3447,7 @@ mod tests {
         let actions = key(&mut app, KeyCode::Enter);
         assert!(actions.is_empty(), "{actions:?}");
         assert_eq!(app.domain.as_deref(), Some("example.com"));
-        assert!(matches!(&app.toast, Some(t) if t.tone == "fail"));
+        assert!(matches!(&app.toast, Some(t) if t.tone == Tone::Fail));
 
         // `:reverse 2001:db8::1` — an IPv6 literal is a valid target.
         key(&mut app, KeyCode::Char(':'));
@@ -3484,7 +3487,7 @@ mod tests {
         key(&mut app, KeyCode::Char('j'));
         assert!(app.take_redraw(), "input changes the frame");
         // A toast redraws when it appears and when it expires, not between.
-        app.set_toast("ok", "hi");
+        app.set_toast(Tone::Ok, "hi");
         for _ in 0..TOAST_TICKS - 1 {
             app.update(Msg::Tick);
             assert!(!app.take_redraw());

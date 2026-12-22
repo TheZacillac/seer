@@ -109,16 +109,34 @@ impl Theme {
         }
     }
 
-    /// Map a status tone keyword to its color (ok/warn/fail/info/...).
-    pub fn tone(&self, tone: &str) -> Color {
+    /// The color of a status [`Tone`].
+    pub fn tone(&self, tone: Tone) -> Color {
         match tone {
-            "ok" | "healthy" | "valid" => self.green,
-            "warn" | "wait" => self.yellow,
-            "fail" | "crit" | "expired" => self.red,
-            "info" => self.sky,
-            _ => self.subtext,
+            Tone::Ok => self.green,
+            Tone::Warn | Tone::Wait => self.yellow,
+            Tone::Fail => self.red,
+            Tone::Info => self.sky,
+            Tone::Muted => self.subtext,
         }
     }
+}
+
+/// A status's meaning, which [`Theme::tone`] turns into a color: typed, so a
+/// misspelled tone fails to compile instead of rendering grey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Healthy, valid, passed.
+    Ok,
+    /// Degraded, partial, worth a look.
+    Warn,
+    /// Failed, expired, critical.
+    Fail,
+    /// Neutral information.
+    Info,
+    /// In progress (yellow, with a half-circle dot).
+    Wait,
+    /// No verdict: plain subdued text.
+    Muted,
 }
 
 #[cfg(test)]
@@ -140,11 +158,11 @@ mod tests {
     #[test]
     fn tone_maps_states_to_colors() {
         let t = Theme::frappe();
-        assert_eq!(t.tone("ok"), t.green);
-        assert_eq!(t.tone("warn"), t.yellow);
-        assert_eq!(t.tone("fail"), t.red);
-        assert_eq!(t.tone("info"), t.sky);
-        assert_eq!(t.tone("unknown"), t.subtext);
+        assert_eq!(t.tone(Tone::Ok), t.green);
+        assert_eq!(t.tone(Tone::Warn), t.yellow);
+        assert_eq!(t.tone(Tone::Fail), t.red);
+        assert_eq!(t.tone(Tone::Info), t.sky);
+        assert_eq!(t.tone(Tone::Muted), t.subtext);
     }
 
     #[test]
