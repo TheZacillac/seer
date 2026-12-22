@@ -6,6 +6,7 @@ use jiff::Timestamp;
 
 use super::{sanitize_line, HumanFormatter};
 use crate::abuse::AbuseReport;
+use crate::doctor::{CheckStatus, DoctorReport};
 use crate::evidence::EvidenceBundle;
 use crate::mailreport::{MailReport, MailReportSummary};
 use crate::parked::{ParkedReport, SiteUse};
@@ -28,6 +29,32 @@ fn reports(count: usize) -> String {
 }
 
 impl HumanFormatter {
+    /// `seer doctor`: one line per check, then the overall verdict. Details
+    /// can carry error text from a remote server, so they are sanitized.
+    pub(super) fn format_doctor(&self, report: &DoctorReport) -> String {
+        let status = |s: CheckStatus| match s {
+            CheckStatus::Pass => self.success("PASS"),
+            CheckStatus::Warn => self.warning("WARN"),
+            CheckStatus::Fail => self.error("FAIL"),
+        };
+        let mut out = vec![self.header("Doctor report")];
+        for check in &report.checks {
+            let latency = check
+                .latency_ms
+                .map(|ms| format!(" ({ms}ms)"))
+                .unwrap_or_default();
+            out.push(format!(
+                "  {} {:<16} {}{latency}",
+                status(check.status),
+                sanitize_line(&check.name),
+                sanitize_line(&check.detail),
+            ));
+        }
+        out.push(String::new());
+        out.push(format!("Overall: {}", status(report.overall)));
+        out.join("\n")
+    }
+
     /// The dim, sanitized note lines every report ends with.
     fn push_notes(&self, out: &mut Vec<String>, notes: &[String]) {
         if notes.is_empty() {

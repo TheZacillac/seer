@@ -1,0 +1,13 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: human ().format_doctor (& fixture_doctor())
+---
+
+[1;95mDoctor report[0m
+[37m─────────────[0m
+  [1;92mPASS[0m config           ~/.seer/config.toml loaded
+  [1;92mPASS[0m dns              resolved example.com (12ms)
+  [1;93mWARN[0m whois            slow answer from whois.verisign-grs.com (2400ms)
+  [1;91mFAIL[0m rdap-bootstrap   timed out | resolver (15000ms)
+
+Overall: [1;91mFAIL[0m
