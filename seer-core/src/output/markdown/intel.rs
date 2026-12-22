@@ -6,6 +6,7 @@ use jiff::Timestamp;
 
 use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
 use crate::abuse::AbuseReport;
+use crate::doctor::DoctorReport;
 use crate::evidence::EvidenceBundle;
 use crate::mailreport::{MailReport, MailReportSummary};
 use crate::parked::ParkedReport;
@@ -42,6 +43,25 @@ fn reports(count: usize) -> String {
 }
 
 impl MarkdownFormatter {
+    /// `seer doctor`: a table of checks, then the overall verdict.
+    pub(super) fn format_doctor(&self, report: &DoctorReport) -> String {
+        let mut out = heading("## Doctor report".to_string());
+        table_header(&mut out, &["Check", "Status", "Latency", "Detail"]);
+        for check in &report.checks {
+            let latency = check
+                .latency_ms
+                .map_or_else(|| "—".to_string(), |ms| format!("{ms}ms"));
+            out.push(format!(
+                "| {} | {} | {latency} | {} |",
+                MdSafe(&check.name),
+                check.status,
+                MdSafe(&check.detail)
+            ));
+        }
+        out.extend([String::new(), format!("**Overall:** {}", report.overall)]);
+        out.join("\n")
+    }
+
     pub(super) fn format_abuse(&self, report: &AbuseReport) -> String {
         let mut out = heading(format!("## Abuse contacts: {}", MdSafe(&report.domain)));
         if report.contacts.is_empty() {

@@ -1,0 +1,14 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_doctor (& fixture_doctor())
+---
+## Doctor report
+
+| Check | Status | Latency | Detail |
+| --- | --- | --- | --- |
+| config | PASS | — | ~/.seer/config.toml loaded |
+| dns | PASS | 12ms | resolved example.com |
+| whois | WARN | 2400ms | slow answer from whois.verisign-grs.com |
+| rdap-bootstrap | FAIL | 15000ms | timed out \| resolver |
+
+**Overall:** FAIL

@@ -47,8 +47,8 @@ use hickory_resolver::proto::rr::domain::usage::{
 use hickory_resolver::proto::rr::Name;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::rdata::to_dns_record;
 use super::records::{DnsRecord, RecordData, RecordType};
-use super::resolver::to_dns_record;
 use super::transport::NoResponse;
 use crate::error::{Result, SeerError};
 

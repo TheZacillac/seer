@@ -2568,6 +2568,37 @@ fn fixture_mail_reports() -> seer_core::MailReportSummary {
     ])
 }
 
+fn fixture_doctor() -> seer_core::doctor::DoctorReport {
+    use seer_core::doctor::{CheckStatus, DoctorCheck, DoctorReport};
+    let check = |name: &str, status, detail: &str, latency_ms| DoctorCheck {
+        name: name.into(),
+        status,
+        detail: detail.into(),
+        latency_ms,
+    };
+    DoctorReport::from_checks(vec![
+        check(
+            "config",
+            CheckStatus::Pass,
+            "~/.seer/config.toml loaded",
+            None,
+        ),
+        check("dns", CheckStatus::Pass, "resolved example.com", Some(12)),
+        check(
+            "whois",
+            CheckStatus::Warn,
+            "slow answer from whois.verisign-grs.com",
+            Some(2400),
+        ),
+        check(
+            "rdap-bootstrap",
+            CheckStatus::Fail,
+            "timed out | resolver",
+            Some(15000),
+        ),
+    ])
+}
+
 fn fixture_service() -> seer_core::ServiceReport {
     seer_core::ServiceReport {
         domain: "example.com".into(),
@@ -2622,4 +2653,6 @@ snapshot_tests! {
     markdown_mail_reports_snapshot => markdown.format_mail_reports(fixture_mail_reports());
     human_service_snapshot => human.format_service(fixture_service());
     markdown_service_snapshot => markdown.format_service(fixture_service());
+    human_doctor_snapshot => human.format_doctor(fixture_doctor());
+    markdown_doctor_snapshot => markdown.format_doctor(fixture_doctor());
 }

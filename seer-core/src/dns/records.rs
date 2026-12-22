@@ -1,7 +1,7 @@
 //! The DNS record model: [`RecordType`], [`DnsRecord`] and [`RecordData`].
 //!
 //! These are seer's own types — hickory's never leave the crate. The
-//! resolver converts wire data into them (`resolver::convert_rdata`), and
+//! resolver converts wire data into them (`rdata::convert_rdata`), and
 //! everything downstream (formatters, bindings, compare / follow /
 //! propagation) reads only these.
 //!

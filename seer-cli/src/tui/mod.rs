@@ -51,6 +51,7 @@ use seer_core::{SeerConfig, Watchlist};
 
 use crate::clipboard;
 use crate::query::Clients;
+use crate::tui::theme::Tone;
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -185,7 +186,10 @@ fn bulk_operations(
 
 /// Ends a bulk run that could not start, telling the user why.
 fn bulk_not_started(tx: &UnboundedSender<Msg>, msg: String, gen: u64) {
-    let _ = tx.send(Msg::Toast { tone: "fail", msg });
+    let _ = tx.send(Msg::Toast {
+        tone: Tone::Fail,
+        msg,
+    });
     let _ = tx.send(Msg::BulkDone { gen });
 }
 
@@ -224,18 +228,18 @@ fn mutate_watchlist(
     wl: &mut Watchlist,
     add: Option<&str>,
     remove: Option<&str>,
-) -> Option<(&'static str, String)> {
+) -> Option<(Tone, String)> {
     let mut notice = None;
     if let Some(a) = add {
         notice = match wl.add(a) {
             Ok(true) => None,
-            Ok(false) => Some(("info", format!("{a} is already on the watchlist"))),
-            Err(e) => Some(("fail", format!("cannot watch {a}: {e}"))),
+            Ok(false) => Some((Tone::Info, format!("{a} is already on the watchlist"))),
+            Err(e) => Some((Tone::Fail, format!("cannot watch {a}: {e}"))),
         };
     }
     if let Some(r) = remove {
         if !wl.remove(r) {
-            notice = Some(("info", format!("{r} is not on the watchlist")));
+            notice = Some((Tone::Info, format!("{r} is not on the watchlist")));
         }
     }
     notice
@@ -244,25 +248,22 @@ fn mutate_watchlist(
 /// Load, edit and save the watchlist as one cycle under
 /// [`crate::ops::STORE_LOCK`], so it cannot interleave with another store
 /// edit (a second add, a history record or clear) and lose one of them.
-async fn edit_watchlist(
-    add: Option<String>,
-    remove: Option<String>,
-) -> Option<(&'static str, String)> {
+async fn edit_watchlist(add: Option<String>, remove: Option<String>) -> Option<(Tone, String)> {
     let store = crate::ops::STORE_LOCK.lock().await;
     tokio::task::spawn_blocking(move || {
         let _store = store;
         let mut wl = match Watchlist::load() {
             Ok(wl) => wl,
-            Err(e) => return Some(("fail", format!("failed to load watchlist: {e}"))),
+            Err(e) => return Some((Tone::Fail, format!("failed to load watchlist: {e}"))),
         };
         let notice = mutate_watchlist(&mut wl, add.as_deref(), remove.as_deref());
         match wl.save() {
             Ok(()) => notice,
-            Err(e) => Some(("fail", format!("failed to save watchlist: {e}"))),
+            Err(e) => Some((Tone::Fail, format!("failed to save watchlist: {e}"))),
         }
     })
     .await
-    .unwrap_or_else(|e| Some(("fail", format!("watchlist edit failed: {e}"))))
+    .unwrap_or_else(|e| Some((Tone::Fail, format!("watchlist edit failed: {e}"))))
 }
 
 /// Create `name` in `dir`, or the first free `<stem>-<n>.<ext>` beside it,
@@ -392,7 +393,7 @@ impl Tasks {
     /// a newer one cancels it.
     fn spawn_store_edit<F>(&self, done: Msg, edit: F)
     where
-        F: std::future::Future<Output = Option<(&'static str, String)>> + Send + 'static,
+        F: std::future::Future<Output = Option<(Tone, String)>> + Send + 'static,
     {
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -449,7 +450,10 @@ impl Tasks {
             Action::HistoryClear { gen } => {
                 self.cancel_fetch(LensKey::History);
                 self.spawn_store_edit(Msg::HistoryCleared { gen }, async {
-                    crate::ops::clear_history().await.err().map(|e| ("fail", e))
+                    crate::ops::clear_history()
+                        .await
+                        .err()
+                        .map(|e| (Tone::Fail, e))
                 });
             }
             Action::StartFollow(p) => self.start_follow(p),
@@ -497,8 +501,8 @@ impl Tasks {
                     // A Toast, not a CopyResult: the copy handler prefixes
                     // "copied ", which read as "copied wrote seer-bulk-….csv".
                     let (tone, msg) = match written {
-                        Ok(path) => ("ok", format!("wrote {}", path.display())),
-                        Err(e) => ("fail", format!("CSV export failed: {e}")),
+                        Ok(path) => (Tone::Ok, format!("wrote {}", path.display())),
+                        Err(e) => (Tone::Fail, format!("CSV export failed: {e}")),
                     };
                     let _ = tx.send(Msg::Toast { tone, msg });
                 });
@@ -543,7 +547,10 @@ impl Tasks {
                 // A run that could not start (a name `follow` rejects, a bad
                 // nameserver) would otherwise just end, with nothing said.
                 if let Some(msg) = follow_failure(&outcome) {
-                    let _ = tx.send(Msg::Toast { tone: "fail", msg });
+                    let _ = tx.send(Msg::Toast {
+                        tone: Tone::Fail,
+                        msg,
+                    });
                 }
             }
             let _ = tx.send(Msg::FollowDone { gen });
@@ -585,7 +592,7 @@ mod tests {
         let mut wl = Watchlist::default();
         let notice = mutate_watchlist(&mut wl, Some("not a domain!"), None);
         assert!(
-            matches!(notice, Some(("fail", ref m)) if m.contains("not a domain!")),
+            matches!(notice, Some((Tone::Fail, ref m)) if m.contains("not a domain!")),
             "invalid add must surface an error toast, got {notice:?}"
         );
         assert!(wl.domains.is_empty());
@@ -598,7 +605,7 @@ mod tests {
         assert_eq!(wl.domains, vec!["example.com".to_string()]);
         assert!(matches!(
             mutate_watchlist(&mut wl, Some("example.com"), None),
-            Some(("info", _))
+            Some((Tone::Info, _))
         ));
     }
 

@@ -1,4 +1,5 @@
 mod bulk;
+mod bulk_csv;
 mod clipboard;
 mod dig_args;
 mod display;
@@ -1278,70 +1279,33 @@ fn exit_code(payload: &Payload) -> i32 {
         // its status (NXDOMAIN, SERVFAIL), and a trace reports where it
         // stopped. Failed queries are errors, which exit 1 on their own.
         Payload::Dig(_) | Payload::DigMany(_) | Payload::Trace(_) => false,
-        _ => false,
+        // Reports, not checks: a result is a success. Listed one by one, with
+        // no wildcard, so a new variant cannot compile until its rule is chosen.
+        Payload::Overview(_)
+        | Payload::Whois(_)
+        | Payload::Rdap(_)
+        | Payload::Ssl(_)
+        | Payload::Prop(_)
+        | Payload::Reverse(_)
+        | Payload::Tld(_)
+        | Payload::Diff(_)
+        | Payload::Watch(_)
+        | Payload::History(_)
+        | Payload::Subdomains(_)
+        | Payload::Info(_)
+        | Payload::Posture(_)
+        | Payload::Headers(_)
+        | Payload::Caa(_)
+        | Payload::Routing(_)
+        | Payload::Abuse(_)
+        | Payload::Parked(_)
+        | Payload::Stack(_)
+        | Payload::Sweep(_)
+        | Payload::Service(_)
+        | Payload::Confusables(_)
+        | Payload::SubdomainClassification(_) => false,
     };
     i32::from(failed)
-}
-
-/// Renders a doctor report in the requested output format. Shared with the
-/// REPL `doctor` command so both surfaces present diagnostics identically.
-/// Human output mirrors the summary style of sibling commands (Catppuccin
-/// status colors); markdown is a simple inline table since no
-/// `OutputFormatter` method exists for doctor reports.
-pub(crate) fn render_doctor_report(
-    report: &seer_core::doctor::DoctorReport,
-    format: OutputFormat,
-) -> String {
-    use colored::Colorize as _;
-    use seer_core::doctor::CheckStatus;
-
-    match format {
-        OutputFormat::Json => serde_json::to_string_pretty(report)
-            .unwrap_or_else(|e| format!("{{\"error\":\"{}\"}}", e)),
-        OutputFormat::Yaml => seer_core::output::YamlFormatter::new().to_yaml_value(report),
-        OutputFormat::Markdown => {
-            let mut out = String::from(
-                "# Doctor Report\n\n| Check | Status | Latency | Detail |\n|---|---|---|---|\n",
-            );
-            for check in &report.checks {
-                let latency = check
-                    .latency_ms
-                    .map(|ms| format!("{}ms", ms))
-                    .unwrap_or_else(|| "—".to_string());
-                // Escape pipes so a probe error message can't break the table.
-                let detail = check.detail.replace('|', "\\|");
-                out.push_str(&format!(
-                    "| {} | {} | {} | {} |\n",
-                    check.name, check.status, latency, detail
-                ));
-            }
-            out.push_str(&format!("\n**Overall:** {}\n", report.overall));
-            out
-        }
-        OutputFormat::Human => {
-            let status_str = |s: CheckStatus| match s {
-                CheckStatus::Pass => "PASS".ctp_green().bold().to_string(),
-                CheckStatus::Warn => "WARN".ctp_yellow().bold().to_string(),
-                CheckStatus::Fail => "FAIL".ctp_red().bold().to_string(),
-            };
-            let mut out = format!("{}\n\n", "Doctor Report".sky().bold());
-            for check in &report.checks {
-                let latency = check
-                    .latency_ms
-                    .map(|ms| format!(" ({}ms)", ms))
-                    .unwrap_or_default();
-                out.push_str(&format!(
-                    "  {} {:<16} {}{}\n",
-                    status_str(check.status),
-                    check.name,
-                    check.detail,
-                    latency
-                ));
-            }
-            out.push_str(&format!("\nOverall: {}", status_str(report.overall)));
-            out
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1893,64 +1857,6 @@ mod feature_suite_cli_tests {
         );
 
         std::fs::remove_dir_all(&dir).expect("cleanup tempdir");
-    }
-}
-
-#[cfg(test)]
-mod doctor_render_tests {
-    use super::render_doctor_report;
-    use seer_core::doctor::{CheckStatus, DoctorCheck, DoctorReport};
-    use seer_core::output::OutputFormat;
-
-    fn sample_report() -> DoctorReport {
-        DoctorReport::from_checks(vec![
-            DoctorCheck {
-                name: "config".into(),
-                status: CheckStatus::Pass,
-                detail: "using built-in defaults".into(),
-                latency_ms: None,
-            },
-            DoctorCheck {
-                name: "dns".into(),
-                status: CheckStatus::Fail,
-                detail: "query timed out | resolver unreachable".into(),
-                latency_ms: Some(5000),
-            },
-        ])
-    }
-
-    #[test]
-    fn human_output_lists_checks_and_overall() {
-        let out = render_doctor_report(&sample_report(), OutputFormat::Human);
-        assert!(out.contains("config"));
-        assert!(out.contains("PASS"));
-        assert!(out.contains("FAIL"));
-        assert!(out.contains("5000ms"));
-        assert!(out.contains("Overall:"));
-    }
-
-    #[test]
-    fn json_output_round_trips_through_serde() {
-        let out = render_doctor_report(&sample_report(), OutputFormat::Json);
-        let parsed: DoctorReport = serde_json::from_str(&out).expect("valid JSON report");
-        assert_eq!(parsed.overall, CheckStatus::Fail);
-        assert_eq!(parsed.checks.len(), 2);
-    }
-
-    #[test]
-    fn markdown_output_is_a_table_with_escaped_pipes() {
-        let out = render_doctor_report(&sample_report(), OutputFormat::Markdown);
-        assert!(out.starts_with("# Doctor Report"));
-        assert!(out.contains("| config | PASS |"));
-        // The pipe inside the detail must be escaped so the table stays valid.
-        assert!(out.contains("timed out \\| resolver"));
-        assert!(out.contains("**Overall:** FAIL"));
-    }
-
-    #[test]
-    fn yaml_output_is_non_empty() {
-        let out = render_doctor_report(&sample_report(), OutputFormat::Yaml);
-        assert!(out.contains("overall"));
     }
 }
 

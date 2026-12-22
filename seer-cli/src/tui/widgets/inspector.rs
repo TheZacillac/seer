@@ -26,7 +26,7 @@ const MIN_VALUE: usize = 8;
 pub struct Field {
     pub label: &'static str,
     pub value: String,
-    pub tone: Option<&'static str>,
+    pub tone: Option<crate::tui::theme::Tone>,
 }
 
 impl Field {
@@ -38,7 +38,7 @@ impl Field {
         }
     }
 
-    pub fn tone(self, tone: &'static str) -> Self {
+    pub fn tone(self, tone: crate::tui::theme::Tone) -> Self {
         Self {
             tone: Some(tone),
             ..self

@@ -58,11 +58,8 @@ pub enum Payload {
     Delegation(Box<seer_core::dns::DelegationReport>),
     /// `subdomains --resolve` output (live/dead + dangling-CNAME classes).
     SubdomainClassification(Box<seer_core::SubdomainClassification>),
-    /// Unlike the others this has no `OutputFormatter` method — doctor reports
-    /// render through `crate::render_doctor_report`, the same helper the CLI
-    /// and REPL print with. Carried here anyway so `copy` after `doctor`
-    /// copies the doctor report instead of silently copying whatever ran
-    /// before it.
+    /// `seer doctor`. Carried here so `copy` after `doctor` copies the
+    /// doctor report instead of whatever ran before it.
     Doctor(Box<seer_core::doctor::DoctorReport>),
 }
 
@@ -207,9 +204,7 @@ pub fn serialize(data: &Payload, format: OutputFormat) -> String {
         Payload::Confusables(c) => fmt.format_confusables(c),
         Payload::Delegation(d) => fmt.format_delegation(d),
         Payload::SubdomainClassification(c) => fmt.format_subdomain_classification(c),
-        // No formatter method exists for doctor reports; reuse the shared
-        // renderer so copied text matches what `seer doctor --format …` prints.
-        Payload::Doctor(r) => crate::render_doctor_report(r, format),
+        Payload::Doctor(r) => fmt.format_doctor(r),
     }
 }
 

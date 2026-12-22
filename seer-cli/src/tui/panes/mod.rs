@@ -18,12 +18,13 @@ use crossterm::event::KeyEvent;
 
 use crate::tui::action::{Action, EditTarget, FetchReq, LensKey};
 use crate::tui::options::Options;
+use crate::tui::theme::Tone;
 
 /// Why `↵` did not start a Follow or Bulk run: one is in progress, and
 /// restarting would clear its results.
 pub(crate) fn already_running() -> PaneOutcome {
     PaneOutcome::Toast {
-        tone: "info",
+        tone: Tone::Info,
         msg: "already running — x in Details stops it".to_string(),
     }
 }
@@ -36,7 +37,7 @@ pub enum PaneOutcome {
     EditField(EditTarget),
     /// Show a transient toast (App calls `set_toast`).
     Toast {
-        tone: &'static str,
+        tone: Tone,
         msg: String,
     },
 }

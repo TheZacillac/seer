@@ -1041,7 +1041,7 @@ def test_ipv4_mapped_loopback_bind_does_not_depend_on_python_version(monkeypatch
     old stdlib behavior on whatever Python runs the suite."""
     import ipaddress
 
-    from seer_api.main import _is_loopback_host
+    from seer_api.guards import _is_loopback_host
 
     if buggy_stdlib:
         monkeypatch.setattr(

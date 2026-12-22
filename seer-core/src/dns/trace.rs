@@ -48,7 +48,7 @@
 //!
 //! **SSRF:** every server address — root hint, glue or resolved — passes
 //! [`crate::validation::describe_reserved_ip`] (via
-//! `delegation::partition_reserved`) before a query is sent; a reserved one
+//! `transport::partition_reserved`) before a query is sent; a reserved one
 //! is skipped and noted in the hop's `failed_servers`. Tests reach loopback
 //! fixtures only through `#[cfg(test)]` seams (`allowing_private_hosts`,
 //! `with_root_hints`, `with_port_map`, `with_recursive_upstream`, and
@@ -87,11 +87,13 @@ use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
-use super::delegation::{build_recursive_resolver, is_local_no_route, partition_reserved};
+use super::names::{prepare_query, wire_query_name};
 use super::query::{duration_ms, DnsStatus};
+use super::rdata::{to_dns_record, wire_type};
 use super::records::{DnsRecord, RecordType};
-use super::resolver::{fqdn, prepare_query, to_dns_record, wire_query_name, wire_type};
-use super::transport::{transport_reason, Transport};
+use super::resolver::{build_recursive_resolver, fqdn};
+use super::seams::Seams;
+use super::transport::{is_local_no_route, partition_reserved, transport_reason, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
 
@@ -230,24 +232,11 @@ pub struct DnsTracer {
     transport: Transport,
     /// Recursive resolver for glueless nameserver names.
     recursive: TokioResolver,
-    /// Test-only: pin the recursive resolver to a loopback mock.
-    #[cfg(test)]
-    recursive_upstream: Option<(IpAddr, u16)>,
     /// Test-only: root servers to start from instead of [`ROOT_SERVERS`].
     #[cfg(test)]
     root_hints: Option<Vec<NsCandidate>>,
-    /// Test-only: per-host port override for direct queries, so each mock
-    /// "server" can live on its own ephemeral loopback port.
-    #[cfg(test)]
-    port_map: Option<std::collections::HashMap<String, u16>>,
-    /// Test-only: skip the SSRF/reserved-IP validation on server addresses.
-    #[cfg(test)]
-    allow_private_hosts: bool,
-    /// Test-only: addresses a direct query fails for at once, before
-    /// anything is sent, each with the local socket error its function makes
-    /// (see `with_unroutable`).
-    #[cfg(test)]
-    unroutable: Vec<(IpAddr, fn() -> std::io::Error)>,
+    /// The `#[cfg(test)]` hooks for direct queries (see [`Seams`]).
+    seams: Seams,
 }
 
 impl std::fmt::Debug for DnsTracer {
@@ -273,15 +262,8 @@ impl DnsTracer {
             transport: Transport::new(DEFAULT_DNS_TIMEOUT),
             recursive: build_recursive_resolver(DEFAULT_DNS_TIMEOUT, None),
             #[cfg(test)]
-            recursive_upstream: None,
-            #[cfg(test)]
             root_hints: None,
-            #[cfg(test)]
-            port_map: None,
-            #[cfg(test)]
-            allow_private_hosts: false,
-            #[cfg(test)]
-            unroutable: Vec::new(),
+            seams: Seams::default(),
         }
     }
 
@@ -299,15 +281,15 @@ impl DnsTracer {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.transport = Transport::new(timeout);
-        self.recursive = build_recursive_resolver(timeout, self.recursive_upstream());
+        self.recursive = build_recursive_resolver(timeout, self.seams.recursive_upstream());
         self
     }
 
     /// Test-only: point the recursive resolver at a loopback mock server.
     #[cfg(test)]
     fn with_recursive_upstream(mut self, ip: IpAddr, port: u16) -> Self {
-        self.recursive_upstream = Some((ip, port));
-        self.recursive = build_recursive_resolver(self.timeout, self.recursive_upstream);
+        self.seams.recursive_upstream = Some((ip, port));
+        self.recursive = build_recursive_resolver(self.timeout, self.seams.recursive_upstream);
         self
     }
 
@@ -330,18 +312,14 @@ impl DnsTracer {
     /// without the trailing dot) to per-host mock ports instead of port 53.
     #[cfg(test)]
     fn with_port_map(mut self, map: std::collections::HashMap<String, u16>) -> Self {
-        self.port_map = Some(
-            map.into_iter()
-                .map(|(host, port)| (host.trim_end_matches('.').to_ascii_lowercase(), port))
-                .collect(),
-        );
+        self.seams.set_port_map(map);
         self
     }
 
     /// Test-only: allow queries to loopback/private addresses (mock servers).
     #[cfg(test)]
     fn allowing_private_hosts(mut self) -> Self {
-        self.allow_private_hosts = true;
+        self.seams.allow_private_hosts = true;
         self
     }
 
@@ -352,28 +330,8 @@ impl DnsTracer {
     /// kernel has IPv6 disabled.
     #[cfg(test)]
     fn with_unroutable(mut self, addrs: &[IpAddr], error: fn() -> std::io::Error) -> Self {
-        self.unroutable.extend(addrs.iter().map(|&ip| (ip, error)));
+        self.seams.add_unroutable(addrs, error);
         self
-    }
-
-    #[cfg(test)]
-    fn recursive_upstream(&self) -> Option<(IpAddr, u16)> {
-        self.recursive_upstream
-    }
-
-    #[cfg(not(test))]
-    fn recursive_upstream(&self) -> Option<(IpAddr, u16)> {
-        None
-    }
-
-    #[cfg(test)]
-    fn allow_private(&self) -> bool {
-        self.allow_private_hosts
-    }
-
-    #[cfg(not(test))]
-    fn allow_private(&self) -> bool {
-        false
     }
 
     /// The servers the walk starts from: the root hints, or the test seam's
@@ -386,38 +344,6 @@ impl DnsTracer {
     #[cfg(not(test))]
     fn root_servers(&self) -> Vec<NsCandidate> {
         root_hints()
-    }
-
-    /// Port used for a direct query to `host`. Always 53 in production; the
-    /// `#[cfg(test)]` port map lets each mock server bind its own ephemeral
-    /// loopback port.
-    #[cfg(test)]
-    fn direct_port(&self, host: &Name) -> u16 {
-        let key = name_text(host);
-        self.port_map
-            .as_ref()
-            .and_then(|map| map.get(key.trim_end_matches('.')).copied())
-            .unwrap_or(53)
-    }
-
-    #[cfg(not(test))]
-    fn direct_port(&self, _host: &Name) -> u16 {
-        53
-    }
-
-    /// The local routing failure the `#[cfg(test)]` seam simulates for `ip`,
-    /// if any. Never one in production: there the socket reports it.
-    #[cfg(test)]
-    fn simulated_no_route(&self, ip: IpAddr) -> Option<NetError> {
-        self.unroutable
-            .iter()
-            .find(|(addr, _)| *addr == ip)
-            .map(|(_, error)| NetError::from(error()))
-    }
-
-    #[cfg(not(test))]
-    fn simulated_no_route(&self, _ip: IpAddr) -> Option<NetError> {
-        None
     }
 
     /// Traces the resolution of `name` from the root servers down.
@@ -559,7 +485,7 @@ impl DnsTracer {
         qname: &Name,
         qtype: HickoryRecordType,
     ) -> LevelOutcome {
-        let (picks, mut failures) = plan_servers(servers, self.allow_private());
+        let (picks, mut failures) = plan_servers(servers, self.seams.allow_private());
         let mut queried = 0;
         let mut resolved = 0;
         // The last unusable response (an error RCODE or a lame reply), and
@@ -696,7 +622,7 @@ impl DnsTracer {
                 )
             }
         };
-        let (usable, refused) = partition_reserved(&ips, self.allow_private());
+        let (usable, refused) = partition_reserved(&ips, self.seams.allow_private());
         let mut notes: Vec<String> = refused
             .iter()
             .map(|(ip, reason)| server_note(host, *ip, &format!("refused, {reason}")))
@@ -720,11 +646,11 @@ impl DnsTracer {
         qname: &Name,
         qtype: HickoryRecordType,
     ) -> std::result::Result<Message, NetError> {
-        if let Some(no_route) = self.simulated_no_route(ip) {
+        if let Some(no_route) = self.seams.simulated_no_route(ip) {
             return Err(no_route);
         }
         let mut udp = ConnectionConfig::udp();
-        udp.port = self.direct_port(host);
+        udp.port = self.seams.direct_port(&name_text(host));
         // Delegation data must come from each server's own authority, not
         // from recursion or a forwarder's cache.
         let request = self.transport.request(qname.clone(), qtype, false);
@@ -996,7 +922,7 @@ fn server_note(host: &Name, ip: IpAddr, reason: &str) -> String {
 
 /// True when an exchange failed before its query left this host: the
 /// kernel had no route to the server, or no socket of its address family
-/// (see `delegation::is_local_no_route`).
+/// (see `transport::is_local_no_route`).
 fn is_no_route(err: &NetError) -> bool {
     matches!(err, NetError::Io(io) if is_local_no_route(io))
 }
@@ -1024,12 +950,12 @@ mod tests {
     use hickory_resolver::proto::rr::Record;
 
     use super::*;
-    use crate::dns::delegation::ADDRESS_FAMILY_UNSUPPORTED;
     use crate::dns::records::RecordData;
     use crate::dns::test_support::{
         a_rdata, cname_rdata, fq_name, record, soa_rdata, spawn_mock_dns, spawn_mock_dns_fn,
         spawn_mock_dns_fn_with_tcp, MockMode, MockReply,
     };
+    use crate::dns::transport::ADDRESS_FAMILY_UNSUPPORTED;
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 

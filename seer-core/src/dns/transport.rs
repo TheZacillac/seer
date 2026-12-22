@@ -40,7 +40,7 @@
 //! **SSRF:** the transport connects only to the addresses in the configs it
 //! is handed and never resolves a name. Callers vet those addresses first:
 //! the resolver's custom-nameserver path for `query`, and
-//! `delegation::partition_reserved` for every trace hop.
+//! [`partition_reserved`] for every trace hop and delegation probe.
 //!
 //! [`DnsResolver::query`]: crate::dns::DnsResolver::query
 
@@ -57,7 +57,6 @@ use hickory_resolver::proto::rr::{Name, RecordType as HickoryRecordType};
 use hickory_resolver::{ConnectionProvider, PoolContext, TlsConfig};
 use tracing::debug;
 
-use super::delegation::is_local_no_route;
 use super::resolver::{apply_standard_opts, RESOLVER_SENDS};
 
 /// A [`Transport::query`]'s deadline, in per-query timeouts: two
@@ -316,6 +315,55 @@ pub(crate) fn transport_reason(err: &NetError) -> String {
     }
 }
 
+/// True when an io transport error means the packet never left this host:
+/// the kernel had no route to the destination (ENETUNREACH/EHOSTUNREACH), or
+/// cannot open a socket of its address family at all (EAFNOSUPPORT — e.g. an
+/// IPv6 server on a host whose kernel has IPv6 disabled). `TimedOut` never
+/// reaches here — `From<io::Error> for NetError` folds it into
+/// `NetError::Timeout` (which stays a lameness signal: packets were sent).
+pub(crate) fn is_local_no_route(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{HostUnreachable, NetworkUnreachable};
+    matches!(err.kind(), NetworkUnreachable | HostUnreachable)
+        || err
+            .raw_os_error()
+            .is_some_and(|code| Some(code) == ADDRESS_FAMILY_UNSUPPORTED)
+}
+
+/// The OS error code for "address family not supported". std maps it to no
+/// `io::ErrorKind` of its own on any platform (it reads as uncategorized), so
+/// [`is_local_no_route`] matches the raw code: `EAFNOSUPPORT` on Unix, whose
+/// value differs across targets (97 on x86 and Arm Linux, 47 on macOS) —
+/// hence `libc` — and on Windows Winsock's `WSAEAFNOSUPPORT`, which is what
+/// std and tokio report for a failed socket call there (not the C runtime's
+/// `EAFNOSUPPORT`).
+#[cfg(unix)]
+pub(crate) const ADDRESS_FAMILY_UNSUPPORTED: Option<i32> = Some(libc::EAFNOSUPPORT);
+#[cfg(windows)]
+pub(crate) const ADDRESS_FAMILY_UNSUPPORTED: Option<i32> =
+    Some(windows_sys::Win32::Networking::WinSock::WSAEAFNOSUPPORT);
+#[cfg(not(any(unix, windows)))]
+pub(crate) const ADDRESS_FAMILY_UNSUPPORTED: Option<i32> = None;
+
+/// SSRF vetting for nameserver addresses, which come from untrusted DNS data
+/// (resolved NS names here, glue in the trace walker): splits `ips` into the
+/// addresses a direct query may be sent to and the refused ones, each with
+/// its [`crate::validation::describe_reserved_ip`] reason. `allow_private`
+/// is the `#[cfg(test)]` seam's flag and is always `false` in production.
+pub(crate) fn partition_reserved(
+    ips: &[IpAddr],
+    allow_private: bool,
+) -> (Vec<IpAddr>, Vec<(IpAddr, &'static str)>) {
+    let mut usable = Vec::new();
+    let mut refused = Vec::new();
+    for &ip in ips {
+        match crate::validation::describe_reserved_ip(&ip) {
+            Some(reason) if !allow_private => refused.push((ip, reason)),
+            _ => usable.push(ip),
+        }
+    }
+    (usable, refused)
+}
+
 #[cfg(test)]
 mod tests {
     //! Hermetic tests against the loopback fixture in
@@ -523,5 +571,25 @@ mod tests {
             .unwrap_err();
         assert_eq!(none.to_string(), "no nameserver to query");
         assert_eq!(none.reason(), "no nameserver to query");
+    }
+
+    #[test]
+    fn partition_reserved_refuses_reserved_addresses_with_their_reason() {
+        let public: IpAddr = "192.5.6.30".parse().unwrap();
+        let private: IpAddr = "10.0.0.53".parse().unwrap();
+        let loopback: IpAddr = "::1".parse().unwrap();
+        let (usable, refused) = partition_reserved(&[private, public, loopback], false);
+        assert_eq!(usable, vec![public]);
+        assert_eq!(
+            refused,
+            vec![
+                (private, "private network (RFC 1918)"),
+                (loopback, "IPv6 loopback (::1)")
+            ]
+        );
+        // The test seam's flag lets everything through, in order.
+        let (usable, refused) = partition_reserved(&[private, public], true);
+        assert_eq!(usable, vec![private, public]);
+        assert!(refused.is_empty());
     }
 }

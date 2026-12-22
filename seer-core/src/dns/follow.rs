@@ -258,7 +258,7 @@ impl DnsFollower {
         // The resolver's own per-name rule: keeps `www.` and passes an IPv6
         // PTR literal through (normalize_domain did neither). Prepared once,
         // here: every iteration resolves the prepared name as it is.
-        let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
+        let domain = crate::dns::names::prepare_query(domain, record_type)?;
         let started_at = Timestamp::now();
         // Bounded by `validate` above.
         let mut iterations: Vec<FollowIteration> = Vec::with_capacity(config.iterations);

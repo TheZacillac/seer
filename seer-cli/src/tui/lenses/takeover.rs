@@ -14,17 +14,17 @@ use seer_core::output::{sanitize_line, takeover_label};
 use seer_core::{TakeoverFinding, TakeoverVerdict};
 
 use crate::tui::action::LensData;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::inspector::Field;
 use crate::tui::widgets::or_dash;
 use crate::tui::widgets::page::{Block, Detail, Page, TableBlock};
 
-fn verdict_tone(v: TakeoverVerdict) -> &'static str {
+fn verdict_tone(v: TakeoverVerdict) -> Tone {
     match v {
-        TakeoverVerdict::Vulnerable => "fail",
-        TakeoverVerdict::Potential => "warn",
-        TakeoverVerdict::Inconclusive => "info",
-        TakeoverVerdict::Safe => "ok",
+        TakeoverVerdict::Vulnerable => Tone::Fail,
+        TakeoverVerdict::Potential => Tone::Warn,
+        TakeoverVerdict::Inconclusive => Tone::Info,
+        TakeoverVerdict::Safe => Tone::Ok,
     }
 }
 
@@ -300,9 +300,9 @@ mod tests {
 
     #[test]
     fn verdict_tones_and_labels() {
-        assert_eq!(verdict_tone(TakeoverVerdict::Vulnerable), "fail");
-        assert_eq!(verdict_tone(TakeoverVerdict::Potential), "warn");
-        assert_eq!(verdict_tone(TakeoverVerdict::Safe), "ok");
+        assert_eq!(verdict_tone(TakeoverVerdict::Vulnerable), Tone::Fail);
+        assert_eq!(verdict_tone(TakeoverVerdict::Potential), Tone::Warn);
+        assert_eq!(verdict_tone(TakeoverVerdict::Safe), Tone::Ok);
         assert_eq!(takeover_label(TakeoverVerdict::Vulnerable), "VULNERABLE");
         assert_eq!(takeover_label(TakeoverVerdict::Potential), "potential");
     }

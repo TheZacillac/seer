@@ -26,18 +26,20 @@ mod compare;
 mod delegation;
 mod dnssec;
 mod follow;
+mod names;
 mod nameserver;
 mod propagation;
 mod query;
+mod rdata;
 mod records;
 mod resolver;
+mod seams;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod trace;
 mod transport;
 
 pub use compare::{DnsComparator, DnsComparison, ServerResult};
-pub(crate) use delegation::is_local_no_route;
 pub use delegation::{
     DelegationChecker, DelegationReport, DnsNameservers, LameKind, LameNs, NsAddresses,
 };
@@ -56,6 +58,7 @@ pub use propagation::{
     ServerVerdict, UnreachableServer,
 };
 pub use query::{DnsQueryResult, DnsStatus, FailedType, WildcardProbe};
+pub(crate) use transport::is_local_no_route;
 // Crate-internal: the one wildcard-probe label generator, shared with
 // subdomain classification.
 pub(crate) use query::random_probe_label;
@@ -64,8 +67,8 @@ pub use resolver::{DnsPresence, DnsResolver};
 pub use trace::{DnsTrace, DnsTracer, TraceHop};
 // Crate-internal: shared with `net.rs` so the SSRF fallback resolver and the
 // main resolver cannot drift apart on option settings.
+pub(crate) use rdata::to_dns_record;
 pub(crate) use resolver::apply_standard_opts;
-pub(crate) use resolver::to_dns_record;
 
 /// The per-query DNS timeout when no config supplies one — the config
 /// file's `timeouts.dns_secs` default. One definition for every DNS client's

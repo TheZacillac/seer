@@ -14,7 +14,7 @@ use seer_core::output::sanitize_line;
 use seer_core::HeaderVerdict;
 
 use crate::tui::action::LensData;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::inspector::Field;
 use crate::tui::widgets::page::{Block, Detail, Page, TableBlock};
 use crate::tui::widgets::{dot, gauge};
@@ -24,21 +24,21 @@ const GAUGE: u16 = 30;
 
 /// Tone for a verdict, using the shared `Theme::tone` vocabulary so these
 /// verdicts read the same as every other status in the TUI.
-fn verdict_tone(v: HeaderVerdict) -> &'static str {
+fn verdict_tone(v: HeaderVerdict) -> Tone {
     match v {
-        HeaderVerdict::Strict | HeaderVerdict::Present => "ok",
+        HeaderVerdict::Strict | HeaderVerdict::Present => Tone::Ok,
         // Unknown is posture-only (a failed DNS lookup); headers never grade it.
-        HeaderVerdict::Moderate | HeaderVerdict::Weak | HeaderVerdict::Unknown => "warn",
-        HeaderVerdict::Absent => "fail",
+        HeaderVerdict::Moderate | HeaderVerdict::Weak | HeaderVerdict::Unknown => Tone::Warn,
+        HeaderVerdict::Absent => Tone::Fail,
     }
 }
 
 /// Grade band → tone. A/A+ pass, B/C partial, D and below fail.
-fn grade_tone(grade: &str) -> &'static str {
+fn grade_tone(grade: &str) -> Tone {
     match grade {
-        "A+" | "A" => "ok",
-        "B" | "C" => "warn",
-        _ => "fail",
+        "A+" | "A" => Tone::Ok,
+        "B" | "C" => Tone::Warn,
+        _ => Tone::Fail,
     }
 }
 
@@ -108,7 +108,7 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
 
     let cookies = (!h.cookies.is_empty()).then(|| {
         let flawed = h.cookies.iter().filter(|c| !c.issues.is_empty()).count();
-        let tone = if flawed == 0 { "ok" } else { "warn" };
+        let tone = if flawed == 0 { Tone::Ok } else { Tone::Warn };
         dot::line(
             theme,
             tone,
@@ -129,7 +129,7 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
             lines: h
                 .notes
                 .iter()
-                .map(|n| dot::line(theme, "warn", n.clone()))
+                .map(|n| dot::line(theme, Tone::Warn, n.clone()))
                 .collect(),
             offset: 0,
             unit: "advisories",
@@ -318,20 +318,20 @@ mod tests {
 
     #[test]
     fn verdict_tones_follow_severity() {
-        assert_eq!(verdict_tone(HeaderVerdict::Strict), "ok");
-        assert_eq!(verdict_tone(HeaderVerdict::Present), "ok");
-        assert_eq!(verdict_tone(HeaderVerdict::Moderate), "warn");
-        assert_eq!(verdict_tone(HeaderVerdict::Weak), "warn");
-        assert_eq!(verdict_tone(HeaderVerdict::Absent), "fail");
+        assert_eq!(verdict_tone(HeaderVerdict::Strict), Tone::Ok);
+        assert_eq!(verdict_tone(HeaderVerdict::Present), Tone::Ok);
+        assert_eq!(verdict_tone(HeaderVerdict::Moderate), Tone::Warn);
+        assert_eq!(verdict_tone(HeaderVerdict::Weak), Tone::Warn);
+        assert_eq!(verdict_tone(HeaderVerdict::Absent), Tone::Fail);
     }
 
     #[test]
     fn grade_tones_follow_bands() {
-        assert_eq!(grade_tone("A+"), "ok");
-        assert_eq!(grade_tone("A"), "ok");
-        assert_eq!(grade_tone("B"), "warn");
-        assert_eq!(grade_tone("C"), "warn");
-        assert_eq!(grade_tone("D"), "fail");
-        assert_eq!(grade_tone("F"), "fail");
+        assert_eq!(grade_tone("A+"), Tone::Ok);
+        assert_eq!(grade_tone("A"), Tone::Ok);
+        assert_eq!(grade_tone("B"), Tone::Warn);
+        assert_eq!(grade_tone("C"), Tone::Warn);
+        assert_eq!(grade_tone("D"), Tone::Fail);
+        assert_eq!(grade_tone("F"), Tone::Fail);
     }
 }

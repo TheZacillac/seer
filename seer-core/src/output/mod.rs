@@ -75,6 +75,7 @@ macro_rules! with_report_methods {
             format_service(report: crate::svcb::ServiceReport);
             format_subdomain_classification(result: crate::subdomains::SubdomainClassification);
             format_subdomain_baseline_diff(report: crate::subdomains::SubdomainBaselineDiff);
+            format_doctor(report: crate::doctor::DoctorReport);
         }
     };
 }

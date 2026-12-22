@@ -36,7 +36,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::pin;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,26 +47,25 @@ use hickory_resolver::config::{
 use hickory_resolver::lookup::Lookup;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::NetError;
-use hickory_resolver::proto::dnssec::PublicKey;
-use hickory_resolver::proto::rr::rdata::svcb::{SvcParamKey, SvcParamValue, SVCB};
-use hickory_resolver::proto::rr::rdata::CAA;
-use hickory_resolver::proto::rr::{
-    Name, RData as HickoryRData, Record, RecordType as HickoryRecordType,
-};
-use hickory_resolver::proto::serialize::binary::BinEncodable;
+use hickory_resolver::proto::rr::{Name, RecordType as HickoryRecordType};
 use hickory_resolver::TokioResolver;
 use tracing::{debug, instrument};
 
+use super::names::{
+    parse_srv_query, prepare_query, ptr_query_name, srv_format_error, srv_query_name,
+    wire_query_name, PreparedName,
+};
 use super::nameserver::{NameserverProtocol, NameserverSpec};
 use super::query::{
     answered_locally, dedupe_records, fold_any, merge_any, random_probe_label, wildcard_outcome,
     wildcard_probe_name, DnsQueryResult, Exchange, SubQuery, WildcardProbe,
 };
-use super::records::{DnsRecord, RecordData, RecordType, SvcParam};
+use super::rdata::{convert_rdata, unsupported_record_type, wire_type, NameSpelling};
+use super::records::{DnsRecord, RecordData, RecordType};
 use super::transport::{NoResponse, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
-use crate::validation::{normalize_domain, normalize_query_name};
+use crate::validation::normalize_domain;
 
 /// hickory's `ResolverOpts::attempts`: how many times a lookup that ended
 /// without an answer is sent *again*. The name misleads — hickory's
@@ -367,6 +365,19 @@ pub(crate) fn google_or_pinned(upstream: Option<(IpAddr, u16)>) -> ResolverConfi
         None => default_upstream_config(),
         Some((ip, port)) => single_server_config(ip, port, false),
     }
+}
+
+/// Builds the recursive resolver: Google DNS (UDP+TCP) in production, or a
+/// pinned loopback upstream for the `#[cfg(test)]` seam. Shared by the
+/// delegation checker and the trace walker (`dns::trace`), which resolves glueless nameservers through
+/// it. Built by [`build_plain_resolver`], the one builder for plain
+/// UDP/TCP upstreams, so the option set cannot drift from the main
+/// resolver's (a hand-copied version once lacked the pinned server ordering).
+pub(crate) fn build_recursive_resolver(
+    timeout: Duration,
+    upstream: Option<(IpAddr, u16)>,
+) -> TokioResolver {
+    build_plain_resolver(google_or_pinned(upstream), timeout)
 }
 
 /// Appends the root dot so hickory treats `name` as fully qualified (no
@@ -1342,577 +1353,6 @@ impl DnsResolver {
         classify_ns_presence(&self.resolve(&apex, RecordType::NS, None).await)
     }
 }
-
-/// Prepares the query name for a DNS record lookup.
-///
-/// Record queries are about one exact DNS name, so this normalizes with
-/// [`normalize_query_name`], which — unlike [`normalize_domain`] — keeps a
-/// leading `www.`: `www` routinely carries its own records (typically a
-/// CNAME), and stripping it silently answered `dig www.example.com CNAME` for
-/// the apex. It also accepts a leading wildcard label (`*.example.com`), so
-/// the wildcard's own records can be queried like any other name.
-///
-/// PTR queries may be given a raw IP literal. IPv6 literals in particular must
-/// NOT pass through the normalizer: its trailing-`:port` strip heuristic
-/// truncates the final hextet (e.g. `::1111` → dropped) and the remaining `:`
-/// separators then fail character validation, so IPv6 reverse lookups errored
-/// out with "Invalid domain name" before ever reaching `ptr_query_name`. For PTR
-/// queries we therefore detect an IP literal up front and pass it through in
-/// canonical form; everything else (domains, and PTR queries given a
-/// reverse-DNS name such as `1.1.1.1.in-addr.arpa`) is normalized as usual.
-///
-/// Shared (crate-internal) with compare / propagation / follow so every entry
-/// point that stores or echoes the queried name agrees with what `resolve`
-/// actually queries — they previously re-normalized with `normalize_domain`,
-/// losing `www.` and mangling IPv6 PTR literals.
-///
-/// The result is a [`PreparedName`], not a `String`, because preparing is
-/// not idempotent: a name must go through here exactly once.
-pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<PreparedName> {
-    prepare_query_with(domain, record_type, normalize_query_name)
-}
-
-/// A query name that has been through [`prepare_query`] — the form results
-/// report (lowercase, no trailing dot; an IP literal for a PTR query).
-///
-/// A type of its own because preparing is not idempotent: an absolute
-/// single label (`com.`, `localhost.`) is a valid name only with its dot,
-/// and comes out without it (`com`), which the normalizer then refuses as a
-/// bare label. Callers that prepare a name up front (compare, propagation,
-/// follow) therefore hand this to the resolver's entry points that take a
-/// prepared name, which do not prepare again; only [`prepare_query`] builds
-/// one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PreparedName(String);
-
-impl PreparedName {
-    /// The prepared name as an owned string, for a result's `domain` field.
-    pub(crate) fn into_string(self) -> String {
-        self.0
-    }
-}
-
-impl std::ops::Deref for PreparedName {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl PartialEq<&str> for PreparedName {
-    fn eq(&self, other: &&str) -> bool {
-        self.0 == *other
-    }
-}
-
-impl std::fmt::Display for PreparedName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// [`prepare_query`] with the normalizer injected, so the IP-literal PTR path
-/// is testable against a rejecting normalizer (the real one reads the
-/// process-global `SEER_DOMAIN_ALLOWLIST`, which tests cannot set).
-fn prepare_query_with(
-    domain: &str,
-    record_type: RecordType,
-    normalize: impl Fn(&str) -> Result<String>,
-) -> Result<PreparedName> {
-    if record_type == RecordType::PTR {
-        if let Ok(ip) = IpAddr::from_str(domain.trim()) {
-            // `SEER_DOMAIN_ALLOWLIST` is enforced inside the normalizer, which
-            // an IP literal skips. Run the name that will actually be queried
-            // (the reverse-DNS name) through it, so a PTR query for an IP
-            // obeys the allowlist exactly like the equivalent
-            // `x.x.x.x.in-addr.arpa` query does.
-            normalize(&reverse_dns_name(&ip))?;
-            return Ok(PreparedName(ip.to_string()));
-        }
-    }
-    normalize(domain).map(PreparedName)
-}
-
-/// Parses a `dig`-style SRV query name of the form `_service._proto.name` into
-/// its `(service, protocol, name)` parts, with the leading underscores
-/// stripped. Returns `None` when the input is not in that shape — e.g. a bare
-/// domain with no service/proto labels — so callers can surface a usage hint.
-pub(crate) fn parse_srv_query(name: &str) -> Option<(String, String, String)> {
-    let mut parts = name.splitn(3, '.');
-    let service = parts.next()?.strip_prefix('_')?;
-    let protocol = parts.next()?.strip_prefix('_')?;
-    let rest = parts.next()?;
-    if service.is_empty() || protocol.is_empty() || rest.is_empty() {
-        return None;
-    }
-    Some((service.to_string(), protocol.to_string(), rest.to_string()))
-}
-
-/// Builds the validated `_service._proto.domain` SRV query name. The labels
-/// are checked first (a DNS query-injection guard): a bad one is a caller
-/// mistake, so it is [`SeerError::InvalidInput`], not a retryable DNS error.
-fn srv_query_name(service: &str, protocol: &str, domain: &str) -> Result<String> {
-    if !is_valid_srv_label(service) {
-        return Err(SeerError::InvalidInput(format!(
-            "invalid SRV service name: {}",
-            service
-        )));
-    }
-    if !is_valid_srv_label(protocol) {
-        return Err(SeerError::InvalidInput(format!(
-            "invalid SRV protocol name: {}",
-            protocol
-        )));
-    }
-    Ok(format!("_{}._{}.{}", service, protocol, domain))
-}
-
-/// The name a PTR query asks for: the reverse-DNS name of an IP literal, or
-/// the (already reverse) name as given.
-fn ptr_query_name(domain: &str) -> String {
-    match IpAddr::from_str(domain) {
-        Ok(ip) => reverse_dns_name(&ip),
-        Err(_) => domain.to_string(),
-    }
-}
-
-/// The name that goes on the wire for a prepared query (the output of
-/// [`prepare_query`]), with `resolve`'s rules: SRV must be a valid
-/// `_service._proto.name`, and PTR turns an IP literal into its reverse name.
-/// Shared with the trace walker (`dns::trace`), so a trace asks for — and
-/// reports — the name `query` would.
-pub(crate) fn wire_query_name(domain: &str, record_type: RecordType) -> Result<String> {
-    match record_type {
-        RecordType::SRV => {
-            let (service, protocol, name) = parse_srv_query(domain).ok_or_else(srv_format_error)?;
-            srv_query_name(&service, &protocol, &name)
-        }
-        RecordType::PTR => Ok(ptr_query_name(domain)),
-        _ => Ok(domain.to_string()),
-    }
-}
-
-/// The canonical "bad SRV query name" error, shared by the single-query resolver
-/// path and the propagation checker so both reject a bare-domain SRV query with
-/// the identical permanent `InvalidInput` message.
-pub(crate) fn srv_format_error() -> SeerError {
-    SeerError::InvalidInput(
-        "SRV records require service name format: _service._proto.name".to_string(),
-    )
-}
-
-fn reverse_dns_name(ip: &IpAddr) -> String {
-    match ip {
-        IpAddr::V4(addr) => {
-            let octets = addr.octets();
-            format!(
-                "{}.{}.{}.{}.in-addr.arpa",
-                octets[3], octets[2], octets[1], octets[0]
-            )
-        }
-        IpAddr::V6(addr) => {
-            let segments = addr.segments();
-            // 32 hex nibbles + 31 dots + ".ip6.arpa" (9) = 72 chars
-            let mut result = String::with_capacity(72);
-            let mut first = true;
-            for segment in segments.iter().rev() {
-                for shift in [0, 4, 8, 12] {
-                    if !first {
-                        result.push('.');
-                    }
-                    first = false;
-                    let nibble = (segment >> shift) & 0xF;
-                    result
-                        .push(char::from_digit(nibble as u32, 16).expect("nibble is always 0-15"));
-                }
-            }
-            result.push_str(".ip6.arpa");
-            result
-        }
-    }
-}
-
-fn parse_caa(caa: &CAA) -> (u8, String, String) {
-    // hickory 0.26: CAA fields are public. `flags()` reassembles the full
-    // wire flags byte — the issuer-critical bit plus the reserved bits hickory
-    // keeps in `reserved_flags` — so the reported value matches what the zone
-    // publishes (rebuilding it from `issuer_critical` alone dropped the
-    // reserved bits). `value` is a `Vec<u8>` because RFC 8659 permits binary
-    // values for unknown property types. For seer's reporting purposes the
-    // common tags (issue/issuewild/iodef) are always UTF-8, so a lossy
-    // conversion preserves prior behavior without panicking on the rare
-    // binary case.
-    let flags = caa.flags();
-    let tag = caa.tag.clone();
-    let value = String::from_utf8_lossy(&caa.value).to_string();
-    (flags, tag, value)
-}
-
-/// Splits HTTPS/SVCB RDATA (RFC 9460) into priority, target name and
-/// SvcParams in presentation form.
-///
-/// The presentation is built here rather than taken from hickory's
-/// `Display`, which leaves a trailing comma on every list (`h3,h2,`) and
-/// names unregistered keys `unknown<N>` instead of RFC 9460's `key<N>`.
-fn parse_svcb(svcb: &SVCB, names: NameSpelling) -> (u16, String, Vec<SvcParam>) {
-    let params = svcb
-        .svc_params
-        .iter()
-        .map(|(key, value)| SvcParam {
-            key: svc_param_key_name(*key),
-            value: svc_param_value(value),
-        })
-        .collect();
-    (svcb.svc_priority, names.spell(&svcb.target_name), params)
-}
-
-/// The RFC 9460 presentation name of a SvcParamKey: the registered name, or
-/// `key<N>` (§2.1) for any other key.
-fn svc_param_key_name(key: SvcParamKey) -> String {
-    match key {
-        SvcParamKey::Mandatory => "mandatory".to_string(),
-        SvcParamKey::Alpn => "alpn".to_string(),
-        SvcParamKey::NoDefaultAlpn => "no-default-alpn".to_string(),
-        SvcParamKey::Port => "port".to_string(),
-        SvcParamKey::Ipv4Hint => "ipv4hint".to_string(),
-        SvcParamKey::EchConfigList => "ech".to_string(),
-        SvcParamKey::Ipv6Hint => "ipv6hint".to_string(),
-        SvcParamKey::Key(_) | SvcParamKey::Key65535 | SvcParamKey::Unknown(_) => {
-            format!("key{}", u16::from(key))
-        }
-    }
-}
-
-/// The presentation value of a SvcParam, unquoted (RFC 9460 §2.1, §7): lists
-/// are comma-separated, `ech` is base64, `no-default-alpn` is empty, and an
-/// opaque value is a character-string with `\DDD` escapes.
-fn svc_param_value(value: &SvcParamValue) -> String {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    fn join<T: std::fmt::Display>(items: impl Iterator<Item = T>) -> String {
-        items
-            .map(|item| item.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-    match value {
-        SvcParamValue::Mandatory(keys) => join(keys.0.iter().map(|k| svc_param_key_name(*k))),
-        // Two levels of escaping, undone in reverse by a parser (RFC 9460
-        // Appendix A.1): the value-list level first (`\` → `\\`, `,` → `\,`)
-        // so a comma inside an alpn-id does not split it, then the
-        // character-string level over the result — `f\oo,bar` becomes
-        // `f\\\\oo\\,bar` (Appendix D.2).
-        SvcParamValue::Alpn(alpn) => join(alpn.0.iter().map(|id| {
-            let listed = id.replace('\\', "\\\\").replace(',', "\\,");
-            escape_char_string(listed.as_bytes())
-        })),
-        SvcParamValue::NoDefaultAlpn => String::new(),
-        SvcParamValue::Port(port) => port.to_string(),
-        SvcParamValue::Ipv4Hint(hint) => join(hint.0.iter().map(|a| a.0)),
-        SvcParamValue::EchConfigList(ech) => STANDARD.encode(&ech.0),
-        SvcParamValue::Ipv6Hint(hint) => join(hint.0.iter().map(|aaaa| aaaa.0)),
-        SvcParamValue::Unknown(opaque) => escape_char_string(&opaque.0),
-    }
-}
-
-/// Renders bytes as an unquoted DNS character-string (RFC 1035 §5.1):
-/// printable ASCII stays, `"` and `\` are backslash-escaped, and anything
-/// else — space and control bytes included, so the value is one token —
-/// becomes `\DDD`.
-fn escape_char_string(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        match b {
-            b'"' | b'\\' => {
-                out.push('\\');
-                out.push(char::from(b));
-            }
-            0x21..=0x7E => out.push(char::from(b)),
-            _ => out.push_str(&format!("\\{b:03}")),
-        }
-    }
-    out
-}
-
-/// Maps a concrete seer [`RecordType`] to the hickory wire type it queries.
-///
-/// `ANY` is a composite lookup (a fan-out over `ANY_TYPES`) and deliberately
-/// has no wire type. `SRV` maps to its wire type, but `resolve` routes it
-/// through its dedicated `_service._proto.name` path (`resolve_srv_core`), so
-/// [`DnsResolver::resolve_type`] still rejects both.
-pub(crate) fn wire_type(record_type: RecordType) -> Option<HickoryRecordType> {
-    Some(match record_type {
-        RecordType::A => HickoryRecordType::A,
-        RecordType::AAAA => HickoryRecordType::AAAA,
-        RecordType::CNAME => HickoryRecordType::CNAME,
-        RecordType::MX => HickoryRecordType::MX,
-        RecordType::NS => HickoryRecordType::NS,
-        RecordType::TXT => HickoryRecordType::TXT,
-        RecordType::SOA => HickoryRecordType::SOA,
-        RecordType::PTR => HickoryRecordType::PTR,
-        RecordType::SRV => HickoryRecordType::SRV,
-        RecordType::CAA => HickoryRecordType::CAA,
-        RecordType::DNSKEY => HickoryRecordType::DNSKEY,
-        RecordType::DS => HickoryRecordType::DS,
-        // RFC 7344 child-side copies of DS/DNSKEY, published for the parent
-        // to pick up (automated DS maintenance).
-        RecordType::CDS => HickoryRecordType::CDS,
-        RecordType::CDNSKEY => HickoryRecordType::CDNSKEY,
-        // RFC 9460 service bindings.
-        RecordType::HTTPS => HickoryRecordType::HTTPS,
-        RecordType::SVCB => HickoryRecordType::SVCB,
-        // TLSA queries are how DANE clients discover the certificate
-        // association data for a TLS endpoint. The convention is
-        // `_<port>._<proto>.<host>` (e.g. `_443._tcp.example.com`); seer
-        // does not enforce the label shape because TLSA is also used for
-        // other transports.
-        RecordType::TLSA => HickoryRecordType::TLSA,
-        RecordType::SSHFP => HickoryRecordType::SSHFP,
-        RecordType::NAPTR => HickoryRecordType::NAPTR,
-        RecordType::ANY => return None,
-    })
-}
-
-/// The canonical error for record types that cannot be resolved as a single
-/// wire query, shared by every dispatch path so the message never diverges.
-fn unsupported_record_type(record_type: RecordType) -> SeerError {
-    SeerError::DnsError(format!("unsupported record type: {}", record_type))
-}
-
-/// Uppercase hex rendering for wire-format byte fields (DS digests, TLSA
-/// certificate data, SSHFP fingerprints), matching dig's presentation.
-fn hex_upper(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02X}", b)).collect()
-}
-
-/// How [`convert_rdata`] spells the domain names inside RDATA: a CNAME,
-/// PTR, SRV, HTTPS/SVCB or NAPTR target, an MX exchange, an NS host, an SOA
-/// mname/rname.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NameSpelling {
-    /// hickory's `Display`, which decodes IDN labels to Unicode: what
-    /// [`DnsResolver::resolve`] has always returned, kept for its callers.
-    Display,
-    /// ASCII, an IDN label as its `xn--` A-label — the spelling of owner and
-    /// query names (see `owner_name`), so every name in a result compares
-    /// as written (a CNAME target equals the next hop's owner) and reads as
-    /// dig prints it.
-    Ascii,
-}
-
-impl NameSpelling {
-    fn spell(self, name: &Name) -> String {
-        match self {
-            NameSpelling::Display => name.to_string(),
-            NameSpelling::Ascii => name.to_ascii(),
-        }
-    }
-}
-
-/// Converts one hickory answer's RData into our [`RecordData`], if it is the
-/// variant `record_type` asked for, spelling the names in it as `names`
-/// says. Any other RData in the answer section (e.g. a CNAME returned
-/// alongside A records) yields `None` and is skipped.
-///
-/// This is the single RData→RecordData conversion table used by every
-/// resolution path.
-pub(crate) fn convert_rdata(
-    record_type: RecordType,
-    data: &HickoryRData,
-    names: NameSpelling,
-) -> Option<RecordData> {
-    use hickory_resolver::proto::dnssec::rdata::DNSSECRData;
-
-    match (record_type, data) {
-        (RecordType::A, HickoryRData::A(addr)) => Some(RecordData::A {
-            address: addr.0.to_string(),
-        }),
-        (RecordType::AAAA, HickoryRData::AAAA(addr)) => Some(RecordData::AAAA {
-            address: addr.0.to_string(),
-        }),
-        (RecordType::CNAME, HickoryRData::CNAME(cname)) => Some(RecordData::CNAME {
-            target: names.spell(&cname.0),
-        }),
-        (RecordType::MX, HickoryRData::MX(mx)) => Some(RecordData::MX {
-            preference: mx.preference,
-            exchange: names.spell(&mx.exchange),
-        }),
-        (RecordType::NS, HickoryRData::NS(ns)) => Some(RecordData::NS {
-            nameserver: names.spell(&ns.0),
-        }),
-        // `text` is decoded from the joined bytes: a multi-byte character may
-        // straddle two character-strings (they split at 255 bytes, not at a
-        // character boundary), and decoding each alone would garble it.
-        (RecordType::TXT, HickoryRData::TXT(txt)) => Some(RecordData::TXT {
-            text: String::from_utf8_lossy(&txt.txt_data.concat()).into_owned(),
-            strings: txt
-                .txt_data
-                .iter()
-                .map(|data| String::from_utf8_lossy(data).into_owned())
-                .collect(),
-        }),
-        (RecordType::SOA, HickoryRData::SOA(soa)) => Some(RecordData::SOA {
-            mname: names.spell(&soa.mname),
-            rname: names.spell(&soa.rname),
-            serial: soa.serial,
-            // hickory models refresh/retry/expire as i32, but they are
-            // unsigned 32-bit wire intervals. A value >= 2^31 arrives as a
-            // negative i32; `try_into()` would fail and zero it out, hiding
-            // the real (large) value. `as u32` reinterprets the bits to the
-            // correct unsigned value instead.
-            refresh: soa.refresh as u32,
-            retry: soa.retry as u32,
-            expire: soa.expire as u32,
-            minimum: soa.minimum,
-        }),
-        (RecordType::PTR, HickoryRData::PTR(ptr)) => Some(RecordData::PTR {
-            target: names.spell(&ptr.0),
-        }),
-        (RecordType::SRV, HickoryRData::SRV(srv)) => Some(RecordData::SRV {
-            priority: srv.priority,
-            weight: srv.weight,
-            port: srv.port,
-            target: names.spell(&srv.target),
-        }),
-        (RecordType::CAA, HickoryRData::CAA(caa)) => {
-            let (flags, tag, value) = parse_caa(caa);
-            Some(RecordData::CAA { flags, tag, value })
-        }
-        (RecordType::DNSKEY, HickoryRData::DNSSEC(DNSSECRData::DNSKEY(dnskey))) => {
-            use base64::{engine::general_purpose::STANDARD, Engine};
-            let public_key_buf = dnskey.public_key();
-            Some(RecordData::DNSKEY {
-                flags: dnskey.flags(),
-                // Protocol is always 3 for DNSSEC (RFC 4034)
-                protocol: 3,
-                algorithm: u8::from(public_key_buf.algorithm()),
-                public_key: STANDARD.encode(public_key_buf.public_bytes()),
-            })
-        }
-        (RecordType::DS, HickoryRData::DNSSEC(DNSSECRData::DS(ds))) => Some(RecordData::DS {
-            key_tag: ds.key_tag(),
-            algorithm: u8::from(ds.algorithm()),
-            digest_type: u8::from(ds.digest_type()),
-            digest: hex_upper(ds.digest()),
-        }),
-        // hickory models the RFC 8078 delete request's algorithm 0 as `None`.
-        (RecordType::CDS, HickoryRData::DNSSEC(DNSSECRData::CDS(cds))) => Some(RecordData::CDS {
-            key_tag: cds.key_tag(),
-            algorithm: cds.algorithm().map_or(0, u8::from),
-            digest_type: u8::from(cds.digest_type()),
-            digest: hex_upper(cds.digest()),
-        }),
-        (RecordType::CDNSKEY, HickoryRData::DNSSEC(DNSSECRData::CDNSKEY(cdnskey))) => {
-            use base64::{engine::general_purpose::STANDARD, Engine};
-            // hickory keeps the key bytes private and exposes them only as a
-            // `PublicKeyBuf`, which a delete request (algorithm 0) has none
-            // of. The RDATA layout is fixed (RFC 7344 §3.2, identical to
-            // DNSKEY: flags(2) protocol(1) algorithm(1) key), so read the key
-            // from the re-encoded RDATA — exact for every record, delete
-            // requests included.
-            let rdata = cdnskey.to_bytes().ok()?;
-            Some(RecordData::CDNSKEY {
-                flags: cdnskey.flags(),
-                // Protocol is always 3 (RFC 4034); hickory rejects any other.
-                protocol: 3,
-                algorithm: cdnskey.algorithm().map_or(0, u8::from),
-                public_key: STANDARD.encode(rdata.get(4..)?),
-            })
-        }
-        (RecordType::HTTPS, HickoryRData::HTTPS(https)) => {
-            let (priority, target, params) = parse_svcb(&https.0, names);
-            Some(RecordData::HTTPS {
-                priority,
-                target,
-                params,
-            })
-        }
-        (RecordType::SVCB, HickoryRData::SVCB(svcb)) => {
-            let (priority, target, params) = parse_svcb(svcb, names);
-            Some(RecordData::SVCB {
-                priority,
-                target,
-                params,
-            })
-        }
-        (RecordType::TLSA, HickoryRData::TLSA(tlsa)) => Some(RecordData::TLSA {
-            cert_usage: u8::from(tlsa.cert_usage),
-            selector: u8::from(tlsa.selector),
-            matching: u8::from(tlsa.matching),
-            cert_data: hex_upper(&tlsa.cert_data),
-        }),
-        (RecordType::SSHFP, HickoryRData::SSHFP(sshfp)) => Some(RecordData::SSHFP {
-            algorithm: u8::from(sshfp.algorithm),
-            fingerprint_type: u8::from(sshfp.fingerprint_type),
-            fingerprint: hex_upper(&sshfp.fingerprint),
-        }),
-        // flags/services/regexp are DNS <character-string>s (raw bytes);
-        // they are conventionally ASCII, so a lossy decode is a faithful,
-        // panic-free rendering.
-        (RecordType::NAPTR, HickoryRData::NAPTR(naptr)) => Some(RecordData::NAPTR {
-            order: naptr.order,
-            preference: naptr.preference,
-            flags: String::from_utf8_lossy(&naptr.flags).into_owned(),
-            services: String::from_utf8_lossy(&naptr.services).into_owned(),
-            regexp: String::from_utf8_lossy(&naptr.regexp).into_owned(),
-            replacement: names.spell(&naptr.replacement),
-        }),
-        _ => None,
-    }
-}
-
-/// The seer [`RecordType`] a hickory wire type maps to, if seer models it.
-///
-/// Derived from [`wire_type`] over [`RecordType::ALL`], so the two directions
-/// cannot drift: a type added to `wire_type` is recognized here too.
-pub(crate) fn from_wire_type(wire: HickoryRecordType) -> Option<RecordType> {
-    RecordType::ALL
-        .iter()
-        .copied()
-        .find(|t| wire_type(*t) == Some(wire))
-}
-
-/// Converts one hickory record into a [`DnsRecord`] under its real owner
-/// name, typed by the record's own wire type — the conversion for any path
-/// that reports a response section as-is (a CNAME chain, an authority SOA, a
-/// trace hop), where records of several types and owners appear together.
-///
-/// The owner name is ASCII (see `owner_name`) and loses its trailing root
-/// dot, matching how query names are reported; the names in the record's
-/// data are ASCII too ([`NameSpelling::Ascii`]), so the result uses one
-/// spelling throughout. Returns `None` for types seer does not model.
-pub(crate) fn to_dns_record(record: &Record) -> Option<DnsRecord> {
-    let record_type = from_wire_type(record.record_type())?;
-    let data = convert_rdata(record_type, &record.data, NameSpelling::Ascii)?;
-    Some(DnsRecord {
-        name: owner_name(&record.name),
-        record_type,
-        ttl: record.ttl,
-        data,
-    })
-}
-
-/// A hickory name as seer reports an owner: in ASCII — an IDN label as its
-/// `xn--` A-label, the spelling of the (normalized) query name it sits
-/// beside — and without the trailing root dot, except for the root itself
-/// (`.`). hickory's `Display` would decode A-labels to Unicode.
-fn owner_name(name: &Name) -> String {
-    let text = name.to_ascii();
-    match text.strip_suffix('.') {
-        Some(rest) if !rest.is_empty() => rest.to_string(),
-        _ => text,
-    }
-}
-
-/// Validates SRV service/protocol labels (alphanumeric and hyphens only, no dots)
-fn is_valid_srv_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 63
-        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-}
-
 #[cfg(test)]
 mod tests {
     //! Unit tests for the pure helpers and public surface of the DNS
@@ -1923,6 +1363,12 @@ mod tests {
     //! (`dns/dnssec.rs`, `dns/follow.rs`).
 
     use super::*;
+    use crate::dns::names::*;
+    use crate::dns::rdata::*;
+    use crate::validation::normalize_query_name;
+    use hickory_resolver::proto::rr::rdata::svcb::{SvcParamValue, SVCB};
+    use hickory_resolver::proto::rr::rdata::CAA;
+    use hickory_resolver::proto::rr::{RData as HickoryRData, Record};
 
     /// Regression: an intermittent 5-second stall on every default-resolver
     /// lookup, and an outright `seer doctor` FAIL, on hosts that advertise an

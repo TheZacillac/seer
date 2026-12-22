@@ -3,7 +3,7 @@ use ratatui::text::Line;
 use seer_core::CertWarningSeverity;
 
 use crate::tui::action::LensData;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::page::{Block, Page};
 use crate::tui::widgets::{chips, dot, or_dash};
 
@@ -33,8 +33,8 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
         .iter()
         .map(|w| {
             let tone = match w.severity {
-                CertWarningSeverity::Critical => "fail",
-                CertWarningSeverity::Warning => "warn",
+                CertWarningSeverity::Critical => Tone::Fail,
+                CertWarningSeverity::Warning => Tone::Warn,
             };
             dot::line(theme, tone, w.message.clone())
         })

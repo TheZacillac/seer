@@ -456,7 +456,7 @@ fn classify_send_error(e: reqwest::Error, first_hop: bool) -> SendError {
 
 /// Whether any io error in `error`'s source chain (or wrapped inside one)
 /// means the packet never left this host — the DNS layer's rule,
-/// `dns::delegation::is_local_no_route`.
+/// `dns::transport::is_local_no_route`.
 fn is_local_failure(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut next = Some(error);
     while let Some(err) = next {

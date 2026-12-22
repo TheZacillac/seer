@@ -13,36 +13,149 @@ use seer_core::bulk::BulkOperation;
 use seer_core::colors::CatppuccinExt;
 use seer_core::RecordType;
 
+use crate::bulk_csv;
+
 /// Maximum number of domains accepted for a single CLI/REPL bulk run.
 pub const MAX_BULK_DOMAINS: usize = 1000;
 
-/// Bulk operations with one-line descriptions, in the TUI's `o` cycling
-/// order: the single list behind help text, error messages, the REPL
-/// completer, and the TUI presets. [`bulk_operation_for`] also accepts the
-/// `dns`/`propagation` aliases.
-pub const BULK_OPS: &[(&str, &str)] = &[
-    ("lookup", "Smart lookup (RDAP first, WHOIS fallback)"),
-    ("status", "Check HTTP, SSL, and domain expiration"),
-    ("dig", "Query DNS records (alias: dns)"),
-    ("avail", "Check domain registration availability"),
-    ("info", "Comprehensive domain info (RDAP + WHOIS merged)"),
-    ("whois", "Query WHOIS information"),
-    ("rdap", "Query RDAP registry data"),
-    ("ssl", "Inspect SSL certificate chain (deep)"),
-    ("prop", "Check DNS propagation (alias: propagation)"),
-    (
-        "posture",
-        "SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE posture",
-    ),
-    ("confusables", "Look-alike scan (costly per domain)"),
-    ("caa", "Look up CAA (cert authority) policy"),
-    (
-        "blocklist",
-        "DNS blocklists for the domain and its addresses",
-    ),
-    ("routing", "Origin AS and RPKI validity of the addresses"),
-    ("audit", "Graded security audit (costly per domain)"),
+/// One bulk operation: the single row behind help text, error messages, the
+/// REPL completer, the TUI presets, the core [`BulkOperation`] it runs and
+/// its CSV columns.
+pub struct BulkOp {
+    /// The name `seer bulk <op>` takes.
+    pub name: &'static str,
+    /// A second accepted name (`dns` for `dig`, `propagation` for `prop`).
+    pub alias: Option<&'static str>,
+    /// One-line description.
+    pub about: &'static str,
+    /// The core operation for one domain; `record_type` only matters for the
+    /// `dig`/`prop` families.
+    build: fn(String, RecordType) -> BulkOperation,
+    /// The CSV export's columns and cells.
+    pub csv: bulk_csv::CsvLayout,
+}
+
+/// Every bulk operation, in the TUI's `o` cycling order.
+pub const BULK_OPS: &[BulkOp] = &[
+    BulkOp {
+        name: "lookup",
+        alias: None,
+        about: "Smart lookup (RDAP first, WHOIS fallback)",
+        build: |domain, _| BulkOperation::Lookup { domain },
+        csv: bulk_csv::REGISTRATION,
+    },
+    BulkOp {
+        name: "status",
+        alias: None,
+        about: "Check HTTP, SSL, and domain expiration",
+        build: |domain, _| BulkOperation::Status { domain },
+        csv: bulk_csv::STATUS,
+    },
+    BulkOp {
+        name: "dig",
+        alias: Some("dns"),
+        about: "Query DNS records (alias: dns)",
+        build: |domain, record_type| BulkOperation::Dns {
+            domain,
+            record_type,
+        },
+        csv: bulk_csv::DNS,
+    },
+    BulkOp {
+        name: "avail",
+        alias: None,
+        about: "Check domain registration availability",
+        build: |domain, _| BulkOperation::Avail { domain },
+        csv: bulk_csv::AVAIL,
+    },
+    BulkOp {
+        name: "info",
+        alias: None,
+        about: "Comprehensive domain info (RDAP + WHOIS merged)",
+        build: |domain, _| BulkOperation::Info { domain },
+        csv: bulk_csv::INFO,
+    },
+    BulkOp {
+        name: "whois",
+        alias: None,
+        about: "Query WHOIS information",
+        build: |domain, _| BulkOperation::Whois { domain },
+        csv: bulk_csv::REGISTRATION,
+    },
+    BulkOp {
+        name: "rdap",
+        alias: None,
+        about: "Query RDAP registry data",
+        build: |domain, _| BulkOperation::Rdap { domain },
+        csv: bulk_csv::REGISTRATION,
+    },
+    BulkOp {
+        name: "ssl",
+        alias: None,
+        about: "Inspect SSL certificate chain (deep)",
+        build: |domain, _| BulkOperation::Ssl { domain },
+        csv: bulk_csv::SSL,
+    },
+    BulkOp {
+        name: "prop",
+        alias: Some("propagation"),
+        about: "Check DNS propagation (alias: propagation)",
+        build: |domain, record_type| BulkOperation::Propagation {
+            domain,
+            record_type,
+        },
+        csv: bulk_csv::PROPAGATION,
+    },
+    BulkOp {
+        name: "posture",
+        alias: None,
+        about: "SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE posture",
+        build: |domain, _| BulkOperation::Posture { domain },
+        csv: bulk_csv::POSTURE,
+    },
+    BulkOp {
+        name: "confusables",
+        alias: None,
+        about: "Look-alike scan (costly per domain)",
+        build: |domain, _| BulkOperation::Confusables { domain },
+        csv: bulk_csv::CONFUSABLES,
+    },
+    BulkOp {
+        name: "caa",
+        alias: None,
+        about: "Look up CAA (cert authority) policy",
+        build: |domain, _| BulkOperation::Caa { domain },
+        csv: bulk_csv::CAA,
+    },
+    BulkOp {
+        name: "blocklist",
+        alias: None,
+        about: "DNS blocklists for the domain and its addresses",
+        build: |domain, _| BulkOperation::Blocklist { domain },
+        csv: bulk_csv::BLOCKLIST,
+    },
+    BulkOp {
+        name: "routing",
+        alias: None,
+        about: "Origin AS and RPKI validity of the addresses",
+        build: |domain, _| BulkOperation::Routing { domain },
+        csv: bulk_csv::ROUTING,
+    },
+    BulkOp {
+        name: "audit",
+        alias: None,
+        about: "Graded security audit (costly per domain)",
+        build: |domain, _| BulkOperation::Audit { domain },
+        csv: bulk_csv::AUDIT,
+    },
 ];
+
+/// The [`BULK_OPS`] row named `op`, by name or alias.
+pub fn find_bulk_op(op: &str) -> Option<&'static BulkOp> {
+    BULK_OPS
+        .iter()
+        .find(|row| row.name == op || row.alias == Some(op))
+}
 
 /// The [`BULK_OPS`] names alone, for the TUI's Op choice. Derived, so it
 /// cannot drift from the table.
@@ -50,7 +163,7 @@ pub const BULK_OP_NAMES: &[&str] = &{
     let mut names = [""; BULK_OPS.len()];
     let mut i = 0;
     while i < names.len() {
-        names[i] = BULK_OPS[i].0;
+        names[i] = BULK_OPS[i].name;
         i += 1;
     }
     names
@@ -58,7 +171,7 @@ pub const BULK_OP_NAMES: &[&str] = &{
 
 /// Comma-separated bulk operation names, for error messages and help.
 pub static BULK_OPS_SUMMARY: LazyLock<String> = LazyLock::new(|| {
-    let names: Vec<&str> = BULK_OPS.iter().map(|(name, _)| *name).collect();
+    let names: Vec<&str> = BULK_OPS.iter().map(|op| op.name).collect();
     names.join(", ")
 });
 
@@ -87,30 +200,7 @@ pub fn bulk_operation_for(
     domain: String,
     record_type: RecordType,
 ) -> Option<BulkOperation> {
-    Some(match op {
-        "lookup" => BulkOperation::Lookup { domain },
-        "whois" => BulkOperation::Whois { domain },
-        "rdap" => BulkOperation::Rdap { domain },
-        "dig" | "dns" => BulkOperation::Dns {
-            domain,
-            record_type,
-        },
-        "propagation" | "prop" => BulkOperation::Propagation {
-            domain,
-            record_type,
-        },
-        "status" => BulkOperation::Status { domain },
-        "avail" => BulkOperation::Avail { domain },
-        "info" => BulkOperation::Info { domain },
-        "ssl" => BulkOperation::Ssl { domain },
-        "posture" => BulkOperation::Posture { domain },
-        "confusables" => BulkOperation::Confusables { domain },
-        "caa" => BulkOperation::Caa { domain },
-        "blocklist" => BulkOperation::Blocklist { domain },
-        "routing" => BulkOperation::Routing { domain },
-        "audit" => BulkOperation::Audit { domain },
-        _ => return None,
-    })
+    find_bulk_op(op).map(|row| (row.build)(domain, record_type))
 }
 
 /// Builds the full operation list for a bulk run, or an error message naming
@@ -506,13 +596,13 @@ mod tests {
 
     #[test]
     fn bulk_op_names_follow_the_table() {
-        let from_table: Vec<&str> = BULK_OPS.iter().map(|(n, _)| *n).collect();
+        let from_table: Vec<&str> = BULK_OPS.iter().map(|op| op.name).collect();
         assert_eq!(BULK_OP_NAMES, from_table.as_slice());
     }
 
     #[test]
     fn every_canonical_op_maps_to_an_operation() {
-        for (op, _) in BULK_OPS {
+        for op in BULK_OPS.iter().map(|row| row.name) {
             assert!(
                 bulk_operation_for(op, "example.com".to_string(), RecordType::A).is_some(),
                 "canonical op {op} must be accepted"

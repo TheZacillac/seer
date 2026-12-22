@@ -38,12 +38,12 @@ in `seer-core`. The other four parse input, call core and present results.
 | Area | Files |
 |------|-------|
 | Registration | `lookup.rs` (RDAP-first, WHOIS fallback), `block.rs` (BSA GlobalBlock notices in WHOIS and RDAP 404s), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
-| DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
+| DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `names.rs` (query-name preparation), `rdata.rs` (wire RData → `RecordData`), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
 | Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat), `smtp.rs` (STARTTLS probe of the MX hosts, MTA-STS policy file, TLSA match), `dependencies.rs` (registrable nameserver and mail-host domains), `subdomains/issuance.rs` (certificates in the CT logs) |
 | Intelligence | `abuse.rs` (registrar and network abuse contacts), `parked.rs` (parked / for sale / live), `stack.rs` (DNS, mail and web providers), `sweep.rs` (one label across TLDs), `portfolio.rs` (roll-up of a domain list), `evidence.rs` (hashed capture), `zone.rs` (zone file against live DNS), `mailreport.rs` (DMARC aggregate and TLS-RPT readers), `svcb.rs` (HTTPS records, HTTP/3, ECH) |
 | Assessment | `audit/` (finding model, scorer, `CHECKS` adapters and their `Selection`, `export.rs` for SARIF and JUnit, `estate.rs` for the domain-plus-subdomains roll-up), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
-| Infra | `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging/` (console + opt-in local file, `seer logs` pieces, `export.rs` JSON report), `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
+| Infra | `dates.rs` (UTC calendar helpers, the tolerant registry date parser), `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging/` (console + opt-in local file, `seer logs` pieces, `export.rs` JSON report), `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
 | CLI-only | `output/` (formatters), `colors.rs`, `history.rs`, `watchlist.rs` (also the watch audit with its grade history in `~/.seer/audit-baselines.json`, and the certificate watch in `~/.seer/cert-baselines.json`), `drift.rs`, `diff.rs` |
 
 ### seer-cli/src
@@ -53,11 +53,12 @@ in `seer-core`. The other four parse input, call core and present results.
   for the CLI, REPL and TUI. `payload.rs` is the serializable result enum.
 - `dig_args.rs` / `dns_args.rs` — the one dig and compare/follow grammars.
 - `bulk.rs`, `manage.rs` (watch/history/config/logs), `ops.rs` (shared pieces,
-  `BULK_OPS`, `STORE_LOCK`), `utils.rs`.
+  `BULK_OPS`, `STORE_LOCK`), `bulk_csv.rs` (each op's CSV layout), `utils.rs`.
 - `repl/` — `catalog.rs` is the command table driving completion, hints,
   help and usage errors (plus the welcome screen's `STARTERS` and `TIPS`);
   `banner.rs` lays the welcome screen out (`[repl] banner`).
-- `tui/` — `app.rs` is pure state + `update()` (no I/O, no ratatui);
+- `tui/` — `app.rs` is pure state + `update()` (no I/O, no ratatui), with its
+  key maps in `app/keys.rs` and `:` commands in `app/commands.rs`;
   `mod.rs` owns the event loop and I/O; `lenses/` holds the `LENSES`
   registry + renderers; `options.rs` the per-lens option specs and values
   (`App::default_req` turns them into requests); `layout.rs` the four
@@ -69,7 +70,8 @@ in `seer-core`. The other four parse input, call core and present results.
   as `LazyLock` statics, `call_fn!`/`bulk_fn!` row macros. Every new binding
   also goes in the `#[pymodule_export]` list and in
   `python/seer/__init__.py` + `__all__`.
-- `seer-api/seer_api/` — `main.py` (auth, middleware, startup checks),
+- `seer-api/seer_api/` — `main.py` (app wiring, middleware order, startup checks),
+  `guards.py` (auth and the loopback, Host, Origin and /mcp-rate guards),
   `_run.py` (`run_seer` dispatch + deadline, the bulk-job and heavy-call caps), `_core.py` (seer-core's contract, loaded once),
   `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
   `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in
@@ -176,7 +178,7 @@ informational coverage. Python test failures block merges like Rust ones.
   - Formatters: `seer-core/tests/format_snapshots.rs` (`insta`, one
     `snapshot_tests!` row per snapshot). Run, inspect the `.snap.new`
     files, then `cargo insta review`.
-  - Bulk CSV: `csv_golden` in `seer-cli/src/utils.rs` (byte-exact).
+  - Bulk CSV: `csv_golden` in `seer-cli/src/bulk_csv.rs` (byte-exact).
   - MCP `tools/list`: `cd seer-api && python -m tests.test_mcp_tool_snapshot`.
   - CLI exit codes: the table test beside `exit_code` (a scripting contract).
   - seer-server route table: `the_whole_table_is_snapshotted` in
@@ -198,7 +200,7 @@ informational coverage. Python test failures block merges like Rust ones.
   `net::client_builder` (redirects and proxies off). Redirects are followed
   manually with validation at every hop, and vetted addresses are **pinned**
   against DNS rebinding. Nameserver addresses learned from DNS data pass
-  `delegation::partition_reserved`; a user's nameserver spec is vetted once
+  `dns::transport::partition_reserved`; a user's nameserver spec is vetted once
   in `DnsResolver::custom_upstream_config`. `dns::transport` never resolves
   a name.
 - **Remote text is hostile.** Human output goes through `sanitize_line` (or
@@ -274,7 +276,7 @@ step). The tables:
 | WHOIS servers / parsers | `whois/servers.rs` (sorted, test-enforced), `whois/parsers/mod.rs` |
 | WHOIS servers known not to answer port 43 | `servers::UNRESPONSIVE_WHOIS_TLDS` (sorted, test-enforced; adds a hint, never removes a server) |
 | Nameserver-spec parser | `NameserverSpec::parse` (exposed to Python for seer-api's SSRF check) |
-| Bulk ops | `ops::BULK_OPS` |
+| Bulk ops (name, alias, core op, CSV layout) | `ops::BULK_OPS` |
 | REPL commands | `repl/catalog.rs` |
 | dig / compare / follow grammar | `dig_args.rs`, `dns_args.rs` |
 | TUI lenses | `LENSES` |

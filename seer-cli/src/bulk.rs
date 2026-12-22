@@ -292,7 +292,7 @@ fn bulk_banner(domain_count: usize, op: &str) -> String {
 /// Writes a run's CSV atomically, so a crash or full disk mid-write cannot
 /// leave a truncated file that downstream pipelines treat as authoritative.
 fn write_bulk_csv(results: &[BulkResult], op: &str, path: &str) -> Result<(), String> {
-    let csv = crate::utils::bulk_results_to_csv(results, op);
+    let csv = crate::bulk_csv::bulk_results_to_csv(results, op);
     crate::utils::atomic_write(path, &csv)
         .map_err(|e| format!("Failed to write output file {}: {}", path, e))
 }
@@ -325,7 +325,7 @@ pub fn long_help() -> String {
     for (op, rows) in SAMPLE_OUTPUT {
         help.push_str(&format!(
             "\nExample Output ({op} operation):\n  {}\n",
-            crate::utils::bulk_csv_header(op)
+            crate::bulk_csv::bulk_csv_header(op)
         ));
         for row in *rows {
             help.push_str(&format!("  {row}\n"));
@@ -568,12 +568,12 @@ mod tests {
                 crate::ops::bulk_operation_for(op, String::new(), RecordType::A).is_some(),
                 "{op} is not a bulk operation"
             );
-            let header = crate::utils::bulk_csv_header(op);
+            let header = crate::bulk_csv::bulk_csv_header(op);
             for row in *rows {
                 assert_eq!(csv_fields(row), csv_fields(&header), "{op}: {row}");
             }
         }
         let help = long_help();
-        assert!(help.contains(&crate::utils::bulk_csv_header("info")));
+        assert!(help.contains(&crate::bulk_csv::bulk_csv_header("info")));
     }
 }

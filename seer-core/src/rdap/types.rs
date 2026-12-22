@@ -181,7 +181,7 @@ impl RdapEvent {
         // with RDAP dates as with WHOIS, so reuse the tolerant shared parser
         // instead of a bare `.parse()` that silently drops anything but
         // strict RFC 3339 (e.g. date-only or space-separated datetimes).
-        crate::whois::parse_date(self.event_date.as_ref()?)
+        crate::dates::parse_date(self.event_date.as_ref()?)
     }
 }
 
