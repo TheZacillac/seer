@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-22
+
+### Changed
+- **`seer doctor` renders through the shared formatters.** Its human and
+  Markdown output now match the other reports: the Markdown heading is
+  `## Doctor report` (was `# Doctor Report`) and check names and details
+  are escaped like every other remote string. JSON and YAML are unchanged.
+
 ### Performance
 - **`portfolio`, `sweep`, `zone` and `audit --estate` no longer stall
   behind one slow lookup.** Their fan-outs kept results in order with
@@ -3027,7 +3035,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.64.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.65.0...HEAD
+[0.65.0]: https://github.com/TheZacillac/seer/compare/v0.64.0...v0.65.0
 [0.64.0]: https://github.com/TheZacillac/seer/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/TheZacillac/seer/compare/v0.62.0...v0.63.0
 [0.62.0]: https://github.com/TheZacillac/seer/compare/v0.61.0...v0.62.0
