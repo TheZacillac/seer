@@ -1,0 +1,42 @@
+name: CI runner retry
+
+# GitHub sometimes never hands a hosted runner to a queued job (macOS arm64
+# capacity): after ~15 minutes it cancels the job with "The job was not
+# acquired by Runner of type hosted even after multiple attempts", no step
+# runs, and the whole CI run is marked failed. This re-runs such a run, but
+# only when every job that did not pass is one of those stranded jobs, so a
+# real test failure is never re-run (no retry-masking) and stays red.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    name: Re-run jobs that never got a runner
+    # Two automatic re-runs at most (attempts 2 and 3).
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run if the only non-passing jobs were never picked up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
+          # A stranded job: cancelled before any runner took it (no steps, no runner).
+          stranded=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0 and ((.runner_name // "") == ""))] | length' <<<"$jobs")
+          bad=$(jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length' <<<"$jobs")
+          echo "stranded=$stranded not-passing=$bad"
+          if [ "$stranded" -gt 0 ] && [ "$stranded" -eq "$bad" ]; then
+            gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+            echo "Re-ran the stranded jobs of run $RUN_ID."
+          else
+            echo "Nothing to re-run: no stranded job, or a job really failed."
+          fi
