@@ -70,7 +70,8 @@ in `seer-core`. The other four parse input, call core and present results.
   as `LazyLock` statics, `call_fn!`/`bulk_fn!` row macros. Every new binding
   also goes in the `#[pymodule_export]` list and in
   `python/seer/__init__.py` + `__all__`.
-- `seer-api/seer_api/` — `main.py` (auth, middleware, startup checks),
+- `seer-api/seer_api/` — `main.py` (app wiring, middleware order, startup checks),
+  `guards.py` (auth and the loopback, Host, Origin and /mcp-rate guards),
   `_run.py` (`run_seer` dispatch + deadline, the bulk-job and heavy-call caps), `_core.py` (seer-core's contract, loaded once),
   `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
   `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in

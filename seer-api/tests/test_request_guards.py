@@ -242,15 +242,15 @@ def test_foreign_host_is_served_with_key(monkeypatch):
 def test_mcp_host_check_is_left_to_the_sdk_when_mcp_hosts_are_set(monkeypatch):
     """With SEER_MCP_ALLOWED_HOSTS set the MCP SDK validates Host for /mcp
     itself; the REST guard must not refuse a host that list admits."""
-    from seer_api import main
+    from seer_api import guards
 
     _no_key(monkeypatch)
     monkeypatch.delenv("SEER_ALLOWED_HOSTS", raising=False)
-    assert main._host_blocked("/tld/com", "mcp.lan:8000")
-    assert main._host_blocked("/mcp", "mcp.lan:8000")
+    assert guards._host_blocked("/tld/com", "mcp.lan:8000")
+    assert guards._host_blocked("/mcp", "mcp.lan:8000")
     monkeypatch.setenv("SEER_MCP_ALLOWED_HOSTS", "mcp.lan:*")
-    assert not main._host_blocked("/mcp", "mcp.lan:8000")
-    assert main._host_blocked("/tld/com", "mcp.lan:8000")
+    assert not guards._host_blocked("/mcp", "mcp.lan:8000")
+    assert guards._host_blocked("/tld/com", "mcp.lan:8000")
 
 
 def test_cross_origin_rest_request_blocked_without_key(monkeypatch, client):

@@ -282,6 +282,7 @@ def _reset_rate_limits():
     reports the same peer ("testclient"), so hits from one test would
     otherwise count against the next test's budget.
     """
+    from seer_api import guards
     from seer_api.limiting import limiter
     from seer_api.mcp import server
 
@@ -292,4 +293,5 @@ def _reset_rate_limits():
     for name, limits in list(limiter._route_limits.items()):
         limiter._route_limits[name] = limits[:1]
     server._rate_limiter = None  # rebuilt, empty, on first use
+    guards._mcp_rate_values = None  # SEER_RATE_LIMIT is re-read on first /mcp
     yield
