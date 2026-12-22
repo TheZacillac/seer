@@ -87,6 +87,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
 use super::resolver::{apply_standard_opts, build_recursive_resolver, fqdn, single_server_config};
+use super::seams::Seams;
 use super::transport::{is_local_no_route, partition_reserved, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
@@ -446,20 +447,8 @@ pub struct DelegationChecker {
     /// Sends the exposure probes (AXFR, a recursive query) and returns each
     /// server's response as sent.
     transport: Transport,
-    /// Test-only: pin the recursive resolver to a loopback mock.
-    #[cfg(test)]
-    recursive_upstream: Option<(IpAddr, u16)>,
-    /// Test-only: per-host port override for direct queries, so each mock
-    /// "server" can live on its own ephemeral loopback port.
-    #[cfg(test)]
-    port_map: Option<std::collections::HashMap<String, u16>>,
-    /// Test-only: skip the SSRF/reserved-IP validation on direct targets.
-    #[cfg(test)]
-    allow_private_hosts: bool,
-    /// Test-only: addresses whose direct queries fail as if this host had
-    /// no route to them (see `with_unroutable`).
-    #[cfg(test)]
-    unroutable: Vec<IpAddr>,
+    /// The `#[cfg(test)]` hooks for direct queries (see [`Seams`]).
+    seams: Seams,
     /// Test-only: the whole check's deadline, instead of
     /// [`CHECK_BUDGET_TIMEOUTS`] per-query timeouts.
     #[cfg(test)]
@@ -488,14 +477,7 @@ impl DelegationChecker {
             timeout: DEFAULT_DNS_TIMEOUT,
             recursive: build_recursive_resolver(DEFAULT_DNS_TIMEOUT, None),
             transport: Transport::new(DEFAULT_DNS_TIMEOUT),
-            #[cfg(test)]
-            recursive_upstream: None,
-            #[cfg(test)]
-            port_map: None,
-            #[cfg(test)]
-            allow_private_hosts: false,
-            #[cfg(test)]
-            unroutable: Vec::new(),
+            seams: Seams::default(),
             #[cfg(test)]
             budget: None,
         }
@@ -514,7 +496,7 @@ impl DelegationChecker {
     /// delegation queries, and lameness probes alike).
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        self.recursive = build_recursive_resolver(timeout, self.recursive_upstream());
+        self.recursive = build_recursive_resolver(timeout, self.seams.recursive_upstream());
         self.transport = Transport::new(timeout);
         self
     }
@@ -522,8 +504,8 @@ impl DelegationChecker {
     /// Test-only: point the recursive resolver at a loopback mock server.
     #[cfg(test)]
     fn with_recursive_upstream(mut self, ip: IpAddr, port: u16) -> Self {
-        self.recursive_upstream = Some((ip, port));
-        self.recursive = build_recursive_resolver(self.timeout, self.recursive_upstream);
+        self.seams.recursive_upstream = Some((ip, port));
+        self.recursive = build_recursive_resolver(self.timeout, self.seams.recursive_upstream);
         self
     }
 
@@ -531,14 +513,14 @@ impl DelegationChecker {
     /// to per-host mock ports instead of port 53.
     #[cfg(test)]
     fn with_port_map(mut self, map: std::collections::HashMap<String, u16>) -> Self {
-        self.port_map = Some(map);
+        self.seams.set_port_map(map);
         self
     }
 
     /// Test-only: allow direct queries to loopback/private hosts (mock servers).
     #[cfg(test)]
     fn allowing_private_hosts(mut self) -> Self {
-        self.allow_private_hosts = true;
+        self.seams.allow_private_hosts = true;
         self
     }
 
@@ -546,7 +528,8 @@ impl DelegationChecker {
     /// no-route error, as on a host without a route to that family.
     #[cfg(test)]
     fn with_unroutable(mut self, addrs: &[IpAddr]) -> Self {
-        self.unroutable.extend_from_slice(addrs);
+        let no_route = || std::io::Error::from(std::io::ErrorKind::NetworkUnreachable);
+        self.seams.add_unroutable(addrs, no_route);
         self
     }
 
@@ -681,52 +664,6 @@ impl DelegationChecker {
     fn budget(&self) -> Duration {
         self.budget
             .unwrap_or_else(|| self.timeout.saturating_mul(CHECK_BUDGET_TIMEOUTS))
-    }
-
-    #[cfg(test)]
-    fn simulated_no_route(&self, ip: IpAddr) -> bool {
-        self.unroutable.contains(&ip)
-    }
-
-    #[cfg(not(test))]
-    fn simulated_no_route(&self, _ip: IpAddr) -> bool {
-        false
-    }
-
-    #[cfg(test)]
-    fn recursive_upstream(&self) -> Option<(IpAddr, u16)> {
-        self.recursive_upstream
-    }
-
-    #[cfg(not(test))]
-    fn recursive_upstream(&self) -> Option<(IpAddr, u16)> {
-        None
-    }
-
-    #[cfg(test)]
-    fn allow_private(&self) -> bool {
-        self.allow_private_hosts
-    }
-
-    #[cfg(not(test))]
-    fn allow_private(&self) -> bool {
-        false
-    }
-
-    /// Port used for a direct query to `host`. Always 53 in production; the
-    /// `#[cfg(test)]` port map lets each mock server bind its own ephemeral
-    /// loopback port.
-    #[cfg(test)]
-    fn direct_port(&self, host: &str) -> u16 {
-        self.port_map
-            .as_ref()
-            .and_then(|map| map.get(&normalize_ns_name(host)).copied())
-            .unwrap_or(53)
-    }
-
-    #[cfg(not(test))]
-    fn direct_port(&self, _host: &str) -> u16 {
-        53
     }
 
     /// Runs the delegation health check for `domain`.
@@ -888,7 +825,7 @@ impl DelegationChecker {
         let Ok(zone) = Name::from_ascii(fqdn(domain)) else {
             return Exposure::default();
         };
-        let port = self.direct_port(host);
+        let port = self.seams.direct_port(host);
         let mut tcp = ConnectionConfig::tcp();
         tcp.port = port;
         let mut udp = ConnectionConfig::udp();
@@ -899,7 +836,7 @@ impl DelegationChecker {
             .transport
             .request(Name::root(), HickoryRecordType::NS, true);
         for &ip in ips {
-            if self.simulated_no_route(ip) {
+            if self.seams.simulated_no_route(ip).is_some() {
                 continue;
             }
             debug!(server = %host, %ip, "exposure probes");
@@ -974,7 +911,7 @@ impl DelegationChecker {
         // SSRF protection: NS host names come from untrusted DNS data, so
         // reserved/private targets are refused. The test seam is
         // `#[cfg(test)]`-only; production always validates.
-        let (vetted, refused) = partition_reserved(&ips, self.allow_private());
+        let (vetted, refused) = partition_reserved(&ips, self.seams.allow_private());
         if vetted.is_empty() {
             return Err(match refused.first() {
                 Some((_, reason)) => format!("{} resolves to a blocked address ({})", host, reason),
@@ -1018,7 +955,7 @@ impl DelegationChecker {
     /// transport errors fold into [`DirectNs::Unreachable`] so callers can
     /// record them per-server.
     async fn direct_ns_query(&self, host: &str, ip: IpAddr, domain: &str) -> DirectNs {
-        if self.simulated_no_route(ip) {
+        if self.seams.simulated_no_route(ip).is_some() {
             return DirectNs::LocalNoRoute("network is unreachable (simulated)".to_string());
         }
         let resolver = match self.build_direct_resolver(host, ip) {
@@ -1048,7 +985,7 @@ impl DelegationChecker {
     /// [`crate::dns::resolver`]. UDP with TCP fallback, so truncated NS sets
     /// retry over TCP.
     fn build_direct_resolver(&self, host: &str, ip: IpAddr) -> Result<TokioResolver> {
-        let config = single_server_config(ip, self.direct_port(host), true);
+        let config = single_server_config(ip, self.seams.direct_port(host), true);
         let mut builder =
             TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
         apply_direct_opts(builder.options_mut(), self.timeout);

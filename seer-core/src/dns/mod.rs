@@ -33,6 +33,7 @@ mod query;
 mod rdata;
 mod records;
 mod resolver;
+mod seams;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod trace;
