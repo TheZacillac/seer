@@ -581,18 +581,10 @@ impl WhoisResponse {
         // every call. Each line's lowercase form is a fresh small `String`
         // (the size of one line, not the whole body) which is dropped at
         // the end of the iteration.
-        for line in self.raw_response.lines() {
-            let content = line.trim().trim_start_matches(['%', '#']).trim_start();
-            if content.is_empty() {
-                continue;
-            }
-            // Normalize internal whitespace (tabs, runs of spaces) to single
-            // spaces before matching. Registries like DNS Belgium print
-            // "Status:\tAVAILABLE" with a tab, which would otherwise slip
-            // past space-delimited patterns such as "status: available".
-            let lower = content.to_lowercase();
-            let words: Vec<&str> = lower.split_whitespace().collect();
-            let normalized = words.join(" ");
+        for StatusLine {
+            normalized, words, ..
+        } in status_lines(&self.raw_response)
+        {
             // A line that negates or refuses availability is never an
             // availability indicator, even when it contains an availability
             // substring (e.g. "available for registration" inside "not
@@ -619,7 +611,7 @@ impl WhoisResponse {
             // or "does not exist"; skipping it avoids flipping a registered
             // (but thin, fieldless) response to "available". The H6 guard
             // above already covers responses that DO carry registration data.
-            if words.len() > MAX_STATUS_LINE_WORDS {
+            if words > MAX_STATUS_LINE_WORDS {
                 continue;
             }
             if AVAILABILITY_PATTERNS.iter().any(|p| normalized.contains(p)) {
@@ -667,22 +659,9 @@ impl WhoisResponse {
     /// exceeded`), while the long comment lines are terms-of-use prose that
     /// merely mentions rate limits.
     pub fn indicates_registry_refusal(&self) -> bool {
-        for line in self.raw_response.lines() {
-            let trimmed = line.trim();
-            let content = trimmed.trim_start_matches(['%', '#']).trim_start();
-            if content.is_empty() {
-                continue;
-            }
-            let lower = content.to_lowercase();
-            let words: Vec<&str> = lower.split_whitespace().collect();
-            if content.len() != trimmed.len() && words.len() > MAX_STATUS_LINE_WORDS {
-                continue;
-            }
-            if is_non_availability_line(&words.join(" ")) {
-                return true;
-            }
-        }
-        false
+        status_lines(&self.raw_response)
+            .filter(|line| !(line.comment && line.words > MAX_STATUS_LINE_WORDS))
+            .any(|line| is_non_availability_line(&line.normalized))
     }
 }
 
@@ -806,6 +785,39 @@ const NON_AVAILABILITY_WORDS: &[&str] = &[
 
 /// True when a normalized (lowercased, single-spaced) line negates, refuses
 /// or throttles availability.
+/// One non-empty line of a reply, as the availability and refusal scans
+/// read it.
+struct StatusLine {
+    /// The line started with `%` or `#` (stripped from `normalized`).
+    comment: bool,
+    /// Lowercased, comment markers stripped, internal whitespace (tabs, runs
+    /// of spaces) folded to single spaces: DNS Belgium prints
+    /// `Status:\tAVAILABLE` with a tab, which would otherwise slip past
+    /// space-delimited patterns such as `status: available`.
+    normalized: String,
+    /// Word count of `normalized`, for the status-line length gate.
+    words: usize,
+}
+
+/// The non-empty lines of `raw` as [`StatusLine`]s, one small allocation
+/// per line rather than a lowercased copy of the whole (up to 1 MB) body.
+fn status_lines(raw: &str) -> impl Iterator<Item = StatusLine> + '_ {
+    raw.lines().filter_map(|line| {
+        let trimmed = line.trim();
+        let content = trimmed.trim_start_matches(['%', '#']).trim_start();
+        if content.is_empty() {
+            return None;
+        }
+        let lower = content.to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        Some(StatusLine {
+            comment: content.len() != trimmed.len(),
+            words: words.len(),
+            normalized: words.join(" "),
+        })
+    })
+}
+
 fn is_non_availability_line(normalized: &str) -> bool {
     NON_AVAILABILITY_PATTERNS
         .iter()
