@@ -227,8 +227,8 @@ impl DnsComparator {
         // through instead of being mangled as `host:port`. A bad name (or a
         // bare-domain SRV query) fails once, here, not as two server errors.
         // Prepared exactly once: `query_server` takes the prepared name.
-        let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
-        crate::dns::resolver::wire_query_name(&domain, record_type)?;
+        let domain = crate::dns::names::prepare_query(domain, record_type)?;
+        crate::dns::names::wire_query_name(&domain, record_type)?;
 
         // Direct queries, like propagation: each server's response as sent —
         // status, chain and records — rather than `resolve`, which folds

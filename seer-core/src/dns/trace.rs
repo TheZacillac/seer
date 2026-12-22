@@ -87,11 +87,11 @@ use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
+use super::names::{prepare_query, wire_query_name};
 use super::query::{duration_ms, DnsStatus};
+use super::rdata::{to_dns_record, wire_type};
 use super::records::{DnsRecord, RecordType};
-use super::resolver::{
-    build_recursive_resolver, fqdn, prepare_query, to_dns_record, wire_query_name, wire_type,
-};
+use super::resolver::{build_recursive_resolver, fqdn};
 use super::transport::{is_local_no_route, partition_reserved, transport_reason, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};

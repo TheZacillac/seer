@@ -11,9 +11,10 @@ use super::analysis::{
 };
 use super::servers::default_dns_servers;
 use super::types::{DnsServer, NameserverDetails, PropagationResult, ServerResult};
+use crate::dns::names::PreparedName;
 use crate::dns::query::{DnsQueryResult, DnsStatus};
 use crate::dns::records::{RecordData, RecordType};
-use crate::dns::resolver::{DnsResolver, PreparedName, ServerReply};
+use crate::dns::resolver::{DnsResolver, ServerReply};
 use crate::dns::DEFAULT_DNS_TIMEOUT;
 use crate::error::Result;
 
@@ -131,17 +132,15 @@ impl PropagationChecker {
         // the resolver's own per-name rule (`prepare_query`): `www.` is kept
         // (it is a distinct name with its own records) and an IPv6 PTR literal
         // passes through instead of being mangled as `host:port`.
-        let domain = crate::dns::resolver::prepare_query(domain, record_type)?;
+        let domain = crate::dns::names::prepare_query(domain, record_type)?;
 
         // An SRV query needs a `_service._proto.name` query name. A bare domain
         // is a deterministic input error: without this guard it fails identically
         // on every server, and the aggregate result (0% / all
         // unreachable) is indistinguishable from a real network-wide outage.
         // Reject it once, up front, before any fan-out.
-        if record_type == RecordType::SRV
-            && crate::dns::resolver::parse_srv_query(&domain).is_none()
-        {
-            return Err(crate::dns::resolver::srv_format_error());
+        if record_type == RecordType::SRV && crate::dns::names::parse_srv_query(&domain).is_none() {
+            return Err(crate::dns::names::srv_format_error());
         }
 
         debug!(servers = self.servers.len(), "Starting propagation check");
