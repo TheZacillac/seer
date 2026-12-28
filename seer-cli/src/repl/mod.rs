@@ -20,7 +20,7 @@ use std::io::{IsTerminal, Write};
 
 use colored::Colorize;
 use rustyline::error::ReadlineError;
-use rustyline::history::{DefaultHistory, History};
+use rustyline::history::DefaultHistory;
 use rustyline::{CompletionType, Editor};
 use seer_core::colors::CatppuccinExt;
 
@@ -205,8 +205,8 @@ impl Repl {
                 .nameserver
                 .as_deref()
                 .map(seer_core::output::sanitize_line),
-            // Advances as the history grows, with no state of its own.
-            tip: history.len(),
+            // A fresh tip each start; without an OS RNG, the first one.
+            tip: getrandom::u32().map_or(0, |n| n as usize),
         };
         let width = crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns));
         for line in banner::lines(mode, &session, width) {

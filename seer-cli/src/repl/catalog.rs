@@ -288,17 +288,148 @@ pub const STARTERS: &[Starter] = &[
     },
 ];
 
-/// The welcome screen's tips: an invocation and what it does. The first
-/// word of each invocation is a catalog command (test-enforced).
+/// The welcome screen's tips: an invocation and what it does, one picked at
+/// random at each start. The first word of each invocation is a catalog
+/// command, and each tip fits an 80-column line (both test-enforced).
 pub const TIPS: &[(&str, &str)] = &[
-    ("copy", "puts the last result on your clipboard"),
-    ("set output json", "switches every result to JSON"),
+    (
+        "lookup <domain>",
+        "or just type the domain, no command needed",
+    ),
+    ("info <domain>", "merges RDAP and WHOIS into one view"),
+    (
+        "whois <domain>",
+        "asks the registry's WHOIS server directly",
+    ),
+    (
+        "rdap AS15169",
+        "RDAP also takes IP addresses and AS numbers",
+    ),
+    ("dig <name> +trace", "walks the delegation from the root"),
+    ("dig <name> +short", "prints only the record values"),
+    (
+        "dig @1.1.1.1 <name> MX",
+        "asks one nameserver of your choice",
+    ),
+    (
+        "prop <domain> TXT",
+        "checks a change has reached public resolvers",
+    ),
+    (
+        "follow <domain> 30 2 --changes-only",
+        "prints only changes, every 2 min",
+    ),
+    (
+        "compare <domain> <server1> <server2>",
+        "spots nameservers that disagree",
+    ),
+    (
+        "delegation <domain>",
+        "finds lame nameservers and parent/zone mismatches",
+    ),
+    ("reverse <ip>", "finds the hostname behind an address"),
+    ("avail <domain>", "checks whether a name can be registered"),
+    ("dnssec <domain>", "checks the DNSSEC chain of trust"),
+    ("tld io", "shows a TLD's registry, WHOIS and RDAP servers"),
+    (
+        "subdomains <domain> --record",
+        "saves a baseline for `--diff` later",
+    ),
+    (
+        "subdomains <domain> --resolve",
+        "resolves each name found in CT logs",
+    ),
+    (
+        "doctor",
+        "checks your config and DNS, WHOIS and RDAP reachability",
+    ),
+    (
+        "status <domain>",
+        "checks HTTP, the certificate and expiry at once",
+    ),
+    (
+        "ssl <domain>",
+        "shows the certificate chain, SANs and days left",
+    ),
+    (
+        "audit <domain>",
+        "grades email, web, TLS and DNS from A+ to F",
+    ),
+    (
+        "posture <domain>",
+        "checks SPF, DMARC, MTA-STS, BIMI and DANE",
+    ),
+    (
+        "headers <domain>",
+        "audits security headers and cookie flags",
+    ),
+    ("caa <domain>", "shows which CAs may issue certificates"),
+    (
+        "blocklist <domain>",
+        "checks the domain and its mail hosts on blocklists",
+    ),
+    ("routing <domain>", "shows origin AS and RPKI validity"),
+    (
+        "takeover <domain> --host <host>",
+        "checks hosts you name for takeover risk",
+    ),
+    (
+        "confusables <domain>",
+        "finds registered look-alike domains",
+    ),
+    ("abuse <url>", "finds who to report a domain to"),
+    (
+        "parked <domain>",
+        "tells parked, for-sale and live sites apart",
+    ),
+    ("stack <domain>", "names the DNS, mail and web providers"),
+    ("sweep <label>", "checks one name across the default TLDs"),
+    (
+        "svcb <domain>",
+        "shows HTTP/3 and ECH from the HTTPS record",
+    ),
+    (
+        "evidence <domain>",
+        "captures a hashed snapshot for your records",
+    ),
+    (
+        "portfolio",
+        "rolls up expiry, registrars and locks for your watchlist",
+    ),
+    (
+        "diff <domain1> <domain2>",
+        "compares two domains side by side",
+    ),
+    ("watch add <domain>", "tracks a domain's expiry and health"),
+    ("watch", "checks every domain on your watchlist at once"),
+    ("history <domain>", "shows past lookups of one domain"),
     (
         "drift <domain>",
         "shows what changed since the last stored lookup",
     ),
-    ("watch add <domain>", "tracks a domain's expiry and health"),
-    ("dig <name> +trace", "walks the delegation from the root"),
+    (
+        "drift <domain> --record",
+        "stores this lookup as the new baseline",
+    ),
+    (
+        "bulk status domains.txt -o out.csv",
+        "checks a whole list into a CSV",
+    ),
+    ("set output json", "switches every result to JSON"),
+    ("copy", "puts the last result on your clipboard"),
+    (
+        "copy json",
+        "copies the last result as JSON instead of Markdown",
+    ),
+    (
+        "logs on",
+        "keeps a local log file that never leaves your machine",
+    ),
+    (
+        "logs export --since 7d --redact",
+        "exports logs with names masked",
+    ),
+    ("help", "lists every command, and Tab completes them"),
 ];
 
 /// Whether `command`'s first positional argument is a domain name, read
@@ -376,9 +507,11 @@ mod tests {
             );
         }
         assert!(!TIPS.is_empty());
-        for (invocation, _) in TIPS {
+        for (invocation, about) in TIPS {
             let word = invocation.split(' ').next().unwrap();
             assert!(find(word).is_some(), "{word} is not a command");
+            let width = "  Tip: ".len() + invocation.chars().count() + 1 + about.chars().count();
+            assert!(width <= 80, "the {invocation} tip is {width} columns");
         }
     }
 
