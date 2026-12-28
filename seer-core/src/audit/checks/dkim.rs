@@ -116,10 +116,9 @@ pub(crate) fn assess(domain: &str, r: &DkimReport) -> CheckOutput {
                     "DKIM key shorter than 1024 bits",
                     "Rotate to a 2048-bit RSA (or Ed25519) key.",
                 ),
-                "email.dkim.1024-key" => (
-                    "DKIM key is 1024-bit RSA",
-                    "Rotate to a 2048-bit RSA key.",
-                ),
+                "email.dkim.1024-key" => {
+                    ("DKIM key is 1024-bit RSA", "Rotate to a 2048-bit RSA key.")
+                }
                 _ => (
                     "DKIM key in test mode (t=y)",
                     "Remove t=y once signing is verified.",

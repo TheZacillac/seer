@@ -382,7 +382,7 @@ mod tests {
                 "    status example.com   HTTP, SSL and expiry in one check".to_string(),
                 "    audit example.com    graded security audit".to_string(),
                 "".to_string(),
-                "  Tip: copy puts the last result on your clipboard".to_string(),
+                "  Tip: lookup <domain> or just type the domain, no command needed".to_string(),
                 "".to_string(),
                 "  help commands   Tab complete   ↑ history   Ctrl-D exit".to_string(),
                 "".to_string(),
@@ -405,9 +405,8 @@ mod tests {
         assert!(screen.contains(
             &"  ◆ Watching 4 domains · output json · resolver tls://1.1.1.1".to_string()
         ));
-        assert!(
-            screen.contains(&"  Tip: set output json switches every result to JSON".to_string())
-        );
+        assert!(screen
+            .contains(&"  Tip: info <domain> merges RDAP and WHOIS into one view".to_string()));
         assert!(!screen.iter().any(|row| row.contains("example.com")));
     }
 

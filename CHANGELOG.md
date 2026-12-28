@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The REPL welcome screen has a tip for every command.** It picks one of
+  48 tips at random on each start (there were five, rotated by history
+  length).
+
 ## [0.65.0] - 2026-12-22
 
 ### Changed

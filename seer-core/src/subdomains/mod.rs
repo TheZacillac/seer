@@ -332,9 +332,7 @@ mod tests {
         let primary = MockServer::start().await;
         Mock::given(method("GET"))
             // Retry-After: 0 keeps the retry budget from sleeping in the test.
-            .respond_with(
-                ResponseTemplate::new(429).insert_header("retry-after", "0"),
-            )
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
             .mount(&primary)
             .await;
 
