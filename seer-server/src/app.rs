@@ -102,8 +102,7 @@ pub fn assemble(state: AppState, routes: Vec<Route>) -> Router {
     if state.settings.metrics {
         app = app.route("/metrics", routing::get(metrics));
     }
-    app
-        .fallback(not_found)
+    app.fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         // Outermost last: the request log wraps everything, so even a
         // captured panic or a CORS preflight gets an id and a log line.
