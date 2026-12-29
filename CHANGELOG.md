@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **WHOIS server list checked against IANA (2026-12-29).** `.helsinki`,
+  `.juniper` and `.xihuan` left the root zone and are no longer listed. 33
+  TLDs whose WHOIS host no longer exists and which IANA lists without a WHOIS
+  server (among them `.info`, `.mobi`, `.pro`, `.bio`, `.red`, `.kim`,
+  `.global`) now answer `seer whois` with the clean "no WHOIS server" error
+  instead of a DNS failure; `seer lookup` already reaches them over RDAP.
+
 ## [0.66.0] - 2026-12-29
 
 ### Added
