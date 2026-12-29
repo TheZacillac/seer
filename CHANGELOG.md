@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `seer audit`: a CSRF cookie (`XSRF-TOKEN`, `csrftoken`) is no longer told to set
+  HttpOnly, which would break the double-submit check that reads it from script. It is
+  still held to Secure and SameSite.
+- `seer audit --estate`: one slow host no longer holds up the others' audits, and the
+  estate's completeness no longer depends on the wording of its notes.
+- REPL: after `dig MX example.com`, a bare command runs on `example.com` instead of the
+  domain before it.
+
+### Security
+
+- The GitHub Action accepts only a provenance signature made by the release workflow,
+  not by any workflow in the repository.
+
 ## [0.68.0] - 2026-12-29
 
 **Audit grades change for some domains.** The letter scale is new (ten-point
