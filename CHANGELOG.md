@@ -16,6 +16,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   48 tips at random on each start (there were five, rotated by history
   length).
 
+### Fixed
+- **`seer logs export --redact` hides embedded IPv4 and non-ASCII names.**
+  An address such as `::ffff:192.0.2.1` kept its last three octets, and
+  Unicode domains and emails (`пример.рф`, `bob@exämple.com`) were left
+  whole.
+- **The MTA-STS check no longer blames the domain for a lookup that failed
+  here.** A policy fetch whose name lookup failed on the auditing side is
+  now incomplete; only a policy host that does not exist, or that answers
+  in a way senders refuse, is the `email.smtp.mta-sts-policy-unusable`
+  finding.
+- **A CSP wildcard straight under a public suffix counts as any host.**
+  `script-src https://*.com` or `*.co.uk` (and the same in
+  `frame-ancestors`) now grades Weak, as `*` does.
+
+### Performance
+- **`audit --estate` asks for a name's CNAME only when it has no
+  address.** A live host costs two DNS queries again, not three; dangling
+  CNAMEs are found as before.
+
 ## [0.65.0] - 2026-12-22
 
 ### Changed
