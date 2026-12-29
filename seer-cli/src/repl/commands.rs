@@ -217,6 +217,14 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
             Query::Doctor
         }
         "delegation" => Query::Delegation(arg()?),
+        // A bare IP or AS number is `rdap <it>` (the REPL runs `reverse`
+        // first for an IP), with the same arity as a bare domain.
+        _ if bare_ip_or_asn(parts[0]) => {
+            if let Some(extra) = args.first() {
+                return Err(unexpected(extra, &catalog::usage("rdap")));
+            }
+            Query::Rdap(parts[0].to_string())
+        }
         // A bare domain is `lookup <domain>`, with the same arity.
         _ if command.contains('.') => {
             if let Some(extra) = args.first() {
@@ -226,13 +234,25 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
             }
             Query::Lookup(parts[0].to_string())
         }
-        _ => {
-            return Err(format!(
-                "Unknown command: {}. Type 'help' for available commands.",
-                command
-            ))
-        }
+        _ => return Err(unknown_command(command)),
     })
+}
+
+/// The error for a word that is no command, with the nearest one if a typo
+/// is likely.
+pub fn unknown_command(command: &str) -> String {
+    match catalog::suggest(command) {
+        Some(name) => format!("Unknown command: {command}. Did you mean `{name}`?"),
+        None => format!("Unknown command: {command}. Type 'help' for available commands."),
+    }
+}
+
+/// Whether a lone word is an IP address or `AS<digits>`, as RDAP reads it.
+pub fn bare_ip_or_asn(word: &str) -> bool {
+    matches!(
+        seer_core::rdap::classify(word),
+        Ok(seer_core::rdap::RdapRoute::Ip(_) | seer_core::rdap::RdapRoute::Asn(_))
+    )
 }
 
 /// Returns a usage error for an unrecognized `--flag` / `-f` token, so a typo
@@ -804,6 +824,29 @@ mod tests {
         ));
         let err = parse_query("bogus", &["bogus"]).err().expect("unknown");
         assert!(err.starts_with("Unknown command: bogus"), "got: {err}");
+        let err = parse_query("whios", &["whios", "example.com"])
+            .err()
+            .expect("typo");
+        assert!(err.ends_with("Did you mean `whois`?"), "got: {err}");
+    }
+
+    #[test]
+    fn a_bare_ip_or_as_number_is_an_rdap_query() {
+        for word in ["192.0.2.1", "2001:db8::1", "AS15169", "as15169"] {
+            assert!(
+                matches!(parse_query(&word.to_lowercase(), &[word]), Ok(Query::Rdap(ref q)) if q == word),
+                "{word}"
+            );
+        }
+        // An AS-like domain stays a domain; extra words are a usage error.
+        assert!(matches!(
+            parse_query("as1234.io", &["as1234.io"]),
+            Ok(Query::Lookup(_))
+        ));
+        let err = parse_query("192.0.2.1", &["192.0.2.1", "x"])
+            .err()
+            .expect("extra");
+        assert!(err.starts_with("Unexpected argument: x"), "got: {err}");
     }
 
     /// The REPL `dig` takes the same dig-style arguments as `seer dig`,

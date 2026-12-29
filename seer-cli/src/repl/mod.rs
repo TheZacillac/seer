@@ -7,6 +7,11 @@
 //! output format (`set output`) and the user config the clients are built
 //! from. `copy` puts the last result on the clipboard. [`banner`] is the
 //! welcome screen printed at startup.
+//!
+//! The REPL remembers the last domain a command named (seeded from history):
+//! a command that needs a domain, typed alone, runs on it. A command that
+//! took [`SLOW_COMMAND`] or longer prints its time on stderr, and a long
+//! [`BELL_COMMANDS`] run rings the bell; both only when stderr is a terminal.
 
 mod banner;
 mod catalog;
@@ -39,6 +44,51 @@ pub struct Repl {
     dns_follower: seer_core::DnsFollower,
     /// Last single-result command output, for the `copy` command.
     last_result: Option<crate::payload::Payload>,
+    /// The domain the last command was about (from history at startup): a
+    /// bare `ssl` runs on it, and the welcome screen suggests it.
+    last_domain: Option<String>,
+}
+
+/// A command that took this long reports its time ("Done in 4.2s").
+const SLOW_COMMAND: std::time::Duration = std::time::Duration::from_secs(2);
+/// A long run of one of these rings the terminal bell when it ends, so the
+/// window can be left while it works.
+const BELL_COMMANDS: &[&str] = &["bulk", "audit", "follow"];
+const BELL_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A command that needs a domain, typed alone, runs on the last one:
+/// appends `last` to `tokens` and says whether it did.
+fn fill_in_domain(tokens: &mut Vec<String>, last: Option<&str>) -> bool {
+    let lone = match tokens.as_slice() {
+        [command] => catalog::find(&command.to_lowercase()).is_some_and(catalog::needs_domain),
+        _ => false,
+    };
+    match last {
+        Some(domain) if lone => {
+            tokens.push(domain.to_string());
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What to print on stderr after a command: the time it took, if it was
+/// slow and succeeded, and whether to ring the bell.
+fn after_command(
+    canonical: &str,
+    elapsed: std::time::Duration,
+    ok: bool,
+) -> (Option<String>, bool) {
+    let took = (ok && elapsed >= SLOW_COMMAND).then(|| {
+        let secs = elapsed.as_secs();
+        if secs < 60 {
+            format!("Done in {:.1}s", elapsed.as_secs_f64())
+        } else {
+            format!("Done in {}m {:02}s", secs / 60, secs % 60)
+        }
+    });
+    let bell = BELL_COMMANDS.contains(&canonical) && elapsed >= BELL_AFTER;
+    (took, bell)
 }
 
 /// The line editor configuration. `history_ignore_space` lets a user keep a
@@ -71,6 +121,7 @@ impl Repl {
             .unwrap_or_else(|| HISTORY_FILE.into());
 
         let _ = editor.load_history(&history_path);
+        let last_domain = banner::last_domain(editor.history().iter().rev().map(String::as_str));
 
         // Build clients from the user config so the REPL honors per-protocol
         // timeouts / nameserver / bulk concurrency.
@@ -85,6 +136,7 @@ impl Repl {
             // Honor the config file's DNS timeout like `dig` does.
             dns_follower: seer_core::DnsFollower::from_config(cfg),
             last_result: None,
+            last_domain,
             context,
         })
     }
@@ -186,9 +238,8 @@ impl Repl {
         if mode == seer_core::BannerMode::Off || !std::io::stdout().is_terminal() {
             return;
         }
-        let history = self.editor.history();
         let session = banner::Session {
-            last_domain: banner::last_domain(history.iter().rev().map(String::as_str)),
+            last_domain: self.last_domain.clone(),
             // An unreadable watchlist is `watch`'s error to report.
             watching: crate::ops::load_watchlist()
                 .await
@@ -231,17 +282,23 @@ impl Repl {
     async fn execute_line(&mut self, line: &str) -> CommandResult {
         // Shell-style tokenization so quoted arguments (e.g. a bulk file path
         // containing spaces) survive — plain whitespace splitting mangled them.
-        let tokens = match commands::tokenize_line(line) {
+        let mut tokens = match commands::tokenize_line(line) {
             Ok(t) => t,
             Err(e) => return CommandResult::Error(e),
         };
-        let parts: Vec<&str> = tokens.iter().map(|s| s.as_str()).collect();
-        if parts.is_empty() {
+        let Some(first) = tokens.first() else {
             return CommandResult::Continue;
-        }
-
-        let command = parts[0].to_lowercase();
+        };
+        let command = first.to_lowercase();
         let canonical = catalog::canonical(&command);
+
+        if fill_in_domain(&mut tokens, self.last_domain.as_deref()) {
+            eprintln!("{}", format!("→ {canonical} {}", tokens[1]).dimmed());
+        }
+        let parts: Vec<&str> = tokens.iter().map(|s| s.as_str()).collect();
+        if let Some(domain) = banner::last_domain(std::iter::once(tokens.join(" ").as_str())) {
+            self.last_domain = Some(domain);
+        }
 
         // Only a command that produced a result may leave one for `copy`: a
         // failed command, or one with no single result (bulk, follow,
@@ -255,13 +312,25 @@ impl Repl {
         // or progress bar) and returns to the prompt; without a handler the
         // signal killed the whole session. `follow` handles Ctrl-C itself,
         // to stop early and still print its summary.
-        if canonical == "follow" {
-            return self.dispatch(&command, &parts).await;
+        let started = std::time::Instant::now();
+        let result = if canonical == "follow" {
+            self.dispatch(&command, &parts).await
+        } else {
+            until_interrupted(self.dispatch(&command, &parts), ctrl_c())
+                .await
+                .unwrap_or_else(|| CommandResult::Error("Interrupted".to_string()))
+        };
+        if std::io::stderr().is_terminal() {
+            let ok = matches!(result, CommandResult::Continue);
+            let (took, bell) = after_command(canonical, started.elapsed(), ok);
+            if let Some(took) = took {
+                eprintln!("{}", took.dimmed());
+            }
+            if bell {
+                eprint!("\x07");
+            }
         }
-        match until_interrupted(self.dispatch(&command, &parts), ctrl_c()).await {
-            Some(result) => result,
-            None => CommandResult::Error("Interrupted".to_string()),
-        }
+        result
     }
 
     /// Routes a tokenized line (`parts[0]` is the command as typed, `command`
@@ -271,10 +340,7 @@ impl Repl {
         let args = &parts[1..];
 
         match catalog::canonical(command) {
-            "help" => {
-                self.print_help();
-                CommandResult::Continue
-            }
+            "help" => self.print_help(args),
             "exit" => CommandResult::Exit,
             "bulk" => self.execute_bulk(args).await,
             "follow" => self.execute_follow(args).await,
@@ -289,13 +355,76 @@ impl Repl {
                 CommandResult::Continue
             }
             _ => match commands::parse_query(command, parts) {
-                Ok(query) => self.execute_query(query).await,
+                Ok(query) => {
+                    // A bare IP: its reverse name first, then its RDAP
+                    // network. Human output only, so JSON stays one document.
+                    let human =
+                        self.context.output_format == seer_core::output::OutputFormat::Human;
+                    if human && parts[0].parse::<std::net::IpAddr>().is_ok() {
+                        let reverse = Query::Reverse(parts[0].to_string());
+                        if let CommandResult::Error(e) = self.execute_query(reverse).await {
+                            let note = format!("Reverse DNS: {}", crate::utils::sanitize_error(&e));
+                            eprintln!("{}", note.dimmed());
+                        }
+                        println!();
+                    }
+                    self.execute_query(query).await
+                }
                 Err(e) => CommandResult::Error(e),
             },
         }
     }
 
-    fn print_help(&self) {
+    /// `help`: every command, or with a command named, that one's usage,
+    /// aliases and tips.
+    fn print_help(&self, args: &[&str]) -> CommandResult {
+        let word = match args {
+            [] => {
+                self.print_all_help();
+                return CommandResult::Continue;
+            }
+            [word] => word.to_lowercase(),
+            [_, extra, ..] => {
+                return CommandResult::Error(format!(
+                    "Unexpected argument: {extra}\n{}",
+                    catalog::usage("help")
+                ))
+            }
+        };
+        if catalog::canonical(&word) == "bulk" {
+            self.print_bulk_help();
+            return CommandResult::Continue;
+        }
+        let Some(command) = catalog::find(&word) else {
+            return CommandResult::Error(commands::unknown_command(&word));
+        };
+        println!();
+        let invocation = format!("{} {}", command.name, command.usage);
+        println!("  {}", invocation.trim_end().bright_cyan());
+        println!("  {}", command.about);
+        let aliases: Vec<&str> = catalog::ALIASES
+            .iter()
+            .filter(|(_, name)| *name == command.name)
+            .map(|(alias, _)| *alias)
+            .collect();
+        if !aliases.is_empty() {
+            println!("  {}", format!("Also: {}", aliases.join(", ")).dimmed());
+        }
+        for (tip, about) in catalog::TIPS
+            .iter()
+            .filter(|(tip, _)| tip.split(' ').next() == Some(command.name))
+        {
+            println!(
+                "  {} {} {}",
+                "Tip:".dimmed(),
+                tip.bright_cyan(),
+                about.dimmed()
+            );
+        }
+        CommandResult::Continue
+    }
+
+    fn print_all_help(&self) {
         println!();
         for section in catalog::SECTIONS {
             println!("{}", section.title.bright_purple().bold());
@@ -868,6 +997,62 @@ mod delegation_repl_tests {
 mod session_tests {
     use super::*;
     use rustyline::history::History;
+
+    #[test]
+    fn a_lone_command_that_needs_a_domain_takes_the_last_one() {
+        let fill = |line: &[&str], last: Option<&str>| {
+            let mut tokens: Vec<String> = line.iter().map(|t| t.to_string()).collect();
+            fill_in_domain(&mut tokens, last).then_some(tokens.join(" "))
+        };
+        let last = Some("example.com");
+        assert_eq!(fill(&["ssl"], last).as_deref(), Some("ssl example.com"));
+        assert_eq!(fill(&["DNS"], last).as_deref(), Some("DNS example.com"));
+        // Already has an argument, takes none, takes it optionally, or there
+        // is no last domain yet.
+        assert_eq!(fill(&["ssl", "other.example"], last), None);
+        assert_eq!(fill(&["doctor"], last), None);
+        assert_eq!(fill(&["history"], last), None);
+        assert_eq!(fill(&["ssl"], None), None);
+    }
+
+    #[test]
+    fn slow_commands_report_their_time_and_long_runs_ring() {
+        let secs = std::time::Duration::from_secs_f64;
+        assert_eq!(after_command("ssl", secs(1.0), true), (None, false));
+        assert_eq!(
+            after_command("ssl", secs(4.24), true),
+            (Some("Done in 4.2s".to_string()), false)
+        );
+        assert_eq!(
+            after_command("bulk", secs(125.0), true),
+            (Some("Done in 2m 05s".to_string()), true)
+        );
+        // A failure gets no time, but a long one still rings.
+        assert_eq!(after_command("audit", secs(12.0), false), (None, true));
+        assert!(!after_command("audit", secs(3.0), true).1);
+        assert!(!after_command("ssl", secs(30.0), true).1);
+    }
+
+    #[tokio::test]
+    async fn help_takes_one_command() {
+        let mut repl = Repl::new().expect("repl");
+        assert!(matches!(
+            repl.execute_line("help dig").await,
+            CommandResult::Continue
+        ));
+        assert!(matches!(
+            repl.execute_line("help bulk").await,
+            CommandResult::Continue
+        ));
+        let CommandResult::Error(e) = repl.execute_line("help whios").await else {
+            panic!("an unknown command is an error");
+        };
+        assert!(e.ends_with("Did you mean `whois`?"), "{e}");
+        assert!(matches!(
+            repl.execute_line("help a b").await,
+            CommandResult::Error(_)
+        ));
+    }
 
     /// The loop trimmed the line before `add_history_entry`, so rustyline
     /// never saw the leading space that `history_ignore_space` keys on and
