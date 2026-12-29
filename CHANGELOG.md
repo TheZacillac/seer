@@ -21,6 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worth and the letter after it; the human and Markdown reports show them.
 
 ### Changed
+- **The GitHub Action checks what it installs.** It downloads the release
+  archive itself and runs `gh attestation verify` on it (signed build
+  provenance, from v0.68.0), or checks its published sha256 for an older
+  release, instead of piping the installer into `sh`. It installs into
+  `~/.seer-action/bin`. Linux, macOS and Windows x64 runners as before.
+- **Releases carry signed build provenance** (`github-attestations`), and
+  crates.io publishing uses Trusted Publishing (a short-lived OIDC token)
+  instead of a stored API token. Every workflow action is pinned by commit.
+- **`unsafe_code` is forbidden** across the workspace (there was none).
+- **CI audits the Python dependencies** with `pip-audit`, beside cargo-deny.
+- **`SECURITY.md`** says how to report a vulnerability privately.
 - **A+ now means a clean, complete audit (behaviour change).** A Medium
   finding caps the overall grade at A, and an audit with a check that could
   not run is held at A (`overall.capped_incomplete`). Critical (F) and High
@@ -43,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now 95 (A+, if no cap applies).
 
 ### Fixed
+- **An existing `ARCANUM_LOG_DIR` keeps its permissions.** Seer made any
+  directory it named owner-only (0700), so `ARCANUM_LOG_DIR=/tmp` locked
+  other users out of `/tmp`. Only `~/.seer/logs` and a directory Seer
+  creates are tightened now; log files are still 0600.
 - **Analytics cookies no longer count as session cookies in the audit.**
   `web.cookie.flags` names only cookies whose names mark them as session or
   login cookies (`SESSION_COOKIE_HINTS`); `web.cookie.insecure` is Medium
