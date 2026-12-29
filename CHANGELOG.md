@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **A Claude Code skill for the CLI.** `.claude/skills/seer/SKILL.md` maps
+  questions to commands, shows how to get JSON or single fields, and lists
+  which commands exit 1 on a failed check. The README says how to install it
+  for every project.
+
+### Changed
+- **The MCP server's tool guide names every tool.** The instructions hosts
+  load on connect named 17 of the 39 tools; they now cover abuse, blocklist,
+  routing, parked, stack, CAA, DNSSEC, HTTPS records, RDAP for IPs and ASNs,
+  DNS compare, subdomains, status, diff and the TLD tools, and a test keeps
+  every new tool in it.
+
 ## [0.66.0] - 2026-12-29
 
 ### Added

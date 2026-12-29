@@ -215,3 +215,11 @@ def test_instructions_name_only_registered_tools() -> None:
     # `seer_bulk_*` is a family reference, so at least one bulk tool must exist.
     assert "seer_bulk_*" in server._INSTRUCTIONS
     assert any(name.startswith("seer_bulk_") for name in server._TOOLS)
+
+
+def test_instructions_name_every_single_domain_tool() -> None:
+    """A tool the guide leaves out is one hosts rarely choose: every tool but
+    the bulk family (covered by `seer_bulk_*`) is named."""
+    named = set(re.findall(r"\bseer_[a-z_]*[a-z]\b", server._INSTRUCTIONS))
+    unnamed = {t for t in server._TOOLS if not t.startswith("seer_bulk_")} - named
+    assert not unnamed, sorted(unnamed)
