@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer email security</title>
+<!--
+  MCP Apps view for seer_posture (ui://seer/posture.html): one tile per mail
+  mechanism (SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE) with its verdict, then
+  the DMARC and SPF details, the MX hosts and Seer's notes. Shared pieces
+  come from _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 14px; }
+.tile {
+  border: 1px solid color-mix(in srgb, var(--tone) 40%, var(--color-border-secondary));
+  background: color-mix(in srgb, var(--tone) 7%, transparent);
+  border-radius: var(--border-radius-md);
+  padding: 8px 10px;
+}
+.tile .mark { color: var(--tone); font-weight: 700; margin-right: 4px; }
+.tile .label { font-weight: 650; }
+.tile .verdict { display: block; color: var(--tone); font-size: var(--font-text-sm-size); }
+.meter { display: inline-flex; gap: 2px; vertical-align: middle; margin-right: 8px; }
+.meter span { width: 9px; height: 12px; border-radius: 2px; background: var(--color-background-secondary); }
+.meter span.on { background: var(--tone); }
+details.raw summary { cursor: pointer; color: var(--color-text-secondary); margin-top: 6px; }
+pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--color-background-secondary);
+  border-radius: var(--border-radius-sm);
+  font: 12px/1.45 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+const MECHANISMS = [
+  ["spf", "SPF", true], ["dmarc", "DMARC", true], ["mta_sts", "MTA-STS", false],
+  ["tls_rpt", "TLS-RPT", false], ["bimi", "BIMI", false], ["dane", "DANE", false],
+];
+// SPF allows ten DNS lookups (RFC 7208 §4.6.4).
+const SPF_LOOKUP_LIMIT = 10;
+
+/** [tone, mark, words] for a verdict; a missing SPF or DMARC is a danger, a
+ *  missing extra is only unset. */
+function verdictLook(verdict, core) {
+  switch (verdict) {
+    case "strict": return ["success", "✓", "Strict"];
+    case "present": return ["success", "✓", "Present"];
+    case "moderate": return ["warning", "!", "Moderate"];
+    case "weak": return ["warning", "!", "Weak"];
+    case "absent": return core ? ["danger", "✕", "Missing"] : ["muted", "–", "Not set"];
+    default: return ["muted", "?", "Unknown"];
+  }
+}
+
+function tiles(p) {
+  return el("div", { class: "tiles", role: "list" }, MECHANISMS.map(([key, label, core]) => {
+    const [tone, mark, words] = verdictLook(p[key]?.verdict, core);
+    return el("div", { class: `tile ${tone}`, role: "listitem", "aria-label": `${label}: ${words}` },
+      el("span", { class: "mark", "aria-hidden": "true" }, mark),
+      el("span", { class: "label" }, label),
+      el("span", { class: "verdict" }, words));
+  }));
+}
+
+function raw(record) {
+  return record ? el("details", { class: "raw" }, el("summary", {}, "Record"), el("pre", {}, block(record))) : null;
+}
+
+function dmarc(d) {
+  if (!d || !d.present) return null;
+  const policyTone = (p) => (p === "reject" ? "success" : p === "quarantine" ? "warning" : "danger");
+  return el("section", { class: "section" },
+    el("h2", {}, "DMARC"),
+    el("dl", { class: "facts" },
+      fact("Policy", d.policy ? chip(`p=${line(d.policy)}`, policyTone(d.policy)) : ""),
+      fact("Subdomains", d.subdomain_policy ? chip(`sp=${line(d.subdomain_policy)}`, policyTone(d.subdomain_policy)) : ""),
+      fact("Applies to", typeof d.percent === "number" ? `${d.percent}% of mail` : ""),
+      fact("Reports go to", lines(d.aggregate_reports).join(", "))),
+    raw(d.record));
+}
+
+function spf(s) {
+  if (!s || !s.present) return null;
+  const used = typeof s.dns_lookups === "number" ? s.dns_lookups : null;
+  const tone = used === null ? "muted" : used > SPF_LOOKUP_LIMIT ? "danger" : used >= 9 ? "warning" : "success";
+  const meter = used === null ? "" : [
+    el("span", { class: `meter ${tone}`, "aria-hidden": "true" },
+      Array.from({ length: SPF_LOOKUP_LIMIT }, (_, i) => el("span", { class: i < used ? "on" : "" }))),
+    `${used} of ${SPF_LOOKUP_LIMIT}`,
+  ];
+  const all = { "-": "-all (fail)", "~": "~all (softfail)", "?": "?all (neutral)", "+": "+all (anyone)" };
+  const includes = (Array.isArray(s.includes) ? s.includes : []).filter((i) => !i?.via).map((i) => line(i?.name)).filter(Boolean);
+  return el("section", { class: "section" },
+    el("h2", {}, "SPF"),
+    el("dl", { class: "facts" },
+      fact("Ends with", all[s.all_qualifier] || ""),
+      fact("DNS lookups", meter),
+      fact("Includes", includes.length ? el("span", { class: "mono" }, includes.join(", ")) : "")),
+    raw(s.record));
+}
+
+function mail(p) {
+  const mx = p.mx || {};
+  const issues = Array.isArray(p.mx_issues) ? p.mx_issues : [];
+  let hosts;
+  if (mx.state === "hosts") hosts = el("span", { class: "mono" }, lines(mx.hosts).join(", "));
+  else if (mx.state === "null") hosts = "Null MX: this domain sends and takes no mail";
+  else if (mx.state === "absent") hosts = "None published";
+  else hosts = "Could not be looked up";
+  return el("section", { class: "section" },
+    el("dl", { class: "facts" },
+      fact("Mail servers", hosts),
+      issues.length ? fact("Problems", issues.map((i) => `${line(i?.host)}: ${line(String(i?.kind ?? "").replace(/-/g, " "))}`).join("; ")) : null));
+}
+
+function draw(p) {
+  const notes = lines(p.notes);
+  return [
+    el("header", {}, el("h1", {}, line(p.domain)), el("p", { class: "summary" }, "Email security")),
+    tiles(p),
+    dmarc(p.dmarc),
+    spf(p.spf),
+    mail(p),
+    notes.length ? el("section", { class: "section" }, el("h2", {}, "What to look at"),
+      el("ul", { class: "notes" }, notes.map((n) => el("li", {}, n)))) : null,
+  ];
+}
+
+card({
+  name: "seer-posture",
+  accepts: (p) => isObject(p) && typeof p.domain === "string" && isObject(p.spf) && isObject(p.dmarc),
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Checking mail security for ${argument(args, "domain")}…` : "Waiting for the check…",
+  failed: "The check failed.",
+});
+</script>
+</body>
+</html>

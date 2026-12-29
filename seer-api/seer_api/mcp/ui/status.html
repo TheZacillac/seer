@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer site status</title>
+<!--
+  MCP Apps view for seer_status (ui://seer/status.html): is the site up —
+  HTTP status, the certificate's and the registration's days left, and what
+  the name resolves to. Shared pieces come from _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; align-items: center; }
+.code { font-size: 34px; font-weight: 800; color: var(--tone); line-height: 1; }
+.top { display: flex; gap: 14px; align-items: center; margin-top: 12px; }
+.gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+const CHECKS = { http: "HTTP", ssl: "Certificate", dns: "DNS", registration: "Registration" };
+
+function httpTone(code) {
+  if (typeof code !== "number") return "danger";
+  if (code < 300) return "success";
+  if (code < 400) return "info";
+  if (code < 500) return "warning";
+  return "danger";
+}
+
+function certGauge(c) {
+  if (!isObject(c)) return el("div", { class: "gauge danger" }, ring(null, 1, "danger"),
+    el("div", {}, el("div", { class: "big" }, "No certificate"), el("div", { class: "summary" }, "HTTPS could not be checked.")));
+  const days = typeof c.days_until_expiry === "number" ? c.days_until_expiry : null;
+  const span = Math.round((Date.parse(String(c.valid_until)) - Date.parse(String(c.valid_from))) / 86400000) || 90;
+  const tone = c.is_valid && c.hostname_verified !== false ? expiryTone(days, 14) : "danger";
+  const trouble = !c.is_valid ? "Not trusted · " : c.hostname_verified === false ? "Name mismatch · " : "";
+  return el("div", { class: `gauge ${tone}` }, ring(days, span, tone),
+    el("div", {},
+      el("div", { class: "big" }, "Certificate"),
+      el("div", { class: "summary" }, `${trouble}${days === null ? "expiry unknown" : days < 0 ? `expired ${relativeDays(days)}` : `expires ${relativeDays(days)}`}`),
+      el("div", { class: "summary" }, line(c.issuer))));
+}
+
+function domainGauge(d) {
+  if (!isObject(d)) return el("div", { class: "gauge muted" }, ring(null, 1, "muted"),
+    el("div", {}, el("div", { class: "big" }, "Registration"), el("div", { class: "summary" }, "No expiry date found.")));
+  const days = typeof d.days_until_expiry === "number" ? d.days_until_expiry : null;
+  const tone = expiryTone(days, 30);
+  return el("div", { class: `gauge ${tone}` }, ring(days, 365, tone),
+    el("div", {},
+      el("div", { class: "big" }, "Registration"),
+      el("div", { class: "summary" }, days === null ? "expiry unknown" : days < 0 ? `expired ${relativeDays(days)}` : `expires ${relativeDays(days)}`),
+      el("div", { class: "summary" }, line(d.registrar))));
+}
+
+function draw(p) {
+  const code = typeof p.http_status === "number" ? p.http_status : null;
+  const dns = isObject(p.dns_resolution) ? p.dns_resolution : {};
+  const errors = Array.isArray(p.errors) ? p.errors : [];
+  const addresses = lines(dns.a_records).concat(lines(dns.aaaa_records));
+  const up = code !== null && code < 400;
+  return [
+    el("header", { class: "head" },
+      el("h1", {}, line(p.domain)),
+      chip(up ? "Up" : code !== null ? "Answering with an error" : "Down", up ? "success" : code !== null ? "warning" : "danger")),
+    el("div", { class: `top ${httpTone(code)}` },
+      el("div", { class: "code" }, code === null ? "—" : String(code)),
+      el("div", {},
+        el("div", {}, code === null ? "No HTTP answer" : line(p.http_status_text) || "HTTP status"),
+        p.title ? el("div", { class: "summary" }, line(p.title)) : null)),
+    el("section", { class: "section gauges" }, certGauge(p.certificate), domainGauge(p.domain_expiration)),
+    el("section", { class: "section" },
+      el("dl", { class: "facts" },
+        fact("Resolves", chip(dns.resolves ? "Yes" : "No", dns.resolves ? "success" : "danger")),
+        fact("CNAME", dns.cname_target ? el("span", { class: "mono" }, line(dns.cname_target)) : ""),
+        fact("Addresses", addresses.length ? el("span", { class: "mono" }, addresses.join(", ")) : ""),
+        fact("Nameservers", lines(dns.nameservers).length ? el("span", { class: "mono" }, lines(dns.nameservers).join(", ")) : ""))),
+    errors.length ? el("section", { class: "section" }, el("ul", { class: "notes" }, errors.map((e) =>
+      el("li", {}, `${CHECKS[e?.check] || capitalize(line(e?.check))}: ${line(e?.message)}`)))) : null,
+  ];
+}
+
+card({
+  name: "seer-status",
+  accepts: (p) => isObject(p) && typeof p.domain === "string" && "http_status" in p,
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Checking ${argument(args, "domain")}…` : "Waiting for the check…",
+  failed: "The check failed.",
+});
+</script>
+</body>
+</html>

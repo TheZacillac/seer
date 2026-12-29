@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer propagation</title>
+<!--
+  MCP Apps view for seer_propagation (ui://seer/propagation.html): one tile
+  per public resolver, grouped by region and coloured by which answer it
+  gave, with a legend of the distinct answers. Shared pieces come from
+  _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; align-items: baseline; }
+.score { font-size: 22px; font-weight: 800; color: var(--tone); line-height: 1.1; margin-top: 10px; }
+.legend { display: grid; gap: 4px; margin-top: 12px; max-width: 520px; }
+.legend div { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: center; }
+.swatch { width: 12px; height: 12px; border-radius: 3px; background: var(--c); }
+.region { margin-top: 14px; }
+.region h2 { font-size: 13px; color: var(--color-text-secondary); font-weight: 600; margin-bottom: 6px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.tile {
+  border-left: 4px solid var(--c);
+  background: var(--color-background-secondary);
+  border-radius: var(--border-radius-sm);
+  padding: 5px 8px;
+  font-size: var(--font-text-sm-size);
+}
+.tile .name { font-weight: 600; }
+.tile .ans { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.tile .meta { color: var(--color-text-tertiary); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+// Distinct answers get these in order of how many servers gave them; the
+// most common one is always the first (green-ish). Failures are red, empty
+// answers grey.
+const PALETTE = ["#2e9e6b", "#3b7dd8", "#c08a1e", "#8e5cc8", "#d0679a", "#2aa3b3", "#7a8a2e", "#b45a3c"];
+const FAILED = "var(--color-text-danger)";
+const EMPTY = "var(--color-text-tertiary)";
+
+/** A server result's answer as one comparable string. */
+function answerOf(r) {
+  if (!r?.success) return null;
+  const values = (Array.isArray(r.records) ? r.records : []).map(recordText).filter(Boolean).sort();
+  return values.length ? values.join(", ") : `${line(r.status) || "NOERROR"} (no records)`;
+}
+
+function draw(p) {
+  const results = Array.isArray(p.results) ? p.results : [];
+  const counts = new Map();
+  for (const r of results) {
+    const a = answerOf(r);
+    if (a !== null) counts.set(a, (counts.get(a) || 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((x, y) => y[1] - x[1]);
+  const colour = new Map(ranked.map(([a], i) => [a, /no records\)$/.test(a) ? EMPTY : PALETTE[i % PALETTE.length]]));
+  const failed = results.filter((r) => !r?.success).length;
+  const top = ranked[0];
+  const tone = ranked.length <= 1 && !failed ? "success" : failed * 2 > results.length ? "danger" : "warning";
+
+  const regions = new Map();
+  for (const r of results) {
+    const where = line(r?.server?.location) || "Other";
+    if (!regions.has(where)) regions.set(where, []);
+    regions.get(where).push(r);
+  }
+
+  return [
+    el("header", { class: "head" },
+      el("h1", {}, `${line(p.domain)} `, el("span", { class: "dim" }, line(p.record_type))),
+      p.dnssec_validated ? chip("DNSSEC validated", "success") : null),
+    el("div", { class: `score ${tone}` },
+      ranked.length <= 1 && !failed ? `All ${results.length} resolvers agree`
+        : `${top ? top[1] : 0} of ${results.length} give the most common answer`),
+    el("p", { class: "summary" },
+      `${plural(ranked.length, "distinct answer", "distinct answers")}`,
+      failed ? el("span", { class: "tone danger" }, ` · ${failed} did not answer`) : null,
+      ranked.length > 1 ? " · different answers can be normal for geo-routed or load-balanced names" : null),
+    el("div", { class: "legend", role: "list" },
+      ranked.map(([a, n]) => el("div", { role: "listitem" },
+        el("span", { class: "swatch", style: { "--c": colour.get(a) } }),
+        el("span", { class: "mono" }, a),
+        el("span", { class: "dim" }, `${n}`))),
+      failed ? el("div", { role: "listitem" },
+        el("span", { class: "swatch", style: { "--c": FAILED } }), el("span", {}, "No answer"), el("span", { class: "dim" }, `${failed}`)) : null),
+    [...regions.entries()].map(([where, list]) => el("section", { class: "region" },
+      el("h2", {}, where),
+      el("div", { class: "grid" }, list.map((r) => {
+        const a = answerOf(r);
+        return el("div", { class: "tile", style: { "--c": a === null ? FAILED : colour.get(a) } },
+          el("div", { class: "name" }, line(r?.server?.name) || line(r?.server?.ip)),
+          el("div", { class: "ans" }, a === null ? (line(r?.error) || "No answer") : a),
+          el("div", { class: "meta" }, [line(r?.server?.ip), typeof r?.response_time_ms === "number" ? `${r.response_time_ms} ms` : ""].filter(Boolean).join(" · ")));
+      })))),
+  ];
+}
+
+card({
+  name: "seer-propagation",
+  accepts: (p) => isObject(p) && typeof p.domain === "string" && Array.isArray(p.results),
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Asking resolvers about ${argument(args, "domain")}…` : "Waiting for the resolvers…",
+  failed: "The check failed.",
+});
+</script>
+</body>
+</html>

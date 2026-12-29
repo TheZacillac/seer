@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer bulk results</title>
+<!--
+  MCP Apps view for the seer_bulk_* tools (ui://seer/bulk.html): one row per
+  domain, sortable and filterable, with columns picked by the operation
+  (`COLUMNS`, keyed by each row's result_type). Shared pieces come from
+  _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 12px; }
+input[type="search"] {
+  font: inherit; color: inherit; background: var(--color-background-primary);
+  border: 1px solid var(--color-border-primary); border-radius: var(--border-radius-sm);
+  padding: 4px 10px; min-width: 14em;
+}
+.toggle {
+  border: 1px solid var(--color-border-secondary); background: none; border-radius: 999px;
+  padding: 1px 10px; font-size: var(--font-text-sm-size); color: var(--color-text-secondary);
+}
+.toggle[aria-pressed="true"] { border-color: var(--tone); color: var(--tone); font-weight: 600; }
+.wrap { overflow-x: auto; margin-top: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: var(--font-text-sm-size); }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-border-secondary); vertical-align: top; }
+th { font-weight: 600; color: var(--color-text-secondary); white-space: nowrap; }
+th button { border: 0; background: none; padding: 0; font-weight: inherit; color: inherit; }
+th button[aria-sort]:not([aria-sort="none"]) { color: var(--color-text-primary); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.domain { font-weight: 600; white-space: nowrap; }
+td { min-width: 4em; }
+td.err { color: var(--color-text-danger); }
+.empty { color: var(--color-text-secondary); padding: 10px 2px; margin: 0; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+// --- Columns per operation ---------------------------------------------------
+// Each column: label, `value(data)` (what it sorts by: a number or text) and
+// optional `cell(data)` (what it shows; defaults to the value) and `num`.
+
+const days = (label, get, warnBelow) => ({
+  label, num: true,
+  value: (d) => { const v = get(d); return typeof v === "number" ? v : null; },
+  cell: (d) => { const v = get(d); return typeof v === "number" ? el("span", { class: `tone ${expiryTone(v, warnBelow)}` }, String(v)) : "–"; },
+});
+const yes = (label, get) => ({
+  label,
+  value: (d) => (get(d) === true ? 1 : get(d) === false ? 0 : null),
+  cell: (d) => (get(d) === true ? chip("Yes", "success") : get(d) === false ? chip("No", "danger") : "–"),
+});
+const text = (label, get) => ({ label, value: (d) => line(get(d)) });
+
+const REGISTRATION = [
+  { label: "Registrar", value: (d) => (registration(d)?.unregistered ? "" : line(registration(d)?.registrar)),
+    cell: (d) => (registration(d)?.unregistered ? chip("Not registered", "success") : line(registration(d)?.registrar)) },
+  days("Days left", (d) => { const e = registration(d)?.expires; return e ? daysUntil(e) : null; }, 30),
+  { label: "Expires", value: (d) => Date.parse(String(registration(d)?.expires ?? "")) || null,
+    cell: (d) => day(registration(d)?.expires) || "–" },
+  text("Status", (d) => (registration(d)?.status || []).join(", ")),
+];
+
+const COLUMNS = {
+  status: [
+    { label: "HTTP", num: true, value: (d) => d.http_status ?? null,
+      cell: (d) => (typeof d.http_status === "number" ? el("span", { class: `tone ${d.http_status < 400 ? "success" : "danger"}` }, String(d.http_status)) : chip("Down", "danger")) },
+    days("Cert days", (d) => d.certificate?.days_until_expiry, 14),
+    days("Domain days", (d) => d.domain_expiration?.days_until_expiry, 30),
+    yes("Resolves", (d) => d.dns_resolution?.resolves),
+    text("Title", (d) => d.title),
+  ],
+  ssl: [
+    yes("Trusted", (d) => d.is_valid),
+    days("Days left", (d) => d.days_until_expiry, 14),
+    text("Issuer", (d) => { const i = Array.isArray(d.chain) ? d.chain[0]?.issuer : ""; const cn = /CN=([^,]+)/.exec(line(i)); return cn ? cn[1] : i; }),
+    text("Protocol", (d) => d.protocol_version),
+  ],
+  avail: [
+    { label: "Available", value: (d) => (isObject(d.block) ? 0.5 : d.available ? 1 : 0),
+      cell: (d) => (isObject(d.block) ? chip("Blocked", "warning") : d.available ? chip("Available", "success") : chip("Taken", "muted")) },
+    text("Confidence", (d) => d.confidence),
+    text("How checked", (d) => d.method),
+  ],
+  dns: [
+    { label: "Records", num: true, value: (d) => (Array.isArray(d) ? d.length : 0) },
+    { label: "Answer", value: (d) => (Array.isArray(d) ? d.map(recordText).join(", ") : ""),
+      cell: (d) => el("span", { class: "mono" }, Array.isArray(d) && d.length ? d.map(recordText).join(", ") : "No records") },
+  ],
+  propagation: [
+    { label: "Agree", num: true, value: (d) => d.propagation_percentage ?? null,
+      cell: (d) => (typeof d.propagation_percentage === "number"
+        ? el("span", { class: `tone ${d.propagation_percentage >= 100 ? "success" : "warning"}` }, `${Math.round(d.propagation_percentage)}%`) : "–") },
+    { label: "Responding", num: true, value: (d) => d.servers_responding ?? null,
+      cell: (d) => `${d.servers_responding ?? "?"} / ${d.servers_checked ?? "?"}` },
+    { label: "Most servers say", value: (d) => (Array.isArray(d.consensus_values) ? d.consensus_values.map((c) => line(c?.value)).join(", ") : ""),
+      cell: (d) => el("span", { class: "mono" }, Array.isArray(d.consensus_values) && d.consensus_values.length ? d.consensus_values.map((c) => line(c?.value)).join(", ") : "No answer") },
+  ],
+  lookup: REGISTRATION,
+  whois: REGISTRATION,
+  info: REGISTRATION,
+  rdap: REGISTRATION,
+};
+
+// --- Rows --------------------------------------------------------------------
+
+function rows(payload) {
+  return payload.map((r) => ({
+    domain: line(r?.operation?.domain),
+    ok: r?.success === true && isObject(r?.data),
+    type: line(r?.data?.result_type || r?.operation?.type),
+    data: r?.data?.data,
+    error: line(r?.error),
+    ms: typeof r?.duration_ms === "number" ? r.duration_ms : null,
+  }));
+}
+
+const state = { filter: "", failedOnly: false, sort: { col: -1, dir: 1 } };
+
+function sorted(list, columns) {
+  const { col, dir } = state.sort;
+  const key = (row) => (col === -1 ? row.domain : row.ok ? columns[col].value(row.data) : null);
+  return list.slice().sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x === y) return 0;
+    if (x === null || x === "") return 1;  // blanks last either way
+    if (y === null || y === "") return -1;
+    return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * dir;
+  });
+}
+
+function header(label, index, columns, rerender) {
+  const on = state.sort.col === index;
+  return el("th", { class: index >= 0 && columns[index].num ? "num" : "" },
+    el("button", {
+      "aria-sort": on ? (state.sort.dir === 1 ? "ascending" : "descending") : "none",
+      on: { click: () => { state.sort = { col: index, dir: on ? -state.sort.dir : 1 }; rerender(); } },
+    }, label, on ? (state.sort.dir === 1 ? " ▲" : " ▼") : ""));
+}
+
+function draw(payload, args) {
+  const all = rows(payload);
+  const type = all.find((r) => r.ok)?.type || all[0]?.type || "";
+  const columns = COLUMNS[type] || [];
+  const failed = all.filter((r) => !r.ok).length;
+  const app = document.getElementById("app");
+  const rerender = () => app.replaceChildren(...draw(payload, args));
+  const needle = state.filter.toLowerCase();
+  const shown = sorted(all.filter((r) => (!state.failedOnly || !r.ok) && (!needle || r.domain.toLowerCase().includes(needle))), columns);
+  const recordType = argument(args, "record_type");
+
+  const body = shown.map((r) => el("tr", {},
+    el("td", { class: "domain" }, r.domain),
+    r.ok
+      ? columns.map((c) => el("td", { class: c.num ? "num" : "" }, (c.cell || c.value)(r.data) ?? "–"))
+      : el("td", { class: "err", colSpan: Math.max(1, columns.length) }, r.error || "Failed")));
+
+  return [
+    el("header", {},
+      el("h1", {}, `${plural(all.length, "domain", "domains")}`),
+      el("p", { class: "summary" },
+        `${capitalize(type === "avail" ? "availability" : type === "dns" ? `DNS${recordType ? ` ${recordType}` : ""}` : type || "bulk")} results · ${all.length - failed} answered`,
+        failed ? el("span", { class: "tone danger" }, ` · ${failed} failed`) : null)),
+    el("div", { class: "bar" },
+      el("input", {
+        type: "search", placeholder: "Filter domains", value: state.filter, "aria-label": "Filter domains",
+        on: { input: (e) => { state.filter = e.target.value; const pos = e.target.selectionStart; rerender(); const box = app.querySelector("input"); box.focus(); box.setSelectionRange(pos, pos); } },
+      }),
+      failed ? el("button", {
+        class: "toggle danger", "aria-pressed": state.failedOnly ? "true" : "false",
+        on: { click: () => { state.failedOnly = !state.failedOnly; rerender(); } },
+      }, `Failed only (${failed})`) : null),
+    shown.length
+      ? el("div", { class: "wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, header("Domain", -1, columns, rerender), columns.map((c, i) => header(c.label, i, columns, rerender)))),
+        el("tbody", {}, body)))
+      : el("p", { class: "empty" }, "No domain matches."),
+  ];
+}
+
+card({
+  name: "seer-bulk",
+  accepts: (p) => Array.isArray(p) && p.every((r) => isObject(r) && isObject(r.operation)),
+  draw,
+  waiting: (args) => Array.isArray(args?.domains) ? `Checking ${plural(args.domains.length, "domain", "domains")}…` : "Waiting for the results…",
+  failed: "The batch failed.",
+});
+</script>
+</body>
+</html>

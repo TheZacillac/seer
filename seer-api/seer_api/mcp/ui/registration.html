@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer registration</title>
+<!--
+  MCP Apps view for seer_lookup, seer_info, seer_whois and seer_rdap_domain
+  (ui://seer/registration.html): registrar, a created-to-expiry timeline,
+  status codes and nameservers. Each tool's JSON is read into one shape
+  first (`registration()` in _common.js). Shared pieces come from _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; align-items: baseline; }
+.timeline { margin: 16px 0 4px; }
+.bar { position: relative; height: 8px; border-radius: 4px; background: var(--color-background-secondary); }
+.fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: color-mix(in srgb, var(--tone) 55%, transparent); }
+.now { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--tone); border: 2px solid var(--color-background-primary); }
+.ends { display: flex; justify-content: space-between; margin-top: 6px; color: var(--color-text-secondary); font-size: var(--font-text-sm-size); }
+.countdown { font-size: 22px; font-weight: 700; color: var(--tone); margin: 10px 0 0; }
+.ns { columns: 2 14em; column-gap: 24px; }
+.ns li { padding: 1px 0; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+// --- Drawing -----------------------------------------------------------------
+
+// EPP / RDAP status codes, compared without spaces or case.
+function statusTone(code) {
+  const c = code.toLowerCase().replace(/[\s_-]/g, "");
+  if (/hold|pendingdelete|redemption|inactive/.test(c)) return "danger";
+  if (/pending|autorenew|renewperiod|addperiod/.test(c)) return "warning";
+  if (/prohibited|^ok$|^active$/.test(c)) return "success";
+  return "muted";
+}
+
+function timeline(r) {
+  const start = Date.parse(String(r.created ?? ""));
+  const end = Date.parse(String(r.expires ?? ""));
+  const left = daysUntil(r.expires);
+  if (Number.isNaN(end)) return r.created ? el("p", { class: "summary" }, `Registered ${day(r.created)}. No expiry date published.`) : null;
+  const tone = expiryTone(left, 30);
+  const span = Number.isNaN(start) || end <= start ? null : (Date.now() - start) / (end - start);
+  const pct = span === null ? null : `${Math.max(0, Math.min(1, span)) * 100}%`;
+  return el("section", { class: `timeline ${tone}`, "aria-label": "Registration period" },
+    pct !== null ? el("div", { class: "bar", "aria-hidden": "true" },
+      el("div", { class: "fill", style: { width: pct } }),
+      el("div", { class: "now", style: { left: pct } })) : null,
+    el("div", { class: "ends" },
+      el("span", {}, r.created ? `Registered ${day(r.created)}` : ""),
+      el("span", {}, `Expires ${day(r.expires)}`)),
+    el("p", { class: "countdown" }, left < 0 ? `Expired ${relativeDays(left)}` : `Expires ${relativeDays(left)}`));
+}
+
+function drawUnregistered(r) {
+  const a = r.unregistered;
+  const blocked = isObject(a.block);
+  return [
+    el("header", { class: "head" }, el("h1", {}, r.domain),
+      chip(blocked ? "Blocked" : a.available ? "Not registered" : "Unknown", blocked ? "warning" : a.available ? "success" : "muted")),
+    el("p", { class: "summary" },
+      blocked ? "The registry blocks this name: nobody holds it, and it cannot be registered."
+        : a.available ? "Neither RDAP nor WHOIS has a record for this name." : "Neither registry answered with a record."),
+    el("dl", { class: "facts section" },
+      fact("Confidence", line(a.confidence)),
+      fact("How checked", line(a.method)),
+      fact("Details", line(a.details))),
+  ];
+}
+
+function draw(payload) {
+  const r = registration(payload);
+  if (r.unregistered) return drawUnregistered(r);
+  const notes = r.statusNotes || {};
+  return [
+    el("header", { class: "head" },
+      el("h1", {}, r.domain),
+      el("span", { class: "dim" }, r.source ? `from ${r.source}` : "")),
+    el("p", { class: "summary" }, r.registrar ? `Registered with ${r.registrar}` : "Registrar not published"),
+    isObject(r.block) ? el("p", { class: "notice" }, "The registry reports a BSA block on this name.") : null,
+    timeline(r),
+    r.status.length ? el("section", { class: "section" },
+      el("h2", {}, "Status"),
+      el("div", { class: "pills" }, r.status.map((s) => chip(s, statusTone(s), notes[s] || undefined)))) : null,
+    el("section", { class: "section" },
+      el("dl", { class: "facts" },
+        fact("Last changed", day(r.updated)),
+        fact("DNSSEC", r.dnssec ? chip(r.dnssec, /^signed/i.test(r.dnssec) ? "success" : "muted") : ""),
+        fact("Abuse contact", [r.abuseEmail, r.abusePhone].filter(Boolean).join(" · ")))),
+    r.nameservers.length ? el("section", { class: "section" },
+      el("h2", {}, `Nameservers (${r.nameservers.length})`),
+      el("ul", { class: "plain ns mono" }, r.nameservers.map((n) => el("li", {}, n)))) : null,
+  ];
+}
+
+card({
+  name: "seer-registration",
+  accepts: (p) => registration(p) !== null,
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Looking up ${argument(args, "domain")}…` : "Waiting for the lookup…",
+  failed: "The lookup failed.",
+});
+</script>
+</body>
+</html>

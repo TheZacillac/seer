@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer delegation</title>
+<!--
+  MCP Apps view for seer_delegation (ui://seer/delegation.html): every
+  nameserver the parent zone or the zone itself names, whether each side
+  lists it, how its probe went, and its addresses. Shared pieces come from
+  _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; align-items: center; }
+.wrap { overflow-x: auto; margin-top: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: var(--font-text-sm-size); }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-border-secondary); vertical-align: top; }
+th { font-weight: 600; color: var(--color-text-secondary); white-space: nowrap; }
+td.c { text-align: center; }
+td.host { font-family: var(--font-mono); white-space: nowrap; }
+.yes { color: var(--color-text-success); font-weight: 700; }
+.no { color: var(--color-text-danger); font-weight: 700; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+const LAME = {
+  nxdomain: "Says the zone does not exist",
+  "no-ns-records": "Has no NS records for the zone",
+  "not-authoritative": "Not authoritative",
+  referral: "Refers elsewhere",
+  "empty-answer": "Empty answer",
+  "error-rcode": "Answers with an error",
+  unresponsive: "No answer",
+};
+
+function mark(listed, where) {
+  return listed ? el("span", { class: "yes", "aria-label": `Listed at the ${where}` }, "✓")
+    : el("span", { class: "no", "aria-label": `Missing at the ${where}` }, "✕");
+}
+
+function draw(p) {
+  const parent = new Set(lines(p.delegated_ns).map((n) => n.toLowerCase()));
+  const zone = new Set(lines(p.zone_ns).map((n) => n.toLowerCase()));
+  const hosts = [...new Set([...parent, ...zone])];
+  const lame = new Map((Array.isArray(p.lame) ? p.lame : []).map((l) => [line(l?.host).toLowerCase(), l]));
+  const addresses = new Map((Array.isArray(p.nameserver_addresses) ? p.nameserver_addresses : []).map((a) => [line(a?.host).toLowerCase(), lines(a?.addresses)]));
+  const openRecursion = new Set(lines(p.open_recursion).map((n) => n.toLowerCase()));
+  const openTransfer = new Set(lines(p.open_zone_transfer).map((n) => n.toLowerCase()));
+  const healthy = p.in_sync && !lame.size && !openRecursion.size && !openTransfer.size;
+  const parentZone = line(p.parent_zone) || "parent";
+  const warnings = lines(p.warnings);
+
+  const probe = (h) => {
+    const l = lame.get(h);
+    const bits = [];
+    if (l) bits.push(chip(LAME[l.kind] || line(l.kind), "danger", line(l.reason) || undefined));
+    if (openRecursion.has(h)) bits.push(chip("Open resolver", "danger"));
+    if (openTransfer.has(h)) bits.push(chip("Open zone transfer", "danger"));
+    if (!bits.length) bits.push(addresses.has(h) ? chip("OK", "success") : el("span", { class: "dim" }, "Not probed"));
+    return el("div", { class: "pills" }, bits);
+  };
+
+  return [
+    el("header", { class: "head" },
+      el("h1", {}, line(p.domain)),
+      el("div", { class: "pills" },
+        chip(p.in_sync ? "Parent and zone agree" : "Parent and zone differ", p.in_sync ? "success" : "danger"),
+        lame.size ? chip(plural(lame.size, "lame server", "lame servers"), "danger") : null)),
+    el("p", { class: "summary" },
+      healthy ? `The .${parentZone} delegation matches the zone, and every probed nameserver answers for it.`
+        : `Compared the .${parentZone} delegation with the zone's own NS records and probed each nameserver.`),
+    el("div", { class: "wrap" }, el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Nameserver"), el("th", {}, `In .${parentZone}`), el("th", {}, "In zone"), el("th", {}, "Probe"), el("th", {}, "Addresses"))),
+      el("tbody", {}, hosts.map((h) => el("tr", {},
+        el("td", { class: "host" }, h),
+        el("td", { class: "c" }, mark(parent.has(h), "parent")),
+        el("td", { class: "c" }, mark(zone.has(h), "zone")),
+        el("td", {}, probe(h)),
+        el("td", { class: "mono" }, (addresses.get(h) || []).join(", "))))))),
+    warnings.length ? el("section", { class: "section" }, el("ul", { class: "notes" }, warnings.map((w) => el("li", {}, w)))) : null,
+  ];
+}
+
+card({
+  name: "seer-delegation",
+  accepts: (p) => isObject(p) && typeof p.domain === "string" && Array.isArray(p.delegated_ns) && Array.isArray(p.zone_ns),
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Checking the delegation of ${argument(args, "domain")}…` : "Waiting for the check…",
+  failed: "The check failed.",
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer certificate</title>
+<!--
+  MCP Apps view for seer_ssl (ui://seer/certificate.html): validity and days
+  left, warnings, the protocol checks, the chain from the site up to its
+  root, the names it covers and CAA. Shared pieces come from _common.css /
+  _common.js.
+-->
+<style>
+/* seer:common.css */
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; align-items: center; }
+.chain { list-style: none; margin: 0; padding: 0; }
+.chain li { position: relative; padding: 0 0 12px 22px; }
+.chain li::before {
+  content: ""; position: absolute; left: 4px; top: 6px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--tone, var(--color-text-tertiary));
+}
+.chain li + li::after {
+  content: ""; position: absolute; left: 8px; top: -8px; height: 14px; border-left: 2px solid var(--color-border-primary);
+}
+.chain .who { font-weight: 650; overflow-wrap: anywhere; }
+.chain .what { color: var(--color-text-secondary); font-size: var(--font-text-sm-size); }
+.warn { color: var(--tone); }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+/** The CN of a distinguished name, else its O, else the whole name. */
+function commonName(dn) {
+  const text = line(dn);
+  const cn = /(?:^|,\s*)CN=([^,]+)/.exec(text) || /(?:^|,\s*)O=([^,]+)/.exec(text);
+  return cn ? cn[1].trim() : text;
+}
+
+function lifetime(cert) {
+  const from = Date.parse(String(cert?.valid_from ?? ""));
+  const until = Date.parse(String(cert?.valid_until ?? ""));
+  return Number.isNaN(from) || Number.isNaN(until) ? 0 : Math.round((until - from) / 86400000);
+}
+
+function yesNo(value, good) {
+  if (value === null || value === undefined) return chip("Not checked", "muted");
+  return chip(value ? "Yes" : "No", value === good ? "success" : "danger");
+}
+
+function protocols(p) {
+  const legacy = p.legacy_tls || {};
+  const weak = p.weak_cipher || {};
+  return el("section", { class: "section" },
+    el("h2", {}, "Connection"),
+    el("dl", { class: "facts" },
+      fact("Protocol", p.protocol_version ? chip(line(p.protocol_version), /1\.3/.test(p.protocol_version) ? "success" : "info") : ""),
+      fact("Accepts TLS 1.0", yesNo(legacy.tls1_0, false)),
+      fact("Accepts TLS 1.1", yesNo(legacy.tls1_1, false)),
+      fact("Weak ciphers", yesNo(weak.accepted, false), weak.accepted && weak.suite ? el("span", { class: "mono" }, ` ${line(weak.suite)}`) : null),
+      fact("OCSP stapled", typeof p.ocsp_stapled === "boolean" ? chip(p.ocsp_stapled ? "Yes" : "No", p.ocsp_stapled ? "success" : "muted") : "")));
+}
+
+function chain(certs) {
+  if (!certs.length) return null;
+  return el("section", { class: "section" },
+    el("h2", {}, "Chain"),
+    el("ol", { class: "chain" }, certs.map((c, i) => {
+      const left = daysUntil(c.valid_until);
+      const key = [line(c.key_type), c.key_bits ? `${c.key_bits}-bit` : ""].filter(Boolean).join(" ");
+      return el("li", { class: expiryTone(left, i === 0 ? 14 : 30) },
+        el("div", { class: "who" }, commonName(c.subject), el("span", { class: "dim" }, i === 0 ? "  site" : c.is_ca ? "  CA" : "")),
+        el("div", { class: "what" }, [
+          `until ${day(c.valid_until)}`, key, line(c.signature_algorithm),
+        ].filter(Boolean).join(" · ")));
+    })));
+}
+
+function caa(c) {
+  if (!isObject(c)) return null;
+  const match = { permitted: ["Issuer allowed by CAA", "success"], mismatch: ["Issuer not in CAA", "warning"], nopolicy: ["No CAA policy", "muted"] };
+  const [words, tone] = match[c.issuer_match] || (c.has_policy ? ["CAA published", "muted"] : ["No CAA policy", "muted"]);
+  const issuers = (Array.isArray(c.records) ? c.records : []).filter((r) => r?.tag === "issue").map((r) => line(r.value));
+  return fact("CAA", chip(words, tone), issuers.length ? el("span", { class: "dim" }, `  ${issuers.join(", ")}`) : null);
+}
+
+function draw(p) {
+  const certs = Array.isArray(p.chain) ? p.chain : [];
+  const leaf = certs[0];
+  const days = typeof p.days_until_expiry === "number" ? p.days_until_expiry : null;
+  const tone = p.is_valid ? expiryTone(days, 14) : "danger";
+  const warnings = Array.isArray(p.warnings) ? p.warnings : [];
+  const sans = lines(p.san_names);
+  return [
+    el("header", { class: "head" },
+      el("h1", {}, line(p.domain)),
+      el("div", { class: "pills" },
+        chip(p.is_valid ? "Trusted" : "Not trusted", p.is_valid ? "success" : "danger"),
+        chip(p.hostname_verified ? "Name matches" : "Name mismatch", p.hostname_verified ? "success" : "danger"))),
+    el("div", { class: `gauge ${tone}`, style: { marginTop: "12px" } },
+      ring(days, lifetime(leaf), tone),
+      el("div", {},
+        el("div", { class: "big" }, days === null ? "Expiry unknown" : days < 0 ? `Expired ${relativeDays(days)}` : `${plural(days, "day", "days")} left`),
+        el("div", { class: "summary" }, leaf ? `Issued by ${commonName(leaf.issuer)} · expires ${day(leaf.valid_until)}` : ""))),
+    warnings.length ? el("section", { class: "section" }, el("ul", { class: "notes" }, warnings.map((w) =>
+      el("li", { class: `warn ${w?.severity === "critical" ? "danger" : "warning"}` }, line(w?.message))))) : null,
+    protocols(p),
+    chain(certs),
+    el("section", { class: "section" },
+      el("dl", { class: "facts" },
+        fact("Covers", sans.length ? el("span", { class: "mono" }, sans.slice(0, 20).join(", "), sans.length > 20 ? ` and ${sans.length - 20} more` : "") : ""),
+        caa(p.caa))),
+  ];
+}
+
+card({
+  name: "seer-certificate",
+  accepts: (p) => isObject(p) && typeof p.domain === "string" && Array.isArray(p.chain),
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Inspecting ${argument(args, "domain")}…` : "Waiting for the certificate…",
+  failed: "The inspection failed.",
+});
+</script>
+</body>
+</html>

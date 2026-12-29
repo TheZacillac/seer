@@ -75,7 +75,7 @@ in `seer-core`. The other four parse input, call core and present results.
   `_run.py` (`run_seer` dispatch + deadline, the bulk-job and heavy-call caps), `_core.py` (seer-core's contract, loaded once),
   `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
   `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in
-  `mcp/ui/`).
+  `mcp/ui/` and the shared pieces in `mcp/ui/_common.*`).
 
 ### seer-server/src
 
@@ -403,7 +403,9 @@ step). The tables:
   core call. It is key-only whatever `public` says, and its route label is
   the matched pattern, never the raw path.
 - **MCP Apps views render remote text.** A view under `seer_api/mcp/ui/` is
-  one self-contained HTML file: no outside scripts, styles, fonts or
+  served as one self-contained HTML file (the server pastes `_common.css` and
+  `_common.js`, the safe-text helpers and host connection every view shares,
+  in place of each view's two markers): no outside scripts, styles, fonts or
   connections (the host's default CSP allows none), report strings set as
   `textContent` only, and nothing from a report in a `ui/message` (it
   reaches the model as the user's own words). `tests/test_mcp_apps.py`

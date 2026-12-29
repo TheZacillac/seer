@@ -493,6 +493,15 @@ class _UiResource:
 
 
 _AUDIT_VIEW = "ui://seer/audit.html"
+_REGISTRATION_VIEW = "ui://seer/registration.html"
+_POSTURE_VIEW = "ui://seer/posture.html"
+_CERTIFICATE_VIEW = "ui://seer/certificate.html"
+_STATUS_VIEW = "ui://seer/status.html"
+_BULK_VIEW = "ui://seer/bulk.html"
+_PROPAGATION_VIEW = "ui://seer/propagation.html"
+_TRACE_VIEW = "ui://seer/trace.html"
+_DELEGATION_VIEW = "ui://seer/delegation.html"
+_DIFF_VIEW = "ui://seer/diff.html"
 
 # One row per view. A tool binds one with `_Tool.ui`; tests check that every
 # binding names a row here and every row is bound.
@@ -504,14 +513,93 @@ _UI_RESOURCES: dict[str, _UiResource] = {
         "incomplete checks, and a re-run button.",
         "audit.html",
     ),
+    _REGISTRATION_VIEW: _UiResource(
+        "Seer registration card",
+        "Registration card for seer_lookup, seer_info, seer_whois and seer_rdap_domain: "
+        "registrar, a registered-to-expiry timeline with days left, status codes, DNSSEC, "
+        "abuse contact and nameservers.",
+        "registration.html",
+    ),
+    _POSTURE_VIEW: _UiResource(
+        "Seer email security card",
+        "Email security card for seer_posture: a verdict tile for each of SPF, DMARC, "
+        "MTA-STS, TLS-RPT, BIMI and DANE, the DMARC policy, SPF lookups against the "
+        "limit of ten, mail servers and what to look at.",
+        "posture.html",
+    ),
+    _CERTIFICATE_VIEW: _UiResource(
+        "Seer certificate card",
+        "Certificate card for seer_ssl: trust and name match, days left on a ring, "
+        "warnings, TLS versions and weak ciphers, the chain from the site to its root, "
+        "covered names and CAA.",
+        "certificate.html",
+    ),
+    _STATUS_VIEW: _UiResource(
+        "Seer site status card",
+        "Site status card for seer_status: the HTTP answer and page title, days left on "
+        "the certificate and on the registration as rings, and what the name resolves "
+        "to.",
+        "status.html",
+    ),
+    _BULK_VIEW: _UiResource(
+        "Seer bulk results table",
+        "Results table for the seer_bulk_* tools: one row per domain with columns "
+        "chosen by the operation, sortable by any column, filterable by name, with "
+        "failed rows shown and countable.",
+        "bulk.html",
+    ),
+    _PROPAGATION_VIEW: _UiResource(
+        "Seer propagation grid",
+        "Propagation grid for seer_propagation: one tile per public resolver, grouped "
+        "by region and coloured by the answer it gave, with a legend of the distinct "
+        "answers and the resolvers that did not answer.",
+        "propagation.html",
+    ),
+    _TRACE_VIEW: _UiResource(
+        "Seer DNS trace ladder",
+        "Trace ladder for seer_dns_trace: each step from the root down to the zone that "
+        "answers, with the server asked, its referral or answer, servers that did not "
+        "answer, and where the walk stopped.",
+        "trace.html",
+    ),
+    _DELEGATION_VIEW: _UiResource(
+        "Seer delegation check",
+        "Delegation table for seer_delegation: every nameserver the parent or the zone "
+        "names, whether each side lists it, its probe result (lame, open resolver, open "
+        "zone transfer) and its addresses.",
+        "delegation.html",
+    ),
+    _DIFF_VIEW: _UiResource(
+        "Seer side-by-side comparison",
+        "Side-by-side card for seer_diff: the two domains' registration, DNS and "
+        "certificate in two columns, with the fields that differ marked and names only "
+        "one side has highlighted.",
+        "diff.html",
+    ),
 }
+
+# The pieces every view shares, pasted in place of each marker: the page the
+# host gets is still one self-contained file. Every view carries both markers
+# (a test checks), so a view cannot silently miss the safe-text helpers.
+_UI_SHARED = {
+    "/* seer:common.css */": "_common.css",
+    "// seer:common.js": "_common.js",
+}
+
+
+def _view_html(file: str) -> str:
+    ui = files(__package__).joinpath("ui")
+    html = ui.joinpath(file).read_text(encoding="utf-8")
+    for marker, shared in _UI_SHARED.items():
+        if html.count(marker) != 1:
+            raise RuntimeError(f"MCP view {file} must hold {marker!r} exactly once")
+        html = html.replace(marker, ui.joinpath(shared).read_text(encoding="utf-8"))
+    return html
+
 
 # Read once at import: a view missing from the installed package fails the
 # server at startup, not at the first `resources/read`.
-_UI_HTML: dict[str, str] = {
-    uri: files(__package__).joinpath("ui", view.file).read_text(encoding="utf-8")
-    for uri, view in _UI_RESOURCES.items()
-}
+_UI_HTML: dict[str, str] = {uri: _view_html(view.file) for uri, view in _UI_RESOURCES.items()}
 
 # `_meta.ui` of every view's `resources/read` contents. `prefersBorder`: the
 # host draws the frame; the view draws no outer border of its own.
@@ -592,12 +680,14 @@ _TOOLS: dict[str, _Tool] = {
         "source indicator.",
         _object("domain", domain=_string("Domain name to look up (e.g., 'example.com')")),
         _single("lookup"),
+        ui=_REGISTRATION_VIEW,
     ),
     "seer_whois": _Tool(
         "Look up WHOIS information for a domain name. Returns registrar, creation date, "
         "expiration date, nameservers, and status information.",
         _object("domain", domain=_string("Domain name to look up (e.g., 'example.com')")),
         _single("whois"),
+        ui=_REGISTRATION_VIEW,
     ),
     "seer_rdap_domain": _Tool(
         "Look up RDAP (Registration Data Access Protocol) information for a domain. "
@@ -605,6 +695,7 @@ _TOOLS: dict[str, _Tool] = {
         "and DNSSEC status.",
         _object("domain", domain=_string("Domain name to look up")),
         _single("rdap_domain"),
+        ui=_REGISTRATION_VIEW,
     ),
     "seer_rdap_ip": _Tool(
         "Look up RDAP information for an IP address. Returns network registration "
@@ -672,6 +763,7 @@ _TOOLS: dict[str, _Tool] = {
         ),
         _typed("dns_trace", run_heavy),
         HEAVY_LIMIT,
+        ui=_TRACE_VIEW,
     ),
     "seer_propagation": _Tool(
         "Check DNS propagation for a domain across multiple global DNS servers. Shows "
@@ -679,6 +771,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domain", domain=_string("Domain name to check"), record_type=_RECORD_TYPE),
         _typed("propagation"),
         MODERATE_LIMIT,
+        ui=_PROPAGATION_VIEW,
     ),
     "seer_status": _Tool(
         "Check the health status of a domain including HTTP accessibility, SSL "
@@ -686,6 +779,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domain", domain=_string("Domain name to check (e.g., 'example.com')")),
         _single("status", guard=True),
         MODERATE_LIMIT,
+        ui=_STATUS_VIEW,
     ),
     "seer_bulk_lookup": _Tool(
         "Smart lookup for multiple domains at once (tries RDAP first, falls back to "
@@ -693,6 +787,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domains", domains=_domains("look up"), concurrency=_concurrency()),
         _bulk("bulk_lookup"),
         BULK_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_bulk_whois": _Tool(
         "Look up WHOIS information for multiple domains at once. Efficient for checking "
@@ -700,6 +795,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domains", domains=_domains("look up"), concurrency=_concurrency()),
         _bulk("bulk_whois"),
         BULK_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_bulk_dig": _Tool(
         "Query DNS records for multiple domains at once.",
@@ -711,6 +807,7 @@ _TOOLS: dict[str, _Tool] = {
         ),
         _bulk("bulk_dig", record_type=True),
         BULK_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_bulk_status": _Tool(
         "Check health status for multiple domains at once. Returns HTTP, SSL, and "
@@ -718,6 +815,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domains", domains=_domains("check"), concurrency=_concurrency()),
         _bulk("bulk_status"),
         HEAVY_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_bulk_propagation": _Tool(
         "Check DNS propagation for multiple domains at once across global DNS servers.",
@@ -729,12 +827,14 @@ _TOOLS: dict[str, _Tool] = {
         ),
         _bulk("bulk_propagation", record_type=True, default_concurrency=5),
         HEAVY_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_info": _Tool(
         "Get comprehensive domain registration info with all available fields merged from "
         "RDAP and WHOIS. Returns a flat structure with every field as a top-level key.",
         _object("domain", domain=_string("Domain name to look up (e.g., 'example.com')")),
         _single("info"),
+        ui=_REGISTRATION_VIEW,
     ),
     "seer_bulk_info": _Tool(
         "Get comprehensive domain registration info for multiple domains. Merges RDAP and "
@@ -742,6 +842,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domains", domains=_domains("look up"), concurrency=_concurrency()),
         _bulk("bulk_info"),
         BULK_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_bulk_ssl": _Tool(
         "Inspect SSL certificate chains for multiple domains. Returns the full chain, "
@@ -749,6 +850,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domains", domains=_domains("inspect"), concurrency=_concurrency()),
         _bulk("bulk_ssl"),
         HEAVY_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_ssl": _Tool(
         "Inspect the SSL/TLS certificate chain for a domain. Returns the chain, SANs, key "
@@ -757,6 +859,7 @@ _TOOLS: dict[str, _Tool] = {
         "the deprecated TLS 1.0 or 1.1.",
         _DOMAIN_SCHEMA,
         _single("ssl", guard=True),
+        ui=_CERTIFICATE_VIEW,
     ),
     "seer_availability": _Tool(
         "Check whether a domain appears to be available for registration (RDAP-404 + DNS "
@@ -772,6 +875,7 @@ _TOOLS: dict[str, _Tool] = {
         _object("domains", domains=_domains("check"), concurrency=_concurrency()),
         _bulk("bulk_availability"),
         BULK_LIMIT,
+        ui=_BULK_VIEW,
     ),
     "seer_tld_info": _Tool(
         "Look up information about a top-level domain (TLD): WHOIS server, RDAP "
@@ -800,6 +904,7 @@ _TOOLS: dict[str, _Tool] = {
         "non-authoritative, referral, empty answer, NXDOMAIN).",
         _DOMAIN_SCHEMA,
         _single("delegation"),
+        ui=_DELEGATION_VIEW,
     ),
     "seer_caa": _Tool(
         "Look up the CAA (Certification Authority Authorization) policy for a domain, "
@@ -860,6 +965,7 @@ _TOOLS: dict[str, _Tool] = {
         "spoofable.",
         _DOMAIN_SCHEMA,
         _single("posture"),
+        ui=_POSTURE_VIEW,
     ),
     "seer_headers": _Tool(
         "Audit a domain's HTTP security headers with one non-intrusive GET. Grades HSTS, "
@@ -977,6 +1083,7 @@ _TOOLS: dict[str, _Tool] = {
             domain_b=_string("Second domain"),
         ),
         _diff,
+        ui=_DIFF_VIEW,
     ),
 }
 
