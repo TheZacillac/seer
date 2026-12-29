@@ -634,6 +634,18 @@ seer> exit
 
 Features: command history (`~/.seer_history`), tab completion, loading spinners, persistent session state.
 
+Small conveniences:
+
+- A command typed without its domain runs on the last one: after
+  `lookup example.com`, a bare `ssl` runs `ssl example.com`.
+- A bare IP address runs `reverse` and then `rdap`; a bare `AS15169` runs `rdap`.
+- `help <command>` shows that command's usage, aliases and tips.
+- A mistyped command gets a suggestion ("Did you mean `whois`?"), and the
+  command word turns green as you type a real one, red when it isn't one.
+- A command that takes 2 seconds or more says how long (`Done in 4.2s`),
+  and a `bulk`, `audit` or `follow` that ran 10 seconds or more rings the
+  terminal bell when it ends.
+
 The welcome screen suggests starter commands for the last domain you
 queried (`example.com` on a first run), shows the watchlist count and any
 non-default output format or nameserver, and adds a tip. It reads local

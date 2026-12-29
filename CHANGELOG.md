@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **REPL conveniences.** A command typed without its domain (`ssl`, `audit`,
+  `dig`, …) runs on the last domain; a bare IP runs `reverse` then `rdap`,
+  and a bare `AS15169` runs `rdap`; `help <command>` shows one command's
+  usage, aliases and tips; an unknown command suggests the nearest one
+  ("Did you mean `whois`?"); the command word is coloured as you type it;
+  slow commands report their time ("Done in 4.2s"); and a `bulk`, `audit`
+  or `follow` that ran 10 seconds or more rings the terminal bell.
+
 ### Changed
 - **The REPL welcome screen has a tip for every command.** It picks one of
   48 tips at random on each start (there were five, rotated by history

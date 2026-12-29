@@ -248,7 +248,7 @@ pub const SECTIONS: &[Section] = &[
                 "Local log file: on/off, status, JSON export, clear",
             ),
             cmd("clear", "", "Clear screen"),
-            cmd("help", "", "Show this help"),
+            cmd("help", "[command]", "Show this help, or one command's usage and tips"),
             cmd("exit", "", "Exit the program"),
         ],
         note: None,
@@ -438,6 +438,53 @@ pub fn takes_domain(command: &ReplCommand) -> bool {
     command.usage.contains("<domain") || command.usage.contains("<name>")
 }
 
+/// Whether `command` cannot run without a domain first: a bare `ssl` then
+/// means `ssl <the last domain>`. Optional ones (`history`, `watch`) are
+/// not; dig's `[@server]` may come before its name.
+pub fn needs_domain(command: &ReplCommand) -> bool {
+    let mut words = command.usage.split(' ').skip_while(|w| w.starts_with("[@"));
+    takes_domain(command) && words.next().is_some_and(|w| w.starts_with('<'))
+}
+
+/// The command or alias nearest to an unknown `word` (lowercased), for a
+/// "did you mean" hint: at most two edits away, one for short words.
+pub fn suggest(word: &str) -> Option<&'static str> {
+    let limit = if word.chars().count() <= 4 { 1 } else { 2 };
+    commands()
+        .map(|c| c.name)
+        .chain(ALIASES.iter().map(|(alias, _)| *alias))
+        .filter(|name| name.len() > 2)
+        .map(|name| (edit_distance(word, name), name))
+        .filter(|(distance, _)| *distance <= limit)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name)
+}
+
+/// Optimal string alignment distance: insertions, deletions, substitutions
+/// and swaps of two neighbours each cost one, so `whios` is one from `whois`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
 /// Alternate spellings and the command each one means.
 pub const ALIASES: &[(&str, &str)] = &[
     ("dns", "dig"),
@@ -493,6 +540,28 @@ mod tests {
         }
         for (alias, name) in ALIASES {
             assert!(find(alias).is_some_and(|c| c.name == *name), "{alias}");
+        }
+    }
+
+    #[test]
+    fn typos_suggest_the_nearest_command() {
+        assert_eq!(suggest("whios"), Some("whois"));
+        assert_eq!(suggest("audti"), Some("audit"));
+        assert_eq!(suggest("lokup"), Some("lookup"));
+        assert_eq!(suggest("propagaton"), Some("propagation"));
+        assert_eq!(suggest("sll"), Some("ssl"));
+        // Too far from anything, or too short to guess at.
+        assert_eq!(suggest("frobnicate"), None);
+        assert_eq!(suggest("x"), None);
+    }
+
+    #[test]
+    fn only_required_domains_are_filled_in() {
+        for name in ["ssl", "audit", "dig", "abuse", "drift", "follow"] {
+            assert!(find(name).is_some_and(needs_domain), "{name}");
+        }
+        for name in ["history", "watch", "doctor", "tld", "sweep", "reverse"] {
+            assert!(!find(name).is_some_and(needs_domain), "{name}");
         }
     }
 
