@@ -1072,7 +1072,7 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `ARCANUM_LOG_LEVEL` | Logging level or filter for the CLI (where it takes precedence over `RUST_LOG`), seer-server (always JSON lines) and the API's logger. The Python bindings read no log variable: they log through Python's `logging` | — |
 | `ARCANUM_LOG_FORMAT` | CLI log line format: `text` or `json` | `text` |
 | `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` writes the daily log file, `0` / `false` / `no` stops it, overriding `[logging] enabled` | off |
-| `ARCANUM_LOG_DIR` | Directory for that log file | `~/.seer/logs` |
+| `ARCANUM_LOG_DIR` | Directory for that log file (one that already exists keeps its permissions) | `~/.seer/logs` |
 | `ARCANUM_OTEL_ENDPOINT` | OTLP endpoint for trace export (builds with the `otel` feature only) | — |
 | `SEER_LOG_LEVEL` | API log level; `ARCANUM_LOG_LEVEL` takes precedence when set | `INFO` |
 | `SEER_DOMAIN_ALLOWLIST` | Comma-separated allowlist restricting which domains may be queried | — |

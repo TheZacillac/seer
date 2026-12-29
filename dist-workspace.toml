@@ -15,6 +15,11 @@ installers = ["shell", "powershell", "homebrew"]
 # GITHUB_TOKEN cannot push cross-repo). Install: `brew install TheZacillac/tap/seer`.
 tap = "TheZacillac/homebrew-tap"
 publish-jobs = ["homebrew"]
+# Signed build provenance (Sigstore, via GitHub's attest-build-provenance) for
+# every release artifact, so an installer can check a download was built by
+# this repo's release workflow: `gh attestation verify <file> --repo TheZacillac/seer`.
+# action.yml does exactly that before it installs seer.
+github-attestations = true
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Extra build-job steps (path relative to .github/workflows): excludes the
@@ -29,6 +34,13 @@ github-build-setup = "../build-setup.yml"
 # because release.yml is generated and `dist plan` rejects a hand-edited copy.
 # Pinning the ref here is the supported way to move it: edit this table, then
 # run `dist generate` to regenerate release.yml. Values are substituted verbatim
-# after the `@`, so a tag (`v7`) or a commit SHA both work.
+# after the `@`, so a tag (`v7`) or a commit SHA both work. They are commit
+# SHAs, like every action in the hand-written workflows: a tag can be moved,
+# and release.yml holds `contents: write` and the Homebrew tap token.
+# actions/checkout v7.0.1, actions/upload-artifact v7.0.2,
+# actions/download-artifact v8.0.2, actions/attest v4.2.2.
 [dist.github-action-commits]
-"actions/checkout" = "v7"
+"actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333"
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6"

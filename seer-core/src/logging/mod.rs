@@ -178,7 +178,7 @@ where
     // unwritable ARCANUM_LOG_DIR. The builder reports that as an error
     // instead: warn once and carry on with console logging only.
     let file_appender = if settings.enabled {
-        ensure_log_dir(&settings.dir);
+        ensure_log_dir(&settings.dir, settings.dir == default_log_dir());
         // `max_log_files` prunes when the appender is built, so every run
         // — not only a long one that crosses midnight — enforces retention.
         let built = tracing_appender::rolling::RollingFileAppender::builder()
@@ -474,15 +474,22 @@ fn toml_string(value: &str) -> String {
 /// resolved-IP debug lines), so the directory gets the same owner-only
 /// treatment as `~/.seer` (see history.rs / watchlist.rs). Non-unix keeps
 /// platform-default permissions.
-fn ensure_log_dir(dir: &Path) {
+///
+/// A directory that already existed is tightened only when
+/// `tighten_existing` is set (the default `~/.seer/logs`, which older
+/// versions created with default permissions). An `ARCANUM_LOG_DIR` that
+/// names an existing directory is left alone: it may be `/tmp` or a shared
+/// folder, and the log files themselves are still made 0600.
+fn ensure_log_dir(dir: &Path, tighten_existing: bool) {
+    let existed = dir.is_dir();
     let _ = std::fs::create_dir_all(dir);
     #[cfg(unix)]
-    {
+    if !existed || tighten_existing {
         use std::os::unix::fs::PermissionsExt;
-        // Also tightens a pre-existing directory created by older versions
-        // with default permissions.
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
+    #[cfg(not(unix))]
+    let _ = (existed, tighten_existing);
 }
 
 /// Makes the log files owner-only (0600) on Unix, best-effort. The
@@ -638,8 +645,8 @@ mod tests {
             std::env::temp_dir().join(format!("seer-ensure-log-dir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        // Fresh directory must come out owner-only.
-        super::ensure_log_dir(&dir);
+        // Fresh directory must come out owner-only, override or not.
+        super::ensure_log_dir(&dir, false);
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(
             mode & 0o777,
@@ -648,15 +655,27 @@ mod tests {
             mode & 0o777
         );
 
-        // A pre-existing directory with loose permissions (e.g. created by an
-        // older version with defaults) must be tightened, not left as-is.
+        // The default dir, pre-existing with loose permissions (created by an
+        // older version with defaults), must be tightened.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        super::ensure_log_dir(&dir);
+        super::ensure_log_dir(&dir, true);
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(
             mode & 0o777,
             0o700,
-            "pre-existing log dir must be tightened to owner-only, got {:o}",
+            "pre-existing default log dir must be tightened to owner-only, got {:o}",
+            mode & 0o777
+        );
+
+        // An existing ARCANUM_LOG_DIR (say /tmp, or a shared folder) must
+        // keep its permissions: seer doesn't own it.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::ensure_log_dir(&dir, false);
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o777,
+            0o755,
+            "an existing override dir must be left as it is, got {:o}",
             mode & 0o777
         );
 

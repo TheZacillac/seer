@@ -19,15 +19,18 @@ env:
   # `seer-cli` step.
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
 
-# The jobs only read the repository.
+# The jobs only read the repository. `id-token: write` lets the job ask
+# GitHub for the OIDC token that crates.io Trusted Publishing trades for a
+# short-lived publish token (no long-lived crates.io secret in the repo).
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
@@ -62,9 +65,16 @@ jobs:
           fi
           echo "HEAD matches ${TAG}; publishing."
 
+      # crates.io Trusted Publishing: needs this repo and publish.yml set as
+      # the trusted publisher on each crate's crates.io settings page. The
+      # token is revoked when the job ends.
+      - name: Get a crates.io token
+        id: crates-io
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish seer-core
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_API_KEY }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
         run: cargo publish -p seer-core
         continue-on-error: true  # Skip if already published
 
@@ -90,5 +100,5 @@ jobs:
 
       - name: Publish seer-cli
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_API_KEY }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
         run: cargo publish -p seer-cli
