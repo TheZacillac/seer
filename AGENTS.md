@@ -262,6 +262,7 @@ step). The tables:
 | Audit adapters | `audit::checks::CHECKS` |
 | Audit finding ids | each adapter's `IDS` (test-enforced unique) |
 | DKIM selectors | `dkim::DKIM_SELECTORS` (sorted, test-enforced) |
+| Session-cookie name hints (audit) | `audit::checks::web::SESSION_COOKIE_HINTS` (sorted, test-enforced) |
 | Letter-grade scale | `grade::Letter` |
 | DNS blocklists | `dnsbl::BLOCKLISTS` |
 | Weak TLS cipher suites probed | `legacy_tls::WEAK_SUITES` |
