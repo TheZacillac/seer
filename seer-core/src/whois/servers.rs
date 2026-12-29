@@ -44,6 +44,18 @@ use std::sync::LazyLock;
 /// publish an empty `whois:` field, so the upstream entries for them remain
 /// stale and none were re-added.
 ///
+/// IANA check 2026-12-29 (root zone database, version 2026122800): `helsinki`,
+/// `juniper` and `xihuan` left the root zone and were dropped. 33 TLDs whose
+/// IANA record no longer lists a WHOIS server and whose `whois.nic.<tld>`
+/// host no longer resolves moved to [`WHOIS_RETIRED_TLDS`] (`info`, `mobi`,
+/// `pro`, `bio`, `red`, … and `网站`/`移动`). Some 378 more entries here lost
+/// their IANA `whois:` field but still resolve; they stay until a live
+/// port-43 sweep (`examples/whois_sweep.rs`) shows they no longer answer.
+/// IANA also names new hosts for `gf`/`mq` (`whois.nic.gf`/`.mq`), `pr`
+/// (`whois.identitydigital.services`) and `bd` (`whois.btcl.net.bd`); those
+/// are not applied until verified with a live query (the current `gf`, `mq`
+/// and `pr` servers still answer).
+///
 /// Second-level registry zones (e.g. ZACR's `co.za`) live in
 /// [`SLD_WHOIS_SERVERS`] below, resolved domain-first via
 /// [`get_whois_server_for_domain`].
@@ -80,76 +92,74 @@ const NIC_TLDS: &str = "
     aaa aarp abb abbott abbvie abc abogado abudhabi ac academy accenture accountant accountants aco
     actor ad adult aeg af afl africa ag agakhan agency ai airbus airforce airtel akdn alibaba alipay
     allfinanz allstate ally alsace alstom amazon americanfamily amfam amsterdam anz aol apartments
-    aquarelle ar arab archi army art arte as asda asia associates at attorney auction audi audible
-    audio auspost author auto autos aw aws azure baby band bank bar barcelona barclaycard barclays
+    aquarelle ar arab army art arte as asda asia associates at attorney auction audi audible audio
+    auspost author auto autos aw aws azure baby band bank bar barcelona barclaycard barclays
     barefoot bargains baseball basketball bauhaus bayern bbc bbt bbva bcg bcn beats beauty beer
-    berlin best bestbuy bet bharti bible bid bike bing bingo bio biz bj black blackfriday
-    blockbuster blog bloomberg blue bm bms bmw bnpparibas bo boats boehringer bofa bond book bosch
-    bostik boston bot boutique box bradesco bridgestone broadway broker brother build builders
-    business buy buzz bzh cab cafe call cam camera camp canon capetown capital capitalone car cards
-    care career careers cars casa case cash casino cat catering catholic cba cd center ceo cern cfa
-    cfd ch chanel charity chat cheap chintai christmas church ci cipriani circle citadel city cl
-    claims cleaning clinic clinique clothing cloud club clubmed cm coach codes coffee college
-    commbank community company compare computer comsec condos construction consulting contact
-    contractors cooking cool coop corsica coupon coupons courses cpa cr credit creditcard
-    creditunion cricket crown crs cruise cruises cuisinella cv cx cyou cz dance data date dating dds
-    deal dealer deals degree delivery deloitte delta democrat dental dentist desi design diamonds
-    diet digital direct directory discount discover dish dnp do doctor dog domains dot download dtv
-    dubai durban dvag dvr dz earth ec eco edeka education email emerck energy engineer engineering
-    enterprises epson equipment ericsson erni es estate eurovision eus events exchange expert
-    exposed express extraspace fage fail fairwinds faith family fan fans farm fashion fast fedex
-    ferrari fidelity fido film finance financial fire firestone firmdale fish fishing fit fitness
-    flights florist flowers fm fo football forex forsale foundation fox fr free fresenius frl
-    frogans fun fund furniture futbol fyi ga gal gallery gallo gallup game games garden gay gd gdn
-    ge gea gent genting george ggee gh gifts gives giving gl glass global gmbh gmo gmx godaddy gold
-    goldpoint golf goodyear gop got gov gp graphics gratis green gripe grocery group gs gucci guide
-    guitars guru hair hamburg haus hdfc hdfcbank healthcare help helsinki hermes hiphop hkt hn
-    hockey holdings holiday homedepot homes honda horse hospital host hosting hot hotels hotmail
-    house ht hu hughes hyundai ibm icbc ice icu ifm ikano im imamat imdb immo immobilien inc
-    industries info ink institute insurance insure international investments io ir irish ismaili ist
-    istanbul it itv jaguar java jeep jetzt jewelry jio jll jobs joburg jot joy jprs juniper kaufen
-    kddi kerryhotels kerryproperties kfh ki kia kids kim kindle kitchen kiwi kn komatsu kosher krd
-    kuokgroup kw kyoto kz la lacaixa lamborghini lamer land landrover lasalle lat latino latrobe law
-    lawyer lds lease leclerc lefrak legal lego lexus lgbt li lidl life lifeinsurance lighting like
-    limited limo live llc llp loan loans locker locus lol london lotte lotto love lpl lplfinancial
-    ls ltd ltda lundbeck luxe luxury lv ly madrid maif maison makeup man management mango market
-    marketing markets marriott mba mc mckinsey md me med media melbourne memorial men menu merck
-    merckmsd mg miami microsoft mini mit ml mls mma mn mobi mobile moda moe moi mom monash money
-    monster mormon mortgage moscow moto motorcycles movie mr ms msd mtn mtr museum mw mz nab nagoya
-    name navy nec netbank network news next nextdirect nf ngo nhk nico nikon ninja nissay nokia
-    norton now nowruz nowtv nra nrw ntt nyc obi observer office okinawa olayan olayangroup ollo
-    omega one ong onl online ooo open oracle orange organic origins osaka otsuka ott ovh paris pars
-    partners parts party pay pccw pet pg philips phone photo photography photos physio pics pictet
-    pictures pin ping pink pioneer pizza place playstation plumbing plus pm pnc pohl poker politie
-    porn post press prime pro productions progressive promo properties protection pub pw pwc qpon
-    quebec quest racing radio re read realestate realtor realty recipes red redumbrella rehab reise
-    reisen reit reliance ren rent rentals repair report republican rest restaurant review reviews
-    rexroth rich richardli ricoh ril rip rocks rodeo rogers room rugby ruhr run rwe ryukyu saarland
-    safe safety sakura sale salon samsclub samsung sandvik sandvikcoromant sanofi sap sarl save saxo
-    sbi sbs sc scb schmidt scholarships school schule schwarz science scot sd seat secure security
-    seek select services seven sew sex sfr sh shangrila shell shia shiksha shoes shop shopping show
-    silk sina singles site ski skin sky skype sl sling sm smart smile sn sncf so soccer social
-    softbank software solar solutions song sony spa space sport spot srl ss st stada star statebank
-    stc stcgroup stockholm storage store stream studio study style sucks supplies supply support
-    surf surgery suzuki swatch swiss sydney systems tab taipei talk taobao tatamotors tatar tattoo
-    tax taxi tc tci td tdk team tech technology tel temasek tennis teva tf tg thd theater theatre
-    tiaa tickets tienda tips tires tirol tl tm tmall today tokyo tools top toray toshiba total tours
-    town toyota toys trade trading training travel travelers travelersinsurance trv tube tui tunes
-    tushu tv tvs ubank ubs uk unicom university uno ups us vacations vanguard ve vegas ventures
-    verisign versicherung vet vg viajes video vig viking villas vin vip virgin visa vision viva
-    vodka volvo vote voting voto voyage walmart walter wanggou watch watches webcam weber website
-    wed wedding weibo weir wf whoswho wien wiki win windows wine wme woodside work works world wow
-    wtc wtf xbox xerox xin xn--11b4c3d xn--1ck2e1b xn--3pxu8k xn--42c2d9a xn--4gbrim xn--55qw42g
-    xn--5su34j936bgsg xn--5tzm5g xn--6frz82g xn--80adxhks xn--80aqecdr1a xn--80asehdb xn--80aswg
-    xn--8y0a063a xn--9dbq2a xn--9krt00a xn--b4w605ferd xn--bck1b9a5dre4c xn--c1avg xn--c2br7g
-    xn--cck2b3b xn--cckwcxetd xn--czrs0t xn--d1acj3b xn--eckvdtc9d xn--fct429k xn--fhbei xn--fjq720a
-    xn--fzys8d69uvgm xn--g2xx48c xn--gckr3f0f xn--gk3at1e xn--i1b6b1a6a2e xn--j1aef xn--jlq480n2rg
-    xn--jvr189m xn--kcrx77d1x4a xn--kput3i xn--mgba7c0bbn0a xn--mgbab2bd xn--mgbca7dzdo
-    xn--mgbi4ecexp xn--mgbt3dhd xn--mk1bu44c xn--mxtq1m xn--ngbc5azd xn--ngbe9e0a xn--ngbrx
-    xn--nqv7f xn--nqv7fs00ema xn--pssy2u xn--rovu88b xn--ses554g xn--t60b56a xn--tckwe xn--tiq49xqyj
-    xn--unup4y xn--vermgensberater-ctb xn--vermgensberatung-pwb xn--vhquv xn--w4r85el8fhu5dnra
-    xn--w4rs40l xn--zfr164b xxx xyz yachts yahoo yamaxun yandex yoga yokohama you yt zappos zara
-    zero zone zuerich
+    berlin best bestbuy bharti bible bid bike bing bingo biz bj blackfriday blockbuster blog
+    bloomberg bm bms bmw bnpparibas bo boats boehringer bofa bond book bosch bostik boston bot
+    boutique box bradesco bridgestone broadway broker brother build builders business buy buzz bzh
+    cab cafe call cam camera camp canon capetown capital capitalone car cards care career careers
+    cars casa case cash casino cat catering catholic cba cd center ceo cern cfa cfd ch chanel
+    charity chat cheap chintai christmas church ci cipriani citadel city cl claims cleaning clinic
+    clinique clothing cloud club clubmed cm coach codes coffee college commbank community company
+    compare computer comsec condos construction consulting contact contractors cooking cool coop
+    corsica coupon coupons courses cpa cr credit creditcard creditunion cricket crown crs cruise
+    cruises cuisinella cv cx cyou cz dance data date dating dds deal dealer deals degree delivery
+    deloitte delta democrat dental dentist desi design diamonds diet digital direct directory
+    discount discover dish dnp do doctor dog domains dot download dtv dubai durban dvag dvr dz earth
+    ec eco edeka education email emerck energy engineer engineering enterprises epson equipment
+    ericsson erni es estate eurovision eus events exchange expert exposed express extraspace fage
+    fail fairwinds faith family fan fans farm fashion fast fedex ferrari fidelity fido film finance
+    financial fire firestone firmdale fish fishing fit fitness flights florist flowers fm fo
+    football forex forsale foundation fox fr free fresenius frl frogans fun fund furniture futbol
+    fyi ga gal gallery gallo gallup game games garden gay gd gdn ge gea gent genting george ggee gh
+    gifts gives giving gl glass gmbh gmo gmx godaddy gold goldpoint golf goodyear gop gov gp
+    graphics gratis gripe grocery group gs gucci guide guitars guru hair hamburg haus hdfc hdfcbank
+    healthcare help hermes hiphop hkt hn hockey holdings holiday homedepot homes honda horse
+    hospital host hosting hot hotels hotmail house ht hu hughes hyundai ibm icbc ice icu ifm ikano
+    im imamat imdb immo immobilien inc industries ink institute insurance insure international
+    investments io ir irish ismaili ist istanbul it itv jaguar java jeep jetzt jewelry jio jll jobs
+    joburg joy jprs kaufen kddi kerryhotels kerryproperties kfh ki kia kids kindle kitchen kiwi kn
+    komatsu kosher krd kuokgroup kw kyoto kz la lacaixa lamborghini lamer land landrover lasalle lat
+    latino latrobe law lawyer lds lease leclerc lefrak legal lego lexus li lidl life lifeinsurance
+    lighting like limited limo live llp loan loans locker locus lol london lotte love lpl
+    lplfinancial ls ltd ltda lundbeck luxe luxury lv ly madrid maif maison makeup man management
+    mango market marketing markets marriott mba mc mckinsey md me med media melbourne memorial men
+    menu merck merckmsd mg miami microsoft mini mit ml mls mma mn mobile moda moe moi mom monash
+    money monster mormon mortgage moscow moto motorcycles movie mr ms msd mtn mtr museum mw mz nab
+    nagoya name navy nec netbank network news next nextdirect nf ngo nhk nico nikon ninja nissay
+    nokia norton now nowruz nowtv nra nrw ntt nyc obi observer office okinawa olayan olayangroup
+    ollo omega one ong online ooo open oracle orange origins osaka otsuka ott ovh paris pars
+    partners parts party pay pccw pg philips phone photo photography photos physio pics pictet
+    pictures pin ping pioneer pizza place playstation plumbing plus pm pnc pohl politie porn post
+    press prime productions progressive properties protection pub pw pwc qpon quebec quest racing
+    radio re read realestate realtor realty recipes redumbrella rehab reise reisen reit reliance ren
+    rent rentals repair report republican rest restaurant review reviews rexroth rich richardli
+    ricoh ril rip rocks rodeo rogers room rugby ruhr run rwe ryukyu saarland safe sakura sale salon
+    samsclub samsung sandvik sandvikcoromant sanofi sap sarl save saxo sbi sbs sc scb schmidt
+    scholarships school schule schwarz science scot sd seat secure security seek select services
+    seven sew sex sfr sh shangrila shell shia shoes shop shopping show silk sina singles site skin
+    sky skype sl sling sm smart smile sn sncf so soccer social softbank software solar solutions
+    song sony spa space sport spot srl ss st stada star statebank stc stcgroup stockholm storage
+    store stream studio study style sucks supplies supply support surf surgery suzuki swatch swiss
+    sydney systems tab taipei talk taobao tatamotors tatar tattoo tax taxi tc tci td tdk team tech
+    technology tel temasek tennis teva tf tg thd theater theatre tiaa tickets tienda tips tires
+    tirol tl tm tmall today tokyo tools top toray toshiba total tours town toyota toys trade trading
+    training travel travelers travelersinsurance trv tube tui tunes tushu tv tvs ubank ubs uk unicom
+    university uno ups us vacations vanguard ve vegas ventures verisign versicherung vet vg viajes
+    video vig viking villas vin vip virgin visa vision viva vodka volvo voting voyage walmart walter
+    wanggou watch webcam weber website wed wedding weibo weir wf whoswho wien wiki win windows wine
+    wme woodside work works world wow wtc wtf xbox xerox xin xn--11b4c3d xn--1ck2e1b xn--3pxu8k
+    xn--42c2d9a xn--4gbrim xn--55qw42g xn--5su34j936bgsg xn--80adxhks xn--80aqecdr1a xn--80asehdb
+    xn--80aswg xn--8y0a063a xn--9dbq2a xn--9krt00a xn--b4w605ferd xn--bck1b9a5dre4c xn--c1avg
+    xn--c2br7g xn--cck2b3b xn--cckwcxetd xn--czrs0t xn--d1acj3b xn--eckvdtc9d xn--fct429k xn--fhbei
+    xn--fjq720a xn--fzys8d69uvgm xn--g2xx48c xn--gckr3f0f xn--gk3at1e xn--i1b6b1a6a2e xn--j1aef
+    xn--jlq480n2rg xn--jvr189m xn--kcrx77d1x4a xn--kput3i xn--mgba7c0bbn0a xn--mgbab2bd
+    xn--mgbca7dzdo xn--mgbi4ecexp xn--mgbt3dhd xn--mk1bu44c xn--mxtq1m xn--ngbc5azd xn--ngbe9e0a
+    xn--ngbrx xn--nqv7f xn--nqv7fs00ema xn--pssy2u xn--rovu88b xn--ses554g xn--t60b56a xn--tckwe
+    xn--tiq49xqyj xn--unup4y xn--vermgensberater-ctb xn--vermgensberatung-pwb xn--vhquv
+    xn--w4r85el8fhu5dnra xn--w4rs40l xn--zfr164b xxx xyz yachts yahoo yamaxun yandex yoga yokohama
+    you yt zappos zero zone zuerich
 ";
 
 /// Every other TLD, grouped by the WHOIS host that serves it:
@@ -285,7 +295,7 @@ const HOSTED_TLDS: &[(&str, &str)] = &[
     ("whois.tcinet.ru", "ru su xn--p1ai"),
     (
         "whois.teleinfo.cn",
-        "anquan shouji xihuan xn--3ds443g xn--fiq228c5hs xn--vuq861b yun",
+        "anquan shouji xn--3ds443g xn--fiq228c5hs xn--vuq861b yun",
     ),
     ("whois.thnic.co.th", "th xn--o3cw4h"),
     ("whois.tld.ee", "ee"),
@@ -312,13 +322,12 @@ const HOSTED_TLDS: &[(&str, &str)] = &[
 /// Whitespace-separated, sorted.
 const IDN_ALIASES: &str = "
     vermögensberater vermögensberatung ευ бг бел дети ею католик ком мкд мон москва онлайн орг рф
-    сайт срб укр қаз հայ ישראל קום ابوظبي البحرين الجزائر السعودية العليان امارات ایران بارت بازار بيتك
-    بھارت تونس سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مليسيا موريتانيا موقع همراه ڀارت
-    कॉम नेट भारत भारतम् भारोत संगठन ভারত ভাৰত ਭਾਰਤ ભારત ଭାରତ இந்தியா சிங்கப்பூர் భారత్ ಭಾರತ ഭാരതം คอม ไทย
-    ລາວ アマゾン クラウド コム ストア セール ファッション ポイント 中信 中国 中國 中文网 亚马逊 企业
-    佛山 信息 八卦 公司 公益 台湾 台灣 商城 商店 嘉里 嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东
-    微博 慈善 我爱你 手机 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 点看 移动 组织机构
-    网址 网店 网站 网络 联通 购物 通販 集团 電訊盈科 飞利浦 食品 香格里拉 香港 닷넷 닷컴 삼성 한국
+    сайт срб укр қаз հայ ישראל קום ابوظبي البحرين الجزائر السعودية العليان امارات ایران بارت بازار
+    بيتك بھارت تونس سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مليسيا موريتانيا موقع همراه ڀارت
+    कॉम नेट भारत भारतम् भारोत संगठन ভারত ভাৰত ਭਾਰਤ ભારત ଭାରତ இந்தியா சிங்கப்பூர் భారత్ ಭಾರತ ഭാരതം
+    คอม ไทย ລາວ アマゾン クラウド コム ストア セール ファッション ポイント 中信 中国 中國 中文网 亚马逊 企业 佛山 信息 八卦 公司 公益 台湾 台灣 商城 商店 嘉里
+    嘉里大酒店 在线 大拿 天主教 娱乐 家電 广东 微博 慈善 我爱你 手机 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 澳門 点看 组织机构 网址 网店 网络 联通 购物 通販
+    集团 電訊盈科 飞利浦 食品 香格里拉 香港 닷넷 닷컴 삼성 한국
 ";
 
 /// WHOIS servers for *second-level* registry zones. Some ccTLDs have no
@@ -484,7 +493,9 @@ pub const RDAP_ONLY_TLDS: &str = "
 /// Unicode and punycode forms, matching how `WHOIS_SERVERS` keyed them.
 pub const WHOIS_RETIRED_TLDS: &str = "
     apple brussels cymru wales vlaanderen pharmacy na xn--p1acf рус lk xn--fzc2c9e2c ලංකා
-    xn--xkc2al3hye2a இலங்கை mt xn--wgbh1c مصر
+    xn--xkc2al3hye2a இலங்கை mt xn--wgbh1c مصر archi bet bio black blue circle global got green info
+    jot kim lgbt llc lotto mobi onl organic pet pink poker pro promo red safety shiksha ski vote
+    voto watches xn--5tzm5g xn--6frz82g zara 网站 移动
 ";
 
 /// Delegated TLDs for which IANA publishes no `whois:` server at all — mostly
@@ -575,6 +586,40 @@ mod all_tlds_tests {
             assert!(
                 tlds.binary_search(&tld).is_ok(),
                 ".{tld} missing from all_tlds() — WHOIS-retired TLDs must stay in the catalog"
+            );
+        }
+    }
+
+    /// The 2026-12-29 IANA check: TLDs that left the root zone are gone from
+    /// the catalog, and the dead-host wave has no WHOIS server but stays
+    /// listed (in both forms for the IDN ones).
+    #[test]
+    fn iana_2026_12_29_removals() {
+        let tlds = all_tlds();
+        for gone in ["helsinki", "juniper", "xihuan"] {
+            assert!(
+                tlds.binary_search(&gone).is_err(),
+                ".{gone} left the root zone"
+            );
+        }
+        for tld in [
+            "info",
+            "mobi",
+            "pro",
+            "bio",
+            "zara",
+            "xn--5tzm5g",
+            "网站",
+            "移动",
+        ] {
+            assert!(get_whois_server(tld).is_none(), ".{tld} WHOIS host is dead");
+            assert!(
+                has_no_whois_server(tld),
+                ".{tld} should skip the IANA query"
+            );
+            assert!(
+                tlds.binary_search(&tld).is_ok(),
+                ".{tld} must stay in the catalog"
             );
         }
     }
