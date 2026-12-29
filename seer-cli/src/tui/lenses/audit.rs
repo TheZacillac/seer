@@ -25,8 +25,8 @@ const GAUGE: u16 = 30;
 
 /// Letter band → tone: A/A+ pass, B/C partial, D and below fail.
 fn letter_tone(letter: Letter) -> Tone {
-    match letter {
-        Letter::APlus | Letter::A => Tone::Ok,
+    match letter.base() {
+        Letter::A => Tone::Ok,
         Letter::B | Letter::C => Tone::Warn,
         _ => Tone::Fail,
     }

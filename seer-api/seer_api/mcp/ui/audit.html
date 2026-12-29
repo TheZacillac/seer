@@ -244,10 +244,10 @@ pre {
 const TOOL = "seer_audit";
 // The first line of every Seer tool result (UNTRUSTED_PREAMBLE in server.py).
 const PREAMBLE = "[TOOL RESULT";
-// Seer's letter bands (grade::Letter::from_score), lowest first.
+// Seer's letter bands (grade::Letter::from_score) without their plus and
+// minus, lowest first.
 const BANDS = [
-  ["F", 0, 30], ["E", 30, 50], ["D", 50, 65], ["C", 65, 75],
-  ["B", 75, 85], ["A", 85, 95], ["A+", 95, 100],
+  ["F", 0, 60], ["D", 60, 70], ["C", 70, 80], ["B", 80, 90], ["A", 90, 100],
 ];
 const CATEGORIES = {
   email: "Email", web: "Web", tls: "TLS", dns: "DNS",
@@ -518,8 +518,9 @@ async function ask(finding, key) {
 // --- Rendering ---------------------------------------------------------------
 
 function tone(letter) {
-  if (letter === "A+" || letter === "A" || letter === "B") return "success";
-  if (letter === "C" || letter === "D") return "warning";
+  const base = String(letter ?? "").charAt(0);
+  if (base === "A" || base === "B") return "success";
+  if (base === "C" || base === "D") return "warning";
   return "danger";
 }
 

@@ -6,7 +6,7 @@ expression: human ().format_audit (& fixture_audit())
 [1;95mSecurity audit: example.com[0m
 [37m───────────────────────────[0m
 [1;96mOverall[0m: [1;91mF[0m (72/100) [90m[capped by a critical finding][0m
-[1;96mCategories[0m: Email [1;93mC[0m [90m(6/9)[0m  Web [1;93mB[0m [90m(3/3)[0m  TLS [1;92mA+[0m [90m(4/4)[0m  DNS [90m?[0m [90m(0/4)[0m  Takeover [1;91mE[0m [90m(1/1)[0m  Registration [1;92mA+[0m [90m(1/1)[0m
+[1;96mCategories[0m: Email [1;91mD[0m [90m(6/9)[0m  Web [1;93mC+[0m [90m(3/3)[0m  TLS [1;92mA+[0m [90m(4/4)[0m  DNS [90m?[0m [90m(0/4)[0m  Takeover [1;91mF[0m [90m(1/1)[0m  Registration [1;92mA+[0m [90m(1/1)[0m
 [1;96mCompleteness[0m: [1;93mincomplete — some checks did not finish (see below)[0m
 [1;96mGate[0m: fail under B — [1;91mfailed[0m
 

@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A category's Low findings cost at most 10 points together** (one
   Medium's worth), so a pile of hardening nits cannot outweigh one real
   problem.
+- **New letter scale with plus and minus, and no E (behaviour change).**
+  A is 90–100, B 80–89, C 70–79, D 60–69 and F below 60. Each passing
+  letter splits by the last digit: 0–2 minus, 3–6 plain, 7–9 plus (100 is
+  A+), so a 92 is A-, an 87 B+. F has no plus or minus. It was A+ 95, A 85,
+  B 75, C 65, D 50, E 30. `seer headers` and `seer audit` share it. The
+  audit's caps hold at the plain letter (a High at C, a Medium or an
+  incomplete audit at A). `--fail-under` takes any of the thirteen letters
+  and compares exactly (`--fail-under B` fails a B-); `--fail-under E` is
+  refused. A grade history saved with an E reads it as F.
 - **The overall audit score is rounded, not truncated.** 94.67 was 94 (A); it
   is now 95 (A+, if no cap applies).
 
