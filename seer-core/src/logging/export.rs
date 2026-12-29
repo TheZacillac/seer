@@ -294,9 +294,10 @@ pub fn parse_since(s: &str, now: Timestamp) -> std::result::Result<Timestamp, St
 
 static_regex! {
     /// One alternation, so a single left-to-right pass tokenizes each
-    /// value: emails, then IPv6 candidates (validated in code), IPv4,
-    /// domain names.
-    SENSITIVE = r"(?i)(?P<email>[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})|(?P<v6>[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>\b(?:[a-z0-9_](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])\b\.?)";
+    /// value: emails, then IPv6 candidates (validated in code; the first
+    /// form ends in a dotted quad, as `::ffff:192.0.2.1` does), IPv4,
+    /// domain names. Names may be Unicode (`пример.рф`), not just ASCII.
+    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>\b(?:[\p{L}\p{N}_](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+\p{L}(?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])\b\.?)";
 }
 
 /// Top-level keys never redacted: they carry no remote value and the
@@ -348,6 +349,12 @@ impl Redactor {
                 };
                 if sensitive {
                     self.token(text)
+                } else if let Some((head, tail)) =
+                    text.rsplit_once(':').filter(|_| caps.name("v6").is_some())
+                {
+                    // A candidate that is no address may still end in an
+                    // IPv4 one (`12:30:192.0.2.1`): redact what follows.
+                    format!("{head}:{}", self.redact_str(tail))
                 } else {
                     text.to_string()
                 }
@@ -356,7 +363,7 @@ impl Redactor {
     }
 
     fn token(&self, text: &str) -> String {
-        let normal = text.trim_end_matches('.').to_ascii_lowercase();
+        let normal = text.trim_end_matches('.').to_lowercase();
         let mut bytes = self.salt.to_vec();
         bytes.extend_from_slice(normal.as_bytes());
         let hex: String = Digest::new(&bytes, DigestType::SHA256)
@@ -559,6 +566,28 @@ mod tests {
         }
         assert_ne!(r.redact_str("server ::1 refused"), "server ::1 refused");
         assert_ne!(r.redact_str("[2001:db8::1]:53"), "[2001:db8::1]:53");
+    }
+
+    /// Regression: `::ffff:192.0.2.1` kept `.0.2.1`, and non-ASCII names
+    /// and emails were left whole.
+    #[test]
+    fn redaction_covers_embedded_ipv4_and_unicode_names() {
+        let r = Redactor { salt: [0; 16] };
+        for (line, secrets) in [
+            ("connect to ::ffff:192.0.2.1 failed", &["192", "0.2.1"][..]),
+            ("addr 2001:db8::192.0.2.1", &["2001", "0.2.1"]),
+            ("at 12:30:192.0.2.1", &["192.0.2.1"]),
+            ("lookup пример.рф failed", &["пример", "рф"]),
+            ("user bob@exämple.com", &["bob", "exämple"]),
+            ("münchen.de answered", &["münchen"]),
+        ] {
+            let out = r.redact_str(line);
+            assert!(out.contains("[redacted:"), "{line} -> {out}");
+            for secret in secrets {
+                assert!(!out.contains(secret), "{line} -> {out}");
+            }
+        }
+        assert_eq!(r.token("Пример.РФ"), r.token("пример.рф"));
     }
 
     #[test]
