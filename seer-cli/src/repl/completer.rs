@@ -1,5 +1,7 @@
 use rustyline::completion::{Completer, Pair};
-use rustyline::highlight::Highlighter;
+use std::borrow::Cow;
+
+use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
 use rustyline::validate::Validator;
 use rustyline::Helper;
@@ -178,7 +180,49 @@ impl Hinter for SeerCompleter {
             .map(|c| format!(" {}", c.usage))
     }
 }
-impl Highlighter for SeerCompleter {}
+/// Where the first word of `line` is and whether it names a command, for
+/// colouring as it is typed. An unknown word is marked only once typed out
+/// (a space follows it), and a bare domain, IP or AS number never is.
+fn first_word(line: &str) -> Option<(std::ops::Range<usize>, bool)> {
+    let start = line.len() - line.trim_start().len();
+    let rest = &line[start..];
+    let end = start + rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let word = &line[start..end];
+    if word.is_empty() {
+        return None;
+    }
+    if catalog::find(&word.to_lowercase()).is_some() {
+        return Some((start..end, true));
+    }
+    let target = word.contains('.') || super::commands::bare_ip_or_asn(word);
+    (end < line.len() && !target).then_some((start..end, false))
+}
+
+impl Highlighter for SeerCompleter {
+    /// The command word turns green once it names a command, red once it
+    /// is typed out and names none.
+    fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+        use seer_core::colors::CatppuccinExt;
+        let Some((range, known)) = first_word(line) else {
+            return Cow::Borrowed(line);
+        };
+        let word = &line[range.clone()];
+        let painted = if known {
+            word.ctp_green()
+        } else {
+            word.ctp_red()
+        };
+        Cow::Owned(format!(
+            "{}{painted}{}",
+            &line[..range.start],
+            &line[range.end..]
+        ))
+    }
+
+    fn highlight_char(&self, _line: &str, _pos: usize, kind: CmdKind) -> bool {
+        kind != CmdKind::MoveCursor
+    }
+}
 impl Validator for SeerCompleter {}
 impl Helper for SeerCompleter {}
 
@@ -215,6 +259,22 @@ mod tests {
             result.is_ok(),
             "completer must not panic on a non-char-boundary cursor"
         );
+    }
+
+    #[test]
+    fn the_command_word_is_marked_known_or_unknown() {
+        fn tone(line: &str) -> Option<(&str, bool)> {
+            first_word(line).map(|(range, known)| (&line[range], known))
+        }
+        assert_eq!(tone("whois example.com"), Some(("whois", true)));
+        assert_eq!(tone("  DNS x"), Some(("DNS", true)));
+        assert_eq!(tone("whios example.com"), Some(("whios", false)));
+        // Still being typed, or a bare target: left plain.
+        assert_eq!(tone("whi"), None);
+        assert_eq!(tone("example.com"), None);
+        assert_eq!(tone("192.0.2.1 "), None);
+        assert_eq!(tone("AS15169 "), None);
+        assert_eq!(tone("   "), None);
     }
 
     fn candidates(line: &str) -> Vec<String> {
