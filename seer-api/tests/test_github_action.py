@@ -61,29 +61,99 @@ def _run(tmp_path: Path, step: str, stubs: dict[str, str], env: dict[str, str]):
     return done, dict(line.split("=", 1) for line in output.read_text().splitlines())
 
 
-@pytest.mark.parametrize(
-    ("version", "ref", "release"),
-    [
-        # Regression: the default was `latest` whatever the action was pinned to.
-        ("", "v0.64.0", "download/v0.64.0"),
-        ("", "main", "latest/download"),
-        ("", "", "latest/download"),
-        ("", "v0", "latest/download"),
-        ("v0.60.1", "v0.64.0", "download/v0.60.1"),
-        ("latest", "v0.64.0", "latest/download"),
-    ],
-)
-def test_the_installed_release_follows_the_pin(tmp_path, version, ref, release):
+# Stand-ins for the install step: `curl` writes a placeholder for each file
+# and logs its URL, `gh` answers the latest release and logs each
+# attestation check, `tar` unpacks a fake `seer`.
+_INSTALL_STUBS = {
+    "curl": textwrap.dedent(
+        """\
+        while [ $# -gt 0 ]; do
+          case "$1" in -o) out="$2"; shift ;; *) url="$1" ;; esac; shift
+        done
+        echo "$url" >> "$HOME/urls"
+        case "$out" in
+          *.sha256) echo "${SEER_TEST_SHA:-good} *archive" > "$out" ;;
+          *) echo archive > "$out" ;;
+        esac"""
+    ),
+    "gh": textwrap.dedent(
+        """\
+        case "$1" in
+          api) echo v0.70.0 ;;
+          attestation) echo "$*" >> "$HOME/attested"; exit "${SEER_TEST_ATTEST:-0}" ;;
+        esac"""
+    ),
+    "tar": 'mkdir -p out/d && printf "#!/bin/sh\\necho seer 1.0\\n" > out/d/seer',
+    "sha256sum": 'echo "good  $1"',
+}
+
+_LINUX = {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
+
+
+def _install(tmp_path: Path, version: str, ref: str = "", **env: str):
     done, _ = _run(
         tmp_path,
         "Install seer",
-        # The "installer" that reaches `sh` prints the URL it came from.
-        {"curl": 'echo "echo ${@: -1}"'},
-        {"SEER_VERSION": version, "SEER_ACTION_REF": ref},
+        _INSTALL_STUBS,
+        {"SEER_VERSION": version, "SEER_ACTION_REF": ref, **_LINUX, **env},
     )
+    urls = (tmp_path / "urls").read_text().split() if (tmp_path / "urls").exists() else []
+    attested = tmp_path / "attested"
+    return done, urls, attested.read_text() if attested.exists() else ""
+
+
+@pytest.mark.parametrize(
+    ("version", "ref", "tag"),
+    [
+        # Regression: the default was `latest` whatever the action was pinned to.
+        ("", "v0.64.0", "v0.64.0"),
+        ("", "main", "v0.70.0"),
+        ("", "", "v0.70.0"),
+        ("", "v0", "v0.70.0"),
+        ("v0.60.1", "v0.64.0", "v0.60.1"),
+        ("latest", "v0.64.0", "v0.70.0"),
+    ],
+)
+def test_the_installed_release_follows_the_pin(tmp_path, version, ref, tag):
+    done, urls, _ = _install(tmp_path, version, ref)
     assert done.returncode == 0, done.stderr
-    url = done.stdout.splitlines()[-1]
-    assert url.endswith(f"/releases/{release}/seer-cli-installer.sh")
+    assert urls[0].endswith(f"/releases/download/{tag}/seer-cli-x86_64-unknown-linux-gnu.tar.xz")
+    assert (tmp_path / ".seer-action" / "bin" / "seer").exists()
+    assert (tmp_path / "path").read_text().strip() == str(tmp_path / ".seer-action" / "bin")
+
+
+def test_an_attested_release_is_verified_before_it_runs(tmp_path):
+    done, urls, attested = _install(tmp_path, "v0.68.0")
+    assert done.returncode == 0, done.stderr
+    assert "verify seer-cli-x86_64-unknown-linux-gnu.tar.xz --repo TheZacillac/seer" in attested
+    assert not any(u.endswith(".sha256") for u in urls)
+
+
+def test_a_release_that_fails_verification_is_not_installed(tmp_path):
+    done, _, _ = _install(tmp_path, "v0.70.0", SEER_TEST_ATTEST="1")
+    assert done.returncode != 0
+    assert not (tmp_path / ".seer-action" / "bin" / "seer").exists()
+
+
+def test_an_older_release_is_checked_against_its_sha256(tmp_path):
+    done, urls, attested = _install(tmp_path, "v0.67.0")
+    assert done.returncode == 0, done.stderr
+    assert attested == ""
+    assert urls[1].endswith("/seer-cli-x86_64-unknown-linux-gnu.tar.xz.sha256")
+    assert "::warning::" in done.stdout
+
+
+def test_an_older_release_with_the_wrong_sha256_is_not_installed(tmp_path):
+    done, _, _ = _install(tmp_path, "v0.67.0", SEER_TEST_SHA="bad")
+    assert done.returncode != 0
+    assert "does not match" in done.stdout
+    assert not (tmp_path / ".seer-action" / "bin" / "seer").exists()
+
+
+def test_a_version_that_is_not_a_tag_is_refused(tmp_path):
+    done, urls, _ = _install(tmp_path, "v1; rm -rf /")
+    assert done.returncode != 0
+    assert urls == []
 
 
 def _audit(tmp_path: Path, seer: str, sarif: Path):
