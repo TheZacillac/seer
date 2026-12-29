@@ -156,7 +156,7 @@ pub(crate) fn overall(
     })
 }
 
-/// How many fixes [`top_fixes`] lists.
+/// How many fixes `AuditReport::top_fixes` lists, at most.
 pub const TOP_FIXES: usize = 5;
 
 /// What fixing one finding is worth: the overall score and letter the
