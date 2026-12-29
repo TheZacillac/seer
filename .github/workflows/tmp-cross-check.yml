@@ -1,0 +1,16 @@
+# Temporary (PR 302): proves the arm64 macOS cross-build on an Intel runner. Remove before merging.
+name: tmp cross-build check
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  cross:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin
+      - run: cargo build --profile dist -p seer-cli --target aarch64-apple-darwin --locked
+      - run: file target/aarch64-apple-darwin/dist/seer && lipo -archs target/aarch64-apple-darwin/dist/seer
