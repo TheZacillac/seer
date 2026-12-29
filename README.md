@@ -375,9 +375,9 @@ evidence behind it and a remediation hint:
 - **Registration** — whether the name is registered at all, expiry and registrar locks
 
 Each category starts at 100 and loses 60 / 25 / 10 / 3 points per Critical /
-High / Medium / Low finding; the overall score is the weighted average (Email,
-Web and TLS 20 each, DNS and Takeover 15, Registration 10), rounded to the
-nearest point, and maps to an A+–F letter. Any Critical finding caps the
+High / Medium / Low finding, its Low findings at most 10 together; the
+overall score is the weighted average (Email, Web and TLS 20 each, DNS and
+Takeover 15, Registration 10), rounded to the nearest point, and maps to an A+–F letter. Any Critical finding caps the
 overall grade at F, any High at C and any Medium at A, so A+ means nothing
 worse than Low was found. A check that could not run (timeout, unreachable
 source) is reported as incomplete and is never counted as a failure, but an

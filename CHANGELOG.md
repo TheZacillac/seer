@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (C) caps are unchanged. A domain that graded A+ with a Medium finding or an
   incomplete check now grades A: a `--fail-under A+` gate or the watch
   audit's grade history can move.
+- **A category's Low findings cost at most 10 points together** (one
+  Medium's worth), so a pile of hardening nits cannot outweigh one real
+  problem.
 - **The overall audit score is rounded, not truncated.** 94.67 was 94 (A); it
   is now 95 (A+, if no cap applies).
 

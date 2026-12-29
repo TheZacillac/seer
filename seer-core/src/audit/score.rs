@@ -1,7 +1,8 @@
 //! Turns check runs and findings into category grades and an overall grade.
 //!
 //! Each category starts at 100 and loses [`Severity::deduction`] points per
-//! finding (floor 0). A category with at least one check that ran is graded;
+//! finding (floor 0), its Low findings together at most [`LOW_CAP`] — a
+//! pile of hardening nits cannot outweigh one real problem. A category with at least one check that ran is graded;
 //! one whose checks were all incomplete is ungraded (`?`) and drops out of
 //! the overall weighted mean, whose weights are renormalised; the mean is
 //! rounded to the nearest point. Each category also says how many of its
@@ -58,6 +59,10 @@ pub struct OverallGrade {
     pub capped_incomplete: bool,
 }
 
+/// The most a category's Low findings together can take off: one Medium's
+/// worth.
+pub const LOW_CAP: u32 = 10;
+
 /// The letter an incomplete audit is held at.
 const INCOMPLETE_CEILING: Letter = Letter::A;
 
@@ -78,11 +83,16 @@ pub(crate) fn grade_categories(runs: &[CheckRun], findings: &[Finding]) -> Vec<C
                 CategoryState::NotApplicable
             };
             let score = (state == CategoryState::Graded).then(|| {
-                let lost: u32 = findings
+                let (low, rest): (Vec<&Finding>, Vec<&Finding>) = findings
                     .iter()
                     .filter(|f| f.category == category)
-                    .map(|f| f.severity.deduction())
-                    .sum();
+                    .partition(|f| f.severity == Severity::Low);
+                let lost: u32 = rest.iter().map(|f| f.severity.deduction()).sum::<u32>()
+                    + low
+                        .iter()
+                        .map(|f| f.severity.deduction())
+                        .sum::<u32>()
+                        .min(LOW_CAP);
                 100u32.saturating_sub(lost)
             });
             let in_category = || runs.iter().filter(|r| r.category == category);
@@ -273,6 +283,20 @@ mod tests {
         ];
         let grades = grade_categories(&all_ran(), &findings);
         assert_eq!(grade_of(&grades, Category::Tls).score, Some(0));
+    }
+
+    /// Regression: wikipedia.org's web score lost 22 points, 12 of them to
+    /// four Low hardening findings.
+    #[test]
+    fn low_findings_together_cost_at_most_one_medium() {
+        let lows = |n| vec![finding(Category::Web, Severity::Low); n];
+        let score = |f: &[Finding]| grade_of(&grade_categories(&all_ran(), f), Category::Web).score;
+        assert_eq!(score(&lows(3)), Some(91));
+        assert_eq!(score(&lows(4)), Some(90));
+        assert_eq!(score(&lows(9)), Some(90));
+        let mut mixed = lows(5);
+        mixed.push(finding(Category::Web, Severity::Medium));
+        assert_eq!(score(&mixed), Some(80));
     }
 
     #[test]
