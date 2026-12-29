@@ -12,7 +12,8 @@
 //!   an `_mta-sts` record — is each MX host one the policy names? The fetch
 //!   follows no redirect and wants `text/plain` (RFC 8461 §3.3), as senders
 //!   do; a policy senders would not apply is a [`PolicyFault::Unusable`],
-//!   and a fetch that timed out a [`PolicyFault::Unreadable`] (unknown).
+//!   and a fetch that timed out, or whose name lookup failed on this side, a
+//!   [`PolicyFault::Unreadable`] (unknown).
 //! * the host's `_25._tcp` TLSA records (RFC 7672) — does one match the
 //!   certificate?
 //!
@@ -37,8 +38,8 @@ use tokio::net::TcpStream;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::config::SeerConfig;
-use crate::dns::DnsResolver;
-use crate::error::{Result, SeerError};
+use crate::dns::{DnsResolver, RecordType};
+use crate::error::{ErrorCategory, Result, SeerError};
 use crate::http::GuardedFetcher;
 use crate::net::{connect_any, resolve_public_host, ConnectError};
 use crate::posture::{
@@ -194,7 +195,8 @@ pub enum PolicyFault {
     /// The policy host answered, or refused, in a way senders would not
     /// accept: no policy is in force.
     Unusable { reason: String },
-    /// The fetch timed out: whether a policy is in force is not known.
+    /// The fetch timed out, or its name lookup failed on this side: whether
+    /// a policy is in force is not known.
     Unreadable { reason: String },
 }
 
@@ -364,7 +366,8 @@ impl SmtpProber {
     /// Fetches and reads the MTA-STS policy as a sender would: no redirect
     /// followed (RFC 8461 §3.3).
     async fn fetch_policy(&self, domain: &str) -> std::result::Result<MtaStsFile, PolicyFault> {
-        let url = format!("https://mta-sts.{domain}/.well-known/mta-sts.txt");
+        let host = format!("mta-sts.{domain}");
+        let url = format!("https://{host}/.well-known/mta-sts.txt");
         let fetcher = GuardedFetcher::new()
             .with_timeout(self.timeout)
             .with_max_body(MAX_POLICY_BYTES)
@@ -375,12 +378,40 @@ impl SmtpProber {
                 response.head.header("content-type"),
                 &response.body,
             ),
-            Err(e @ SeerError::Timeout(_)) => Err(PolicyFault::Unreadable {
-                reason: e.sanitized_message(),
-            }),
-            Err(e) => Err(PolicyFault::Unusable {
-                reason: e.sanitized_message(),
-            }),
+            Err(e) => Err(self.fetch_fault(&host, &e).await),
+        }
+    }
+
+    /// Whose fault a failed policy fetch is. A timeout, or a name lookup
+    /// that failed on this side, says nothing about the domain (unknown);
+    /// a policy host that does not exist, refuses TLS or answers wrongly
+    /// is one senders could not use either.
+    async fn fetch_fault(&self, host: &str, error: &SeerError) -> PolicyFault {
+        let reason = error.sanitized_message();
+        let unknown = match error.category() {
+            ErrorCategory::Timeout => true,
+            // The fetcher's lookup does not say NXDOMAIN from SERVFAIL:
+            // ask again, and only an answer with no address is the domain's.
+            ErrorCategory::Dns => {
+                let (a, aaaa) = tokio::join!(
+                    self.dns.resolve(host, RecordType::A, None),
+                    self.dns.resolve(host, RecordType::AAAA, None),
+                );
+                if let (Ok(a), Ok(aaaa)) = (&a, &aaaa) {
+                    if a.is_empty() && aaaa.is_empty() {
+                        return PolicyFault::Unusable {
+                            reason: format!("{host} does not resolve"),
+                        };
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+        if unknown {
+            PolicyFault::Unreadable { reason }
+        } else {
+            PolicyFault::Unusable { reason }
         }
     }
 }
@@ -799,6 +830,41 @@ mod tests {
         assert_eq!(dane_match("chain.test", &presented, &anchor), None);
         // Records of another host do not apply.
         assert_eq!(dane_match("other.test", &presented, &good), None);
+    }
+
+    /// Regression: a name lookup that failed on the auditing side made the
+    /// domain's MTA-STS policy "unusable", a Medium finding.
+    #[tokio::test]
+    async fn only_a_policy_host_that_is_not_there_is_the_domains_fault() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use hickory_resolver::proto::op::ResponseCode;
+        let port = spawn_mock_dns_fn(|qname, _| match qname {
+            "mta-sts.flaky.test" => MockReply::Rcode(ResponseCode::ServFail),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let prober = SmtpProber::new().with_dns(mock_dns_resolver_default(port));
+        let lookup_failed = || SeerError::DnsError("DNS resolution failed".into());
+        let fault = |host: &'static str, error: SeerError| {
+            let prober = &prober;
+            async move { prober.fetch_fault(host, &error).await }
+        };
+        assert!(matches!(
+            fault("mta-sts.flaky.test", lookup_failed()).await,
+            PolicyFault::Unreadable { .. }
+        ));
+        assert!(matches!(
+            fault("mta-sts.gone.test", lookup_failed()).await,
+            PolicyFault::Unusable { .. }
+        ));
+        assert!(matches!(
+            fault("mta-sts.slow.test", SeerError::Timeout("x".into())).await,
+            PolicyFault::Unreadable { .. }
+        ));
+        assert!(matches!(
+            fault("mta-sts.bad.test", SeerError::CertificateError("x".into())).await,
+            PolicyFault::Unusable { .. }
+        ));
     }
 
     #[test]
