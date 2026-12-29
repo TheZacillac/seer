@@ -607,11 +607,25 @@ mod tests {
 
     /// Both pick orders must yield a UDP socket and TCP listener on one port:
     /// the retry loop alternates them, and a working machine only ever takes
-    /// the first branch, so the TCP-first one is pinned here.
+    /// the first branch, so the TCP-first one is pinned here. One pick can
+    /// land in the other protocol's excluded block on Windows (10013, see
+    /// `bind_shared_port`), so each order gets the same bounded retries.
     #[tokio::test]
     async fn udp_tcp_pair_shares_one_port_in_either_pick_order() {
         for tcp_first in [false, true] {
-            let (socket, listener) = bind_udp_tcp_pair(tcp_first).await.expect("bind pair");
+            let mut pair = None;
+            let mut last_err = None;
+            for _ in 0..16 {
+                match bind_udp_tcp_pair(tcp_first).await {
+                    Ok(p) => {
+                        pair = Some(p);
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            let (socket, listener) =
+                pair.unwrap_or_else(|| panic!("bind pair (tcp_first = {tcp_first}): {last_err:?}"));
             assert_eq!(
                 socket.local_addr().unwrap().port(),
                 listener.local_addr().unwrap().port(),
