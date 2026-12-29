@@ -181,8 +181,7 @@ impl Auditor {
             only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
             ..options.audit.clone()
         };
-        let audited: Vec<(String, Result<super::AuditReport>)> =
-            stream::iter(live.into_iter().take(limit))
+        let audited: Vec<(String, Result<super::AuditReport>)> = stream::iter(live.into_iter().take(limit))
                 .map(|(host, dangling)| {
                     let mut options = host_options.clone();
                     if dangling {
@@ -193,9 +192,12 @@ impl Auditor {
                         (host, outcome)
                     }
                 })
-                .buffered(concurrency)
+                // Unordered: `roll_up` sorts the hosts, and `buffered` would
+                // leave slots idle while a slow audit holds the queue's head.
+                .buffer_unordered(concurrency)
                 .collect()
                 .await;
+        let mut unaudited = !unknown.is_empty();
         let mut hosts = Vec::new();
         for (host, outcome) in audited {
             match outcome {
@@ -203,10 +205,13 @@ impl Auditor {
                     domain: report.host.clone(),
                     ..report.summary()
                 }),
-                Err(e) => notes.push(format!(
-                    "{host} could not be audited: {}",
-                    e.sanitized_message()
-                )),
+                Err(e) => {
+                    unaudited = true;
+                    notes.push(format!(
+                        "{host} could not be audited: {}",
+                        e.sanitized_message()
+                    ));
+                }
             }
         }
         Ok(roll_up(
@@ -215,6 +220,7 @@ impl Auditor {
             enumerated.subdomains.len(),
             hosts_live,
             truncated,
+            unaudited,
             notes,
         ))
     }
@@ -234,8 +240,8 @@ enum Liveness {
     Unknown,
 }
 
-/// The three lookups go out together: most CT names are dead, and asking
-/// one after another cost a dead name three round trips.
+/// A and AAAA go out together; the CNAME is asked only when neither
+/// found an address, since most names resolve.
 async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
     let (a, aaaa) = tokio::join!(
         dns.resolve(host, RecordType::A, None),
@@ -258,14 +264,15 @@ async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
     }
 }
 
-/// Folds the audits into one report. A host that could not be audited is
-/// in `notes` and makes the estate incomplete. Pure.
+/// Folds the audits into one report. `unaudited` (a host that could not be
+/// audited, said in `notes`) makes the estate incomplete. Pure.
 fn roll_up(
     apex: AuditSummary,
     mut hosts: Vec<AuditSummary>,
     hosts_found: usize,
     hosts_live: usize,
     truncated: bool,
+    unaudited: bool,
     notes: Vec<String>,
 ) -> EstateReport {
     let grade = |s: &AuditSummary| s.grade;
@@ -302,7 +309,6 @@ fn roll_up(
         })
         .collect();
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.id.cmp(&b.id)));
-    let unaudited = notes.iter().any(|n| n.contains("could not be audited"));
     EstateReport {
         domain: apex.domain.clone(),
         worst,
@@ -433,7 +439,7 @@ mod tests {
             ),
             summary("quiet.example.com", None, &[]),
         ];
-        let report = roll_up(apex, hosts, 9, 3, false, vec![]);
+        let report = roll_up(apex, hosts, 9, 3, false, false, vec![]);
         assert_eq!(report.worst, Some(Letter::F));
         assert!(!report.passed, "one failing host fails the estate");
         assert!(report.complete);
@@ -455,9 +461,12 @@ mod tests {
     fn a_host_that_could_not_be_audited_leaves_the_estate_incomplete() {
         let apex = summary("example.com", Some(Letter::A), &[]);
         let notes = vec!["api.example.com could not be audited: timed out".to_string()];
-        let report = roll_up(apex, vec![], 1, 1, false, notes);
+        let report = roll_up(apex.clone(), vec![], 1, 1, false, true, notes);
         assert!(!report.complete);
         assert!(report.passed);
         assert_eq!(report.worst, Some(Letter::A));
+        // Completeness comes from the flag, not from the notes' wording.
+        let worded = vec!["api.example.com was skipped".to_string()];
+        assert!(!roll_up(apex, vec![], 1, 1, false, true, worded).complete);
     }
 }
