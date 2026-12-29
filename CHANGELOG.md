@@ -11,6 +11,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The audit shows how much it checked.** Each category carries
+  `checks_ran` and `checks_total` (checks that ran of those that applied),
+  shown beside its grade (`Email B (6/9)`), so a grade read off one check of
+  nine says so.
+- **The audit lists its biggest wins.** `top_fixes` holds the (at most five)
+  fixes that would raise the overall grade most, each with the points it is
+  worth and the letter after it; the human and Markdown reports show them.
+
+### Changed
+- **A+ now means a clean, complete audit (behaviour change).** A Medium
+  finding caps the overall grade at A, and an audit with a check that could
+  not run is held at A (`overall.capped_incomplete`). Critical (F) and High
+  (C) caps are unchanged. A domain that graded A+ with a Medium finding or an
+  incomplete check now grades A: a `--fail-under A+` gate or the watch
+  audit's grade history can move.
+- **A category's Low findings cost at most 10 points together** (one
+  Medium's worth), so a pile of hardening nits cannot outweigh one real
+  problem.
+- **The overall audit score is rounded, not truncated.** 94.67 was 94 (A); it
+  is now 95 (A+, if no cap applies).
+
+### Fixed
+- **Analytics cookies no longer count as session cookies in the audit.**
+  `web.cookie.flags` names only cookies whose names mark them as session or
+  login cookies (`SESSION_COOKIE_HINTS`); `web.cookie.insecure` is Medium
+  only when such a cookie lacks `Secure`, Low otherwise. `_ga` and `GeoIP`
+  were flagged before.
+- **A failed MTA-STS policy fetch on the auditing side is unknown.** A local
+  no-route error or a body read cut short made the policy "unusable", a
+  Medium finding; only a policy host that does not resolve, refuses the
+  connection, fails the TLS handshake or resolves to a non-public address is
+  the domain's fault.
+
 ## [0.67.0] - 2026-12-29
 
 ### Added

@@ -11,9 +11,11 @@
 //!   `https://mta-sts.<domain>/.well-known/mta-sts.txt` when the domain has
 //!   an `_mta-sts` record — is each MX host one the policy names? The fetch
 //!   follows no redirect and wants `text/plain` (RFC 8461 §3.3), as senders
-//!   do; a policy senders would not apply is a [`PolicyFault::Unusable`],
-//!   and a fetch that timed out, or whose name lookup failed on this side, a
-//!   [`PolicyFault::Unreadable`] (unknown).
+//!   do; a policy senders would not apply (or a policy host that is not
+//!   there or refuses the connection) is a [`PolicyFault::Unusable`], and
+//!   a fetch that failed in a way that says nothing about the domain (a
+//!   timeout, a name lookup that failed on this side, a local no-route
+//!   error) a [`PolicyFault::Unreadable`] (unknown).
 //! * the host's `_25._tcp` TLSA records (RFC 7672) — does one match the
 //!   certificate?
 //!
@@ -40,7 +42,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 use crate::config::SeerConfig;
 use crate::dns::{DnsResolver, RecordType};
 use crate::error::{ErrorCategory, Result, SeerError};
-use crate::http::GuardedFetcher;
+use crate::http::{GuardedFetcher, SendError};
 use crate::net::{connect_any, resolve_public_host, ConnectError};
 use crate::posture::{
     lookup_email_posture, EmailPosture, MailExchangers, PostureVerdict, TlsaRecord,
@@ -195,8 +197,9 @@ pub enum PolicyFault {
     /// The policy host answered, or refused, in a way senders would not
     /// accept: no policy is in force.
     Unusable { reason: String },
-    /// The fetch timed out, or its name lookup failed on this side: whether
-    /// a policy is in force is not known.
+    /// The fetch failed in a way that says nothing about the domain (a
+    /// timeout, a name lookup that failed on this side, a local no-route
+    /// error): whether a policy is in force is not known.
     Unreadable { reason: String },
 }
 
@@ -372,7 +375,7 @@ impl SmtpProber {
             .with_timeout(self.timeout)
             .with_max_body(MAX_POLICY_BYTES)
             .without_redirects();
-        match fetcher.get(&url).await {
+        match fetcher.get_traced(&url).await.result {
             Ok(response) => read_policy(
                 response.head.status,
                 response.head.header("content-type"),
@@ -382,14 +385,26 @@ impl SmtpProber {
         }
     }
 
-    /// Whose fault a failed policy fetch is. A timeout, or a name lookup
-    /// that failed on this side, says nothing about the domain (unknown);
-    /// a policy host that does not exist, refuses TLS or answers wrongly
-    /// is one senders could not use either.
-    async fn fetch_fault(&self, host: &str, error: &SeerError) -> PolicyFault {
+    /// Whose fault a failed policy fetch is. A policy host that does not
+    /// exist, refuses the connection or fails the TLS handshake
+    /// ([`SendError::Connect`]), or that resolves only to non-public
+    /// addresses, is one senders could not use either. Anything else — a
+    /// timeout, a name lookup that failed on this side, a local no-route
+    /// error, a body read cut short — says nothing about the domain
+    /// (unknown).
+    async fn fetch_fault(&self, host: &str, error: &SendError) -> PolicyFault {
+        let error = match error {
+            SendError::Connect(_) => {
+                return PolicyFault::Unusable {
+                    reason: format!(
+                        "{host} refused the connection, was unreachable or failed the TLS handshake"
+                    ),
+                }
+            }
+            SendError::Other(error) => error,
+        };
         let reason = error.sanitized_message();
-        let unknown = match error.category() {
-            ErrorCategory::Timeout => true,
+        match error.category() {
             // The fetcher's lookup does not say NXDOMAIN from SERVFAIL:
             // ask again, and only an answer with no address is the domain's.
             ErrorCategory::Dns => {
@@ -404,14 +419,11 @@ impl SmtpProber {
                         };
                     }
                 }
-                true
+                PolicyFault::Unreadable { reason }
             }
-            _ => false,
-        };
-        if unknown {
-            PolicyFault::Unreadable { reason }
-        } else {
-            PolicyFault::Unusable { reason }
+            // The SSRF guard refused it: it resolves to a non-public address.
+            ErrorCategory::InvalidInput => PolicyFault::Unusable { reason },
+            _ => PolicyFault::Unreadable { reason },
         }
     }
 }
@@ -844,8 +856,9 @@ mod tests {
         })
         .await;
         let prober = SmtpProber::new().with_dns(mock_dns_resolver_default(port));
-        let lookup_failed = || SeerError::DnsError("DNS resolution failed".into());
-        let fault = |host: &'static str, error: SeerError| {
+        let lookup_failed =
+            || SendError::Other(SeerError::DnsError("DNS resolution failed".into()));
+        let fault = |host: &'static str, error: SendError| {
             let prober = &prober;
             async move { prober.fetch_fault(host, &error).await }
         };
@@ -858,13 +871,48 @@ mod tests {
             PolicyFault::Unusable { .. }
         ));
         assert!(matches!(
-            fault("mta-sts.slow.test", SeerError::Timeout("x".into())).await,
+            fault(
+                "mta-sts.slow.test",
+                SendError::Other(SeerError::Timeout("x".into()))
+            )
+            .await,
             PolicyFault::Unreadable { .. }
         ));
         assert!(matches!(
-            fault("mta-sts.bad.test", SeerError::CertificateError("x".into())).await,
+            fault(
+                "mta-sts.bad.test",
+                SendError::Connect(SeerError::HttpError("x".into()))
+            )
+            .await,
             PolicyFault::Unusable { .. }
         ));
+        assert!(matches!(
+            fault(
+                "mta-sts.private.test",
+                SendError::Other(SeerError::InvalidInput("x".into()))
+            )
+            .await,
+            PolicyFault::Unusable { .. }
+        ));
+    }
+
+    /// Regression: any HTTP failure other than a timeout or a DNS failure
+    /// (a local no-route error, a body read cut short) made the policy
+    /// "unusable", a Medium finding about something the domain did not do.
+    #[tokio::test]
+    async fn a_failure_on_this_side_leaves_the_policy_unknown() {
+        let prober = SmtpProber::new();
+        for error in [
+            SeerError::HttpError("No route to host (os error 65)".into()),
+            SeerError::HttpError("body chunk: connection reset".into()),
+        ] {
+            assert!(matches!(
+                prober
+                    .fetch_fault("mta-sts.example.com", &SendError::Other(error))
+                    .await,
+                PolicyFault::Unreadable { .. }
+            ));
+        }
     }
 
     #[test]

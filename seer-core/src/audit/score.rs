@@ -1,11 +1,17 @@
 //! Turns check runs and findings into category grades and an overall grade.
 //!
 //! Each category starts at 100 and loses [`Severity::deduction`] points per
-//! finding (floor 0). A category with at least one check that ran is graded;
+//! finding (floor 0), its Low findings together at most [`LOW_CAP`] — a
+//! pile of hardening nits cannot outweigh one real problem. A category with at least one check that ran is graded;
 //! one whose checks were all incomplete is ungraded (`?`) and drops out of
-//! the overall weighted mean, whose weights are renormalised. Caps apply
-//! after the mean: any Critical caps the letter at F, otherwise any High at
-//! C — a takeover or an expired certificate cannot hide behind good scores.
+//! the overall weighted mean, whose weights are renormalised; the mean is
+//! rounded to the nearest point. Each category also says how many of its
+//! applicable checks ran, so a grade read off one check of nine says so.
+//! Caps apply after the mean: any Critical caps the letter at F, any High
+//! at C, any Medium at A — a takeover or an expired certificate cannot hide
+//! behind good scores, and A+ means nothing worse than Low was found. An
+//! audit with an incomplete check is held at A too: A+ is never given for
+//! what was not checked.
 
 use serde::Serialize;
 
@@ -32,6 +38,11 @@ pub struct CategoryGrade {
     pub score: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub letter: Option<Letter>,
+    /// Checks in the category that ran.
+    pub checks_ran: u32,
+    /// Checks in the category that applied (ran or incomplete; a
+    /// not-applicable check counts in neither).
+    pub checks_total: u32,
 }
 
 /// The overall grade after caps.
@@ -43,7 +54,17 @@ pub struct OverallGrade {
     /// The severity whose cap lowered the letter, if one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capped_by: Option<Severity>,
+    /// True when an incomplete check held the letter at A.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capped_incomplete: bool,
 }
+
+/// The most a category's Low findings together can take off: one Medium's
+/// worth.
+pub const LOW_CAP: u32 = 10;
+
+/// The letter an incomplete audit is held at.
+const INCOMPLETE_CEILING: Letter = Letter::A;
 
 /// Grades every category in [`Category::ALL`] order.
 pub(crate) fn grade_categories(runs: &[CheckRun], findings: &[Finding]) -> Vec<CategoryGrade> {
@@ -62,25 +83,41 @@ pub(crate) fn grade_categories(runs: &[CheckRun], findings: &[Finding]) -> Vec<C
                 CategoryState::NotApplicable
             };
             let score = (state == CategoryState::Graded).then(|| {
-                let lost: u32 = findings
+                let (low, rest): (Vec<&Finding>, Vec<&Finding>) = findings
                     .iter()
                     .filter(|f| f.category == category)
-                    .map(|f| f.severity.deduction())
-                    .sum();
+                    .partition(|f| f.severity == Severity::Low);
+                let lost: u32 = rest.iter().map(|f| f.severity.deduction()).sum::<u32>()
+                    + low
+                        .iter()
+                        .map(|f| f.severity.deduction())
+                        .sum::<u32>()
+                        .min(LOW_CAP);
                 100u32.saturating_sub(lost)
             });
+            let in_category = || runs.iter().filter(|r| r.category == category);
+            let count = |pred: fn(&CheckStatus) -> bool| {
+                u32::try_from(in_category().filter(|r| pred(&r.status)).count()).unwrap_or(u32::MAX)
+            };
             CategoryGrade {
                 category,
                 state,
                 score,
                 letter: score.map(Letter::from_score),
+                checks_ran: count(|s| *s == CheckStatus::Ran),
+                checks_total: count(|s| !matches!(s, CheckStatus::NotApplicable { .. })),
             }
         })
         .collect()
 }
 
-/// The overall grade, or `None` when no category was graded.
-pub(crate) fn overall(grades: &[CategoryGrade], findings: &[Finding]) -> Option<OverallGrade> {
+/// The overall grade, or `None` when no category was graded. `complete` is
+/// false when any check was incomplete.
+pub(crate) fn overall(
+    grades: &[CategoryGrade],
+    findings: &[Finding],
+    complete: bool,
+) -> Option<OverallGrade> {
     let graded: Vec<(u32, u32)> = grades
         .iter()
         .filter_map(|g| g.score.map(|s| (s, g.category.weight())))
@@ -89,23 +126,91 @@ pub(crate) fn overall(grades: &[CategoryGrade], findings: &[Finding]) -> Option<
     if total_weight == 0 {
         return None;
     }
-    let score = graded.iter().map(|(s, w)| s * w).sum::<u32>() / total_weight;
+    let weighted: u32 = graded.iter().map(|(s, w)| s * w).sum();
+    let score = (weighted + total_weight / 2) / total_weight;
     let uncapped = Letter::from_score(score);
     let worst = findings.iter().map(|f| f.severity).max();
-    let cap = match worst {
+    let ceiling = match worst {
         Some(Severity::Critical) => Some((Severity::Critical, Letter::F)),
         Some(Severity::High) => Some((Severity::High, Letter::C)),
+        Some(Severity::Medium) => Some((Severity::Medium, Letter::A)),
         _ => None,
     };
-    let (letter, capped_by) = match cap {
-        Some((severity, ceiling)) if uncapped > ceiling => (ceiling, Some(severity)),
-        _ => (uncapped, None),
-    };
+    let capped_by =
+        ceiling.and_then(|(severity, ceiling)| (uncapped > ceiling).then_some(severity));
+    let capped_incomplete = !complete && uncapped > INCOMPLETE_CEILING;
+    let letter = [
+        Some(uncapped),
+        ceiling.map(|(_, l)| l),
+        (!complete).then_some(INCOMPLETE_CEILING),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .unwrap_or(uncapped);
     Some(OverallGrade {
         score,
         letter,
         capped_by,
+        capped_incomplete,
     })
+}
+
+/// How many fixes `AuditReport::top_fixes` lists, at most.
+pub const TOP_FIXES: usize = 5;
+
+/// What fixing one finding is worth: the overall score and letter the
+/// audit would get without it, everything else unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScoreGain {
+    pub id: &'static str,
+    pub category: Category,
+    pub severity: Severity,
+    pub host: String,
+    pub title: String,
+    /// Points the overall score would gain.
+    pub points: u32,
+    /// The overall letter after the fix.
+    pub letter: Letter,
+}
+
+/// The fixes worth most, best first: a higher letter after the fix, then
+/// more points, then the findings' own order. At most [`TOP_FIXES`]; a fix
+/// that changes neither score nor letter is left out.
+pub(crate) fn top_fixes(
+    runs: &[CheckRun],
+    findings: &[Finding],
+    complete: bool,
+    current: &OverallGrade,
+) -> Vec<ScoreGain> {
+    let mut gains: Vec<ScoreGain> = findings
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.severity > Severity::Info)
+        .filter_map(|(i, f)| {
+            let rest: Vec<Finding> = findings
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, f)| f.clone())
+                .collect();
+            let after = overall(&grade_categories(runs, &rest), &rest, complete)?;
+            let points = after.score.saturating_sub(current.score);
+            (points > 0 || after.letter > current.letter).then(|| ScoreGain {
+                id: f.id,
+                category: f.category,
+                severity: f.severity,
+                host: f.host.clone(),
+                title: f.title.clone(),
+                points,
+                letter: after.letter,
+            })
+        })
+        .collect();
+    // Stable: equal gains keep the findings' (severity-first) order.
+    gains.sort_by(|a, b| b.letter.cmp(&a.letter).then(b.points.cmp(&a.points)));
+    gains.truncate(TOP_FIXES);
+    gains
 }
 
 /// The pass gate: a grade exists, nothing is Critical, and the letter meets
@@ -180,6 +285,20 @@ mod tests {
         assert_eq!(grade_of(&grades, Category::Tls).score, Some(0));
     }
 
+    /// Regression: wikipedia.org's web score lost 22 points, 12 of them to
+    /// four Low hardening findings.
+    #[test]
+    fn low_findings_together_cost_at_most_one_medium() {
+        let lows = |n| vec![finding(Category::Web, Severity::Low); n];
+        let score = |f: &[Finding]| grade_of(&grade_categories(&all_ran(), f), Category::Web).score;
+        assert_eq!(score(&lows(3)), Some(91));
+        assert_eq!(score(&lows(4)), Some(90));
+        assert_eq!(score(&lows(9)), Some(90));
+        let mut mixed = lows(5);
+        mixed.push(finding(Category::Web, Severity::Medium));
+        assert_eq!(score(&mixed), Some(80));
+    }
+
     #[test]
     fn categories_are_graded_incomplete_or_not_applicable() {
         let runs = vec![
@@ -219,7 +338,7 @@ mod tests {
             finding(Category::Web, Severity::Medium),
         ];
         let grades = grade_categories(&all_ran(), &findings);
-        let o = overall(&grades, &findings).unwrap();
+        let o = overall(&grades, &findings, true).unwrap();
         // (70*20 + 100*80) / 100 = 94
         assert_eq!(o.score, 94);
         assert_eq!(o.letter, Letter::A);
@@ -235,20 +354,112 @@ mod tests {
         ];
         let findings = vec![finding(Category::Registration, Severity::Medium)];
         let grades = grade_categories(&runs, &findings);
-        assert_eq!(overall(&grades, &findings).unwrap().score, 90);
+        assert_eq!(overall(&grades, &findings, false).unwrap().score, 90);
     }
 
     #[test]
     fn a_critical_caps_at_f_and_a_high_caps_at_c() {
         let crit = vec![finding(Category::Takeover, Severity::Critical)];
-        let o = overall(&grade_categories(&all_ran(), &crit), &crit).unwrap();
+        let o = overall(&grade_categories(&all_ran(), &crit), &crit, true).unwrap();
         assert_eq!(o.letter, Letter::F);
         assert_eq!(o.capped_by, Some(Severity::Critical));
 
         let high = vec![finding(Category::Email, Severity::High)];
-        let o = overall(&grade_categories(&all_ran(), &high), &high).unwrap();
+        let o = overall(&grade_categories(&all_ran(), &high), &high, true).unwrap();
         assert_eq!(o.letter, Letter::C);
         assert_eq!(o.capped_by, Some(Severity::High));
+    }
+
+    /// Regression: github.com graded A+ (95) with a Medium finding (a
+    /// 1024-bit DKIM key) and three email checks that did not finish.
+    #[test]
+    fn a_plus_needs_nothing_above_low_and_every_check_finished() {
+        let medium = vec![finding(Category::Email, Severity::Medium)];
+        let o = overall(&grade_categories(&all_ran(), &medium), &medium, true).unwrap();
+        assert_eq!(o.score, 98);
+        assert_eq!(o.letter, Letter::A);
+        assert_eq!(o.capped_by, Some(Severity::Medium));
+        assert!(!o.capped_incomplete);
+
+        let low = vec![finding(Category::Email, Severity::Low)];
+        let o = overall(&grade_categories(&all_ran(), &low), &low, true).unwrap();
+        assert_eq!(o.letter, Letter::APlus);
+
+        let o = overall(&grade_categories(&all_ran(), &low), &low, false).unwrap();
+        assert_eq!(o.letter, Letter::A);
+        assert_eq!(o.capped_by, None);
+        assert!(o.capped_incomplete);
+
+        // Both reasons are reported when both apply.
+        let o = overall(&grade_categories(&all_ran(), &medium), &medium, false).unwrap();
+        assert_eq!(o.letter, Letter::A);
+        assert_eq!(o.capped_by, Some(Severity::Medium));
+        assert!(o.capped_incomplete);
+    }
+
+    /// Regression: the mean was truncated, so 94.67 read as 94 (A, not A+).
+    #[test]
+    fn the_overall_score_is_rounded_to_the_nearest_point() {
+        // Email 97 (weight 20) and Registration 90 (weight 10):
+        // (97*20 + 90*10) / 30 = 94.67.
+        let runs = vec![ran("r", Category::Registration), ran("e", Category::Email)];
+        let f = vec![
+            finding(Category::Email, Severity::Low),
+            finding(Category::Registration, Severity::Medium),
+        ];
+        assert_eq!(
+            overall(&grade_categories(&runs, &f), &f, true)
+                .unwrap()
+                .score,
+            95
+        );
+        // And 92.33 rounds down.
+        let f = vec![
+            finding(Category::Email, Severity::Medium),
+            finding(Category::Registration, Severity::Low),
+        ];
+        assert_eq!(
+            overall(&grade_categories(&runs, &f), &f, true)
+                .unwrap()
+                .score,
+            92
+        );
+    }
+
+    #[test]
+    fn top_fixes_rank_by_letter_then_points() {
+        let findings = vec![
+            Finding::new("email.a.high", Category::Email, Severity::High, "h", "a"),
+            Finding::new("web.b.medium", Category::Web, Severity::Medium, "h", "b"),
+            Finding::new("dns.c.low", Category::Dns, Severity::Low, "h", "c"),
+            Finding::new("dns.d.info", Category::Dns, Severity::Info, "h", "d"),
+        ];
+        let runs = all_ran();
+        let current = overall(&grade_categories(&runs, &findings), &findings, true).unwrap();
+        // 100 - (25*20 + 10*20 + 3*15) / 100 = 92.55 → 93, held at C.
+        assert_eq!((current.score, current.letter), (93, Letter::C));
+        let fixes = top_fixes(&runs, &findings, true, &current);
+        let got: Vec<_> = fixes.iter().map(|g| (g.id, g.points, g.letter)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("email.a.high", 5, Letter::A),
+                ("web.b.medium", 2, Letter::C),
+            ],
+            "the Low gains nothing after rounding and is left out"
+        );
+    }
+
+    #[test]
+    fn categories_count_the_checks_that_ran_and_applied() {
+        let runs = vec![
+            ran("a", Category::Email),
+            incomplete("b", Category::Email),
+            incomplete("c", Category::Email),
+            na("d", Category::Email),
+        ];
+        let g = grade_of(&grade_categories(&runs, &[]), Category::Email).clone();
+        assert_eq!((g.checks_ran, g.checks_total), (1, 3));
     }
 
     #[test]
@@ -258,7 +469,7 @@ mod tests {
             .iter()
             .flat_map(|&c| [finding(c, Severity::High), finding(c, Severity::High)])
             .collect();
-        let o = overall(&grade_categories(&all_ran(), &findings), &findings).unwrap();
+        let o = overall(&grade_categories(&all_ran(), &findings), &findings, true).unwrap();
         assert_eq!(o.score, 50);
         assert_eq!(o.letter, Letter::D);
         assert_eq!(o.capped_by, None);
@@ -267,7 +478,7 @@ mod tests {
     #[test]
     fn nothing_graded_means_no_overall() {
         let runs = vec![incomplete("a", Category::Email)];
-        assert_eq!(overall(&grade_categories(&runs, &[]), &[]), None);
+        assert_eq!(overall(&grade_categories(&runs, &[]), &[], false), None);
     }
 
     #[test]
@@ -281,6 +492,7 @@ mod tests {
             score: 90,
             letter: Letter::A,
             capped_by: None,
+            capped_incomplete: false,
         };
         assert!(passed(Some(&a), &[], None));
         assert!(passed(Some(&a), &[], Some(Letter::A)));

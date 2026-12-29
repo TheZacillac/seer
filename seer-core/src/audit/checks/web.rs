@@ -17,7 +17,7 @@ use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::dns::{DnsRecord, RecordData, RecordType};
 use crate::error::SeerError;
-use crate::headers::{audit_headers_with, HeaderReport, HeaderVerdict};
+use crate::headers::{audit_headers_with, CookieFinding, HeaderReport, HeaderVerdict};
 use crate::http::SendError;
 use crate::https_upgrade::{self, HttpsUpgradeReport};
 use crate::security_txt::{self, SecurityTxtIssue, SecurityTxtReport};
@@ -258,27 +258,27 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
         _ => {}
     }
 
-    let insecure: Vec<&str> = r
-        .cookies
-        .iter()
-        .filter(|c| !c.secure)
-        .map(|c| c.name.as_str())
-        .collect();
+    // A cookie without Secure can be read off a plain-HTTP request; that
+    // matters most for a session cookie, and HttpOnly and SameSite only do
+    // anything for one (analytics cookies are set and read by scripts).
+    let insecure: Vec<&CookieFinding> = r.cookies.iter().filter(|c| !c.secure).collect();
     if !insecure.is_empty() {
+        let severity = if insecure.iter().any(|c| is_session_cookie(&c.name)) {
+            Severity::Medium
+        } else {
+            Severity::Low
+        };
+        let names: Vec<&str> = insecure.iter().map(|c| c.name.as_str()).collect();
         out.push(
-            new(
-                "web.cookie.insecure",
-                Severity::Medium,
-                "Cookie set without Secure",
-            )
-            .evidence(insecure.join(", "))
-            .fix("Set the Secure flag on every cookie."),
+            new("web.cookie.insecure", severity, "Cookie set without Secure")
+                .evidence(names.join(", "))
+                .fix("Set the Secure flag on every cookie."),
         );
     }
     let loose: Vec<&str> = r
         .cookies
         .iter()
-        .filter(|c| !c.http_only || c.same_site.is_none())
+        .filter(|c| is_session_cookie(&c.name) && (!c.http_only || c.same_site.is_none()))
         .map(|c| c.name.as_str())
         .collect();
     if !loose.is_empty() {
@@ -286,7 +286,7 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
             new(
                 "web.cookie.flags",
                 Severity::Low,
-                "Cookie missing HttpOnly or SameSite",
+                "Session cookie missing HttpOnly or SameSite",
             )
             .evidence(loose.join(", "))
             .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies."),
@@ -373,6 +373,19 @@ pub(crate) fn assess_security_txt(host: &str, r: &SecurityTxtReport) -> Vec<Find
         .fix("Update the Expires field (keep it under a year ahead).")];
     }
     Vec::new()
+}
+
+/// Name fragments (lowercase, sorted) that mark a cookie as a session or
+/// login cookie: the ones whose theft or cross-site use matters. A
+/// cookie matching none (analytics, preferences) is held only to Secure.
+const SESSION_COOKIE_HINTS: &[&str] = &[
+    "auth", "csrf", "jwt", "login", "sess", "sid", "token", "xsrf",
+];
+
+/// Whether a cookie's name looks like a session or login cookie.
+fn is_session_cookie(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SESSION_COOKIE_HINTS.iter().any(|hint| name.contains(hint))
 }
 
 #[cfg(test)]
@@ -480,7 +493,7 @@ mod tests {
                 issues: vec![],
             },
             CookieFinding {
-                name: "pref".into(),
+                name: "sid_pref".into(),
                 secure: true,
                 http_only: false,
                 same_site: None,
@@ -503,6 +516,56 @@ mod tests {
             ]
         );
         assert_eq!(f[0].evidence.as_deref(), Some("sid"));
+        assert_eq!(f[0].severity, Severity::Medium);
+        assert_eq!(f[1].evidence.as_deref(), Some("sid_pref"));
+    }
+
+    /// Regression: analytics and preference cookies (`_ga`, `GeoIP`) were
+    /// held to the session-cookie flags, and one without Secure was a
+    /// Medium finding.
+    #[test]
+    fn non_session_cookies_are_held_only_to_secure() {
+        let cookie = |name: &str, secure: bool| CookieFinding {
+            name: name.into(),
+            secure,
+            http_only: false,
+            same_site: None,
+            verdict: HeaderVerdict::Weak,
+            issues: vec![],
+        };
+        let mut r = report(strict_all());
+        r.cookies = vec![cookie("_ga", false), cookie("GeoIP", true)];
+        let f = assess_headers("example.com", &r);
+        assert_eq!(ids(&f), vec!["web.cookie.insecure"]);
+        assert_eq!(f[0].severity, Severity::Low);
+        assert_eq!(f[0].evidence.as_deref(), Some("_ga"));
+
+        r.cookies = vec![cookie("_ga", true), cookie("PHPSESSID", true)];
+        let f = assess_headers("example.com", &r);
+        assert_eq!(ids(&f), vec!["web.cookie.flags"]);
+        assert_eq!(f[0].evidence.as_deref(), Some("PHPSESSID"));
+    }
+
+    #[test]
+    fn session_cookie_hints_are_sorted_and_lowercase() {
+        let mut sorted = SESSION_COOKIE_HINTS.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(sorted, SESSION_COOKIE_HINTS);
+        assert!(SESSION_COOKIE_HINTS
+            .iter()
+            .all(|h| *h == h.to_ascii_lowercase()));
+        for name in [
+            "JSESSIONID",
+            "connect.sid",
+            "_gh_sess",
+            "XSRF-TOKEN",
+            "auth_token",
+        ] {
+            assert!(is_session_cookie(name), "{name}");
+        }
+        for name in ["_ga", "_gid", "GeoIP", "theme", "_octo"] {
+            assert!(!is_session_cookie(name), "{name}");
+        }
     }
 
     #[test]

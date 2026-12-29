@@ -5,7 +5,7 @@ use crate::audit::{
     AuditReport, AuditSummary, Category, CategoryState, CheckStatus, EstateReport, Severity,
 };
 use crate::grade::Letter;
-use crate::output::audit_gate;
+use crate::output::{audit_cap, audit_gate, check_coverage, score_gain};
 
 impl HumanFormatter {
     /// A letter colored by band: A/A+ pass, B–C partial, D and below fail.
@@ -122,11 +122,8 @@ impl HumanFormatter {
         let overall = match &report.overall {
             Some(o) => {
                 let mut s = format!("{} ({}/100)", self.letter(o.letter), o.score);
-                if let Some(cap) = o.capped_by {
-                    s.push_str(&format!(
-                        " {}",
-                        self.dim(&format!("[capped by a {} finding]", cap.as_str()))
-                    ));
+                if let Some(cap) = audit_cap(o) {
+                    s.push_str(&format!(" {}", self.dim(&format!("[{cap}]"))));
                 }
                 s
             }
@@ -141,7 +138,15 @@ impl HumanFormatter {
                     (CategoryState::NotApplicable, _) => self.dim("n/a"),
                     _ => self.dim("?"),
                 };
-                format!("{} {}", c.category.label(), grade)
+                match check_coverage(c) {
+                    Some(cov) => format!(
+                        "{} {} {}",
+                        c.category.label(),
+                        grade,
+                        self.dim(&format!("({cov})"))
+                    ),
+                    None => format!("{} {}", c.category.label(), grade),
+                }
             })
             .collect::<Vec<_>>()
             .join("  ");
@@ -180,6 +185,19 @@ impl HumanFormatter {
                     let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
                     rows.kv(label, self.value(&sanitize_line(&ids.join(", "))));
                 }
+            }
+        }
+
+        if !report.top_fixes.is_empty() {
+            out.push(String::new());
+            out.push(self.label("Biggest wins"));
+            for g in &report.top_fixes {
+                out.push(format!(
+                    "  {} {} {}",
+                    self.value(&score_gain(g)),
+                    sanitize_line(&g.title),
+                    self.dim(&format!("({})", g.id))
+                ));
             }
         }
 

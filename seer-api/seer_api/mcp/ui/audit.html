@@ -547,6 +547,7 @@ function renderHeader(report) {
   if (overall) {
     summary.push(`Scored ${overall.score} out of 100.`);
     if (overall.capped_by) summary.push(` Held at ${line(overall.letter)} by a ${line(overall.capped_by)} finding.`);
+    if (overall.capped_incomplete) summary.push(` Held at ${line(overall.letter)}: not every check finished.`);
   } else {
     summary.push("No category could be graded.");
   }

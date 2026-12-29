@@ -11,14 +11,19 @@ expression: markdown ().format_audit (& fixture_audit_baseline())
 - **New**: `tls.caa.missing`
 - **Resolved**: `web.headers.csp-missing`
 
-| Category | Grade |
-| --- | --- |
-| Email | C |
-| Web | B |
-| TLS | A+ |
-| DNS | ? |
-| Takeover | E |
-| Registration | A+ |
+| Category | Grade | Checks |
+| --- | --- | --- |
+| Email | C | 6/9 |
+| Web | B | 3/3 |
+| TLS | A+ | 4/4 |
+| DNS | ? | 0/4 |
+| Takeover | E | 1/1 |
+| Registration | A+ | 1/1 |
+
+### Biggest wins
+
+- +11 → C — Subdomain can be taken over (`takeover.cname.vulnerable`)
+- +5 → F — No DMARC record (`email.dmarc.missing`)
 
 ### Findings
 

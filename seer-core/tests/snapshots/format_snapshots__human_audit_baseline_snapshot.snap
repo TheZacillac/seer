@@ -6,12 +6,16 @@ expression: human ().format_audit (& fixture_audit_baseline())
 [1;95mSecurity audit: example.com[0m
 [37m───────────────────────────[0m
 [1;96mOverall[0m: [1;91mF[0m (72/100) [90m[capped by a critical finding][0m
-[1;96mCategories[0m: Email [1;93mC[0m  Web [1;93mB[0m  TLS [1;92mA+[0m  DNS [90m?[0m  Takeover [1;91mE[0m  Registration [1;92mA+[0m
+[1;96mCategories[0m: Email [1;93mC[0m [90m(6/9)[0m  Web [1;93mB[0m [90m(3/3)[0m  TLS [1;92mA+[0m [90m(4/4)[0m  DNS [90m?[0m [90m(0/4)[0m  Takeover [1;91mE[0m [90m(1/1)[0m  Registration [1;92mA+[0m [90m(1/1)[0m
 [1;96mCompleteness[0m: [1;93mincomplete — some checks did not finish (see below)[0m
 [1;96mGate[0m: no new finding above info — [1;91mfailed[0m
 [1;96mBaseline[0m: [97m1 new, 1 resolved, 5 unchanged since 2026-05-01[0m
 [1;96mNew[0m: [97mtls.caa.missing[0m
 [1;96mResolved[0m: [97mweb.headers.csp-missing[0m
+
+[1;96mBiggest wins[0m
+  [97m+11 → C[0m Subdomain can be taken over [90m(takeover.cname.vulnerable)[0m
+  [97m+5 → F[0m No DMARC record [90m(email.dmarc.missing)[0m
 
 [1;96mEmail[0m
   [[1;91mHIGH[0m] No DMARC record [90m(email.dmarc.missing)[0m

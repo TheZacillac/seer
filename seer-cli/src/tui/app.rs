@@ -2336,6 +2336,7 @@ mod tests {
             categories: vec![],
             findings: vec![],
             runs: vec![],
+            top_fixes: vec![],
             complete: true,
             fail_under: None,
             passed: true,

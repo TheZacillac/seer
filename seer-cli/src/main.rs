@@ -434,7 +434,8 @@ enum Commands {
     /// Runs Seer's checks together (SPF/DMARC/DKIM/MTA-STS, security headers,
     /// HTTP→HTTPS, security.txt, certificate and CAA, DNSSEC and delegation,
     /// takeover, registrar locks and expiry) and grades each category A+–F.
-    /// A Critical finding caps the overall grade at F, a High at C. Exits 1
+    /// A Critical finding caps the overall grade at F, a High at C, a Medium
+    /// at A; an incomplete audit is held at A. Exits 1
     /// on any Critical finding, when no category could be graded, or when
     /// the grade is below --fail-under. With --baseline, accepted findings
     /// no longer fail it and any new finding above Info does.
@@ -2263,6 +2264,7 @@ mod exit_code_tests {
             categories: vec![],
             findings: vec![],
             runs: vec![],
+            top_fixes: vec![],
             complete: true,
             fail_under: None,
             passed,
