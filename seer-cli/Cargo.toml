@@ -6,6 +6,8 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+# cargo calls this redundant with `repository`, but dist reads it for the
+# Homebrew formula's `homepage` (it has no fallback), so seer-cli keeps it.
 homepage.workspace = true
 description = "Interactive CLI for Seer domain name utilities"
 readme = "../README.md"

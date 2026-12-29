@@ -278,7 +278,13 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
     let loose: Vec<&str> = r
         .cookies
         .iter()
-        .filter(|c| is_session_cookie(&c.name) && (!c.http_only || c.same_site.is_none()))
+        .filter(|c| {
+            // A CSRF cookie is read by the page's script for the
+            // double-submit check, so HttpOnly would break it.
+            let needs_http_only = !is_csrf_cookie(&c.name);
+            is_session_cookie(&c.name)
+                && ((needs_http_only && !c.http_only) || c.same_site.is_none())
+        })
         .map(|c| c.name.as_str())
         .collect();
     if !loose.is_empty() {
@@ -289,7 +295,7 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Session cookie missing HttpOnly or SameSite",
             )
             .evidence(loose.join(", "))
-            .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies."),
+            .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies (CSRF cookies need SameSite only)."),
         );
     }
     let banners: Vec<String> = r
@@ -386,6 +392,13 @@ const SESSION_COOKIE_HINTS: &[&str] = &[
 fn is_session_cookie(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     SESSION_COOKIE_HINTS.iter().any(|hint| name.contains(hint))
+}
+
+/// Whether a cookie's name marks it as a CSRF token (`XSRF-TOKEN`,
+/// `csrftoken`): one the page's own script must be able to read.
+fn is_csrf_cookie(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("csrf") || name.contains("xsrf")
 }
 
 #[cfg(test)]
@@ -544,6 +557,33 @@ mod tests {
         let f = assess_headers("example.com", &r);
         assert_eq!(ids(&f), vec!["web.cookie.flags"]);
         assert_eq!(f[0].evidence.as_deref(), Some("PHPSESSID"));
+    }
+
+    /// Regression: `XSRF-TOKEN` (Laravel, Angular) and `csrftoken` (Django)
+    /// were told to set HttpOnly, which breaks the double-submit check that
+    /// reads them from script.
+    #[test]
+    fn csrf_cookies_are_not_held_to_http_only() {
+        let cookie = |name: &str, same_site: Option<&str>| CookieFinding {
+            name: name.into(),
+            secure: true,
+            http_only: false,
+            same_site: same_site.map(Into::into),
+            verdict: HeaderVerdict::Weak,
+            issues: vec![],
+        };
+        let mut r = report(strict_all());
+        r.cookies = vec![
+            cookie("XSRF-TOKEN", Some("Lax")),
+            cookie("csrftoken", Some("Lax")),
+        ];
+        assert!(assess_headers("example.com", &r).is_empty());
+
+        // SameSite still applies to them.
+        r.cookies = vec![cookie("XSRF-TOKEN", None)];
+        let f = assess_headers("example.com", &r);
+        assert_eq!(ids(&f), vec!["web.cookie.flags"]);
+        assert_eq!(f[0].evidence.as_deref(), Some("XSRF-TOKEN"));
     }
 
     #[test]

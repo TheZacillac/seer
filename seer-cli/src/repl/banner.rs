@@ -138,8 +138,11 @@ fn domain_in(line: &str) -> Option<String> {
         None if tokens.len() == 1 => &tokens[..],
         None => return None,
     };
-    // Skip dig's `@server` and any `+flag` / `-flag`.
-    let candidate = args.iter().find(|arg| !arg.starts_with(['@', '+', '-']))?;
+    // Skip dig's `@server`, any `+flag` / `-flag`, and a record type (dig
+    // takes `MX example.com` as well as `example.com MX`).
+    let candidate = args.iter().find(|arg| {
+        !arg.starts_with(['@', '+', '-']) && crate::dig_args::record_type_token(arg).is_none()
+    })?;
     if !candidate.contains('.') || candidate.parse::<IpAddr>().is_ok() {
         return None;
     }
@@ -488,6 +491,8 @@ mod tests {
                 Some("www.example.com"),
             ),
             ("dns example.net", Some("example.net")),
+            // Regression: a record type first made the line count as none.
+            ("dig MX example.com", Some("example.com")),
             ("diff a.example b.example", Some("a.example")),
             // Not about a domain.
             ("dig -x 192.0.2.1", None),

@@ -126,6 +126,8 @@ def test_an_attested_release_is_verified_before_it_runs(tmp_path):
     done, urls, attested = _install(tmp_path, "v0.68.0")
     assert done.returncode == 0, done.stderr
     assert "verify seer-cli-x86_64-unknown-linux-gnu.tar.xz --repo TheZacillac/seer" in attested
+    # Only the release workflow's signature counts, not any workflow's in the repo.
+    assert "--signer-workflow TheZacillac/seer/.github/workflows/release.yml" in attested
     assert not any(u.endswith(".sha256") for u in urls)
 
 
