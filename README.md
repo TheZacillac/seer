@@ -998,10 +998,24 @@ eval "$(seer generate-key --export)"
 SEER_API_KEY=$KEY SEER_HOST=0.0.0.0 seer-api
 ```
 
-**35 tools:** one per lookup (`seer_lookup`, `seer_dig`, `seer_dns_trace`,
+**39 tools:** one per lookup (`seer_lookup`, `seer_dig`, `seer_dns_trace`,
 `seer_ssl`, `seer_takeover`, …) plus bulk variants (`seer_bulk_status`, …).
 The full tool list and the Claude Desktop configuration are in
 [seer-api/README.md](seer-api/README.md#available-tools).
+
+### Claude Code skill
+
+[`.claude/skills/seer/SKILL.md`](.claude/skills/seer/SKILL.md) teaches Claude
+Code to drive the `seer` CLI directly: which command answers which question,
+`--format json` and `--fields` for readable output, and the exit codes
+check-style commands use. Claude Code picks it up in a clone of this
+repository. To use it everywhere, copy it to your own skills folder:
+
+```bash
+mkdir -p ~/.claude/skills/seer
+curl -fsSL https://raw.githubusercontent.com/TheZacillac/seer/main/.claude/skills/seer/SKILL.md \
+  -o ~/.claude/skills/seer/SKILL.md
+```
 
 ---
 
