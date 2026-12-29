@@ -59,8 +59,13 @@ runs:
       env:
         SEER_VERSION: ${{ inputs.version }}
         SEER_ACTION_REF: ${{ github.action_ref }}
+        GH_TOKEN: ${{ github.token }}
+      # Downloads the release archive and checks it before anything runs:
+      # its signed build provenance (a release built by this repo's release
+      # workflow) from v0.68.0 on, its published sha256 for older releases.
       run: |
         set -euo pipefail
+        repo=TheZacillac/seer
         if [ -z "$SEER_VERSION" ]; then
           # Pinning the action pins what it runs.
           if [[ "$SEER_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -71,16 +76,51 @@ runs:
           fi
         fi
         if [ "$SEER_VERSION" = "latest" ]; then
-          url="https://github.com/TheZacillac/seer/releases/latest/download/seer-cli-installer.sh"
-        else
-          case "$SEER_VERSION" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::version must be a tag like v1.2.3 or 'latest'"; exit 1 ;;
-          esac
-          url="https://github.com/TheZacillac/seer/releases/download/${SEER_VERSION}/seer-cli-installer.sh"
+          SEER_VERSION=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
         fi
-        curl --proto '=https' --tlsv1.2 -LsSf "$url" | sh
-        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        if ! [[ "$SEER_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::version must be a tag like v1.2.3 or 'latest'"; exit 1
+        fi
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64) target=x86_64-unknown-linux-gnu; ext=tar.xz ;;
+          Linux/ARM64) target=aarch64-unknown-linux-gnu; ext=tar.xz ;;
+          macOS/X64) target=x86_64-apple-darwin; ext=tar.xz ;;
+          macOS/ARM64) target=aarch64-apple-darwin; ext=tar.xz ;;
+          Windows/X64) target=x86_64-pc-windows-msvc; ext=zip ;;
+          *) echo "::error::no seer release build for $RUNNER_OS/$RUNNER_ARCH"; exit 1 ;;
+        esac
+        archive="seer-cli-$target.$ext"
+        work=$(mktemp -d)
+        cd "$work"
+        base="https://github.com/$repo/releases/download/$SEER_VERSION"
+        curl --proto '=https' --tlsv1.2 -fLsS -o "$archive" "$base/$archive"
+        # First release with build attestations.
+        if [ "$(printf '%s\n' v0.68.0 "$SEER_VERSION" | sort -V | head -n1)" = v0.68.0 ]; then
+          gh attestation verify "$archive" --repo "$repo"
+        else
+          echo "::warning::$SEER_VERSION predates signed release provenance; checking its sha256 only"
+          curl --proto '=https' --tlsv1.2 -fLsS -o "$archive.sha256" "$base/$archive.sha256"
+          expected=$(awk '{print $1}' "$archive.sha256")
+          if command -v sha256sum >/dev/null; then
+            actual=$(sha256sum "$archive" | awk '{print $1}')
+          else
+            actual=$(shasum -a 256 "$archive" | awk '{print $1}')
+          fi
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::$archive does not match its published sha256"; exit 1
+          fi
+        fi
+        bin="$HOME/.seer-action/bin"
+        mkdir -p "$bin"
+        if [ "$ext" = zip ]; then
+          7z x -y -o"$work/out" "$archive" >/dev/null
+        else
+          mkdir out && tar -xJf "$archive" -C out
+        fi
+        find out -type f \( -name seer -o -name seer.exe \) -exec cp {} "$bin/" \;
+        chmod +x "$bin"/seer* 2>/dev/null || true
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin"/seer* --version
 
     - name: Audit
       id: audit
@@ -120,7 +160,7 @@ runs:
     # Before the gate, so a failing audit still shows up in code scanning.
     - name: Upload SARIF
       if: ${{ inputs.upload-sarif == 'true' && steps.audit.outputs.sarif-written == 'true' }}
-      uses: github/codeql-action/upload-sarif@v4
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ inputs.sarif-file }}
         category: seer-audit
