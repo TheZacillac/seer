@@ -299,6 +299,30 @@ fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
     (!conditions.is_empty()).then(|| conditions.join(", "))
 }
 
+/// Why the overall letter is lower than its score, in the words every
+/// audit formatter uses, or `None` when nothing capped it.
+fn audit_cap(overall: &crate::audit::OverallGrade) -> Option<String> {
+    let severity = overall
+        .capped_by
+        .map(|s| format!("capped by a {} finding", s.as_str()));
+    let incomplete = overall
+        .capped_incomplete
+        .then(|| "held at A: some checks did not finish".to_string());
+    let reasons: Vec<String> = severity.into_iter().chain(incomplete).collect();
+    (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
+/// A category's check coverage (`3/4`: checks that ran of those that
+/// applied), or `None` when no check applied.
+fn check_coverage(grade: &crate::audit::CategoryGrade) -> Option<String> {
+    (grade.checks_total > 0).then(|| format!("{}/{}", grade.checks_ran, grade.checks_total))
+}
+
+/// One "biggest wins" entry's gain: `+5 → A`.
+fn score_gain(gain: &crate::audit::ScoreGain) -> String {
+    format!("+{} → {}", gain.points, gain.letter.as_str())
+}
+
 /// Where a lookup's data came from, as every formatter's "Source" line
 /// reads it.
 fn lookup_source(result: &LookupResult) -> &'static str {

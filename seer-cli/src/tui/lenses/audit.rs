@@ -111,7 +111,16 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
                     format!("{} ", c.category.label()),
                     Style::default().fg(theme.mauve),
                 ),
-                Span::styled(format!("{text}  "), Style::default().fg(theme.tone(tone))),
+                Span::styled(format!("{text} "), Style::default().fg(theme.tone(tone))),
+                // Coverage only where a check did not finish: the strip is narrow.
+                Span::styled(
+                    if c.checks_ran < c.checks_total {
+                        format!("{}/{}  ", c.checks_ran, c.checks_total)
+                    } else {
+                        " ".to_string()
+                    },
+                    Style::default().fg(theme.subtext),
+                ),
             ]
         })
         .collect();
@@ -200,6 +209,7 @@ mod tests {
                 score: 72,
                 letter: Letter::C,
                 capped_by: Some(Severity::High),
+                capped_incomplete: false,
             }),
             categories: Category::ALL
                 .iter()
@@ -208,6 +218,8 @@ mod tests {
                     state: CategoryState::Graded,
                     score: Some(80),
                     letter: Some(Letter::B),
+                    checks_ran: 2,
+                    checks_total: 3,
                 })
                 .collect(),
             findings: vec![Finding {
@@ -221,6 +233,7 @@ mod tests {
                 subjects: vec![],
             }],
             runs: vec![],
+            top_fixes: vec![],
             complete: false,
             fail_under: None,
             passed: true,

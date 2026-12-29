@@ -2,7 +2,7 @@
 
 use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
 use crate::audit::{AuditReport, AuditSummary, CategoryState, CheckStatus, EstateReport};
-use crate::output::audit_gate;
+use crate::output::{audit_cap, audit_gate, check_coverage, score_gain};
 
 impl MarkdownFormatter {
     pub(super) fn format_estate(&self, report: &EstateReport) -> String {
@@ -86,10 +86,7 @@ impl MarkdownFormatter {
         let mut b = Bullets(&mut out);
         match &report.overall {
             Some(o) => {
-                let cap = o
-                    .capped_by
-                    .map(|s| format!(" — capped by a {} finding", s.as_str()))
-                    .unwrap_or_default();
+                let cap = audit_cap(o).map(|c| format!(" — {c}")).unwrap_or_default();
                 b.raw(
                     "Overall",
                     format_args!("**{}** ({}/100){}", o.letter.as_str(), o.score, cap),
@@ -122,14 +119,31 @@ impl MarkdownFormatter {
         }
 
         out.push(String::new());
-        table_header(&mut out, &["Category", "Grade"]);
+        table_header(&mut out, &["Category", "Grade", "Checks"]);
         for c in &report.categories {
             let grade = match (c.state, c.letter) {
                 (CategoryState::Graded, Some(l)) => l.as_str(),
                 (CategoryState::NotApplicable, _) => "n/a",
                 _ => "?",
             };
-            out.push(format!("| {} | {} |", c.category.label(), grade));
+            out.push(format!(
+                "| {} | {} | {} |",
+                c.category.label(),
+                grade,
+                check_coverage(c).unwrap_or_default()
+            ));
+        }
+
+        if !report.top_fixes.is_empty() {
+            out.extend([String::new(), "### Biggest wins".to_string(), String::new()]);
+            for g in &report.top_fixes {
+                out.push(format!(
+                    "- {} — {} (`{}`)",
+                    score_gain(g),
+                    MdSafe(&g.title),
+                    MdCode(g.id)
+                ));
+            }
         }
 
         out.extend([String::new(), "### Findings".to_string(), String::new()]);

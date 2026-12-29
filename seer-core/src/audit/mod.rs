@@ -8,7 +8,8 @@
 //! later phases (profiling, estate, impersonator hunting) build on.
 //!
 //! - [`finding`] — the model. Ids are a stable contract.
-//! - [`score`] — category grades, overall grade, severity caps, pass gate.
+//! - [`score`] — category grades and coverage, overall grade, caps, the
+//!   fixes worth most, pass gate.
 //! - [`baseline`] — accepted findings, so the gate fails only on new ones.
 //! - `export` — the report as SARIF 2.1.0 and JUnit XML
 //!   ([`AuditReport::to_sarif`], [`AuditReport::to_junit`]).
@@ -37,7 +38,7 @@ pub use estate::{
     EstateFinding, EstateOptions, EstateReport, ESTATE_DEFAULT_LIMIT, ESTATE_MAX_LIMIT,
 };
 pub use finding::{Category, CheckRun, CheckStatus, Finding, Severity};
-pub use score::{CategoryGrade, CategoryState, OverallGrade};
+pub use score::{CategoryGrade, CategoryState, OverallGrade, ScoreGain};
 
 use crate::config::SeerConfig;
 use crate::dns::{DelegationChecker, DnsResolver, DnssecChecker};
@@ -83,6 +84,10 @@ pub struct AuditReport {
     pub findings: Vec<Finding>,
     /// Every check's outcome, including incomplete and not-applicable ones.
     pub runs: Vec<CheckRun>,
+    /// The fixes that would raise the overall grade most, best first
+    /// (at most [`score::TOP_FIXES`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub top_fixes: Vec<ScoreGain>,
     /// False when any check was incomplete.
     pub complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,12 +125,16 @@ impl AuditReport {
                 .then(a.host.cmp(&b.host))
         });
         let categories = score::grade_categories(&output.runs, &output.findings);
-        let overall = score::overall(&categories, &output.findings);
         let complete = !output
             .runs
             .iter()
             .any(|r| matches!(r.status, CheckStatus::Incomplete { .. }));
+        let overall = score::overall(&categories, &output.findings, complete);
         let passed = score::passed(overall.as_ref(), &output.findings, fail_under);
+        let top_fixes = overall
+            .as_ref()
+            .map(|o| score::top_fixes(&output.runs, &output.findings, complete, o))
+            .unwrap_or_default();
         Self {
             domain,
             host,
@@ -133,6 +142,7 @@ impl AuditReport {
             categories,
             findings: output.findings,
             runs: output.runs,
+            top_fixes,
             complete,
             fail_under,
             passed,

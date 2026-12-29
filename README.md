@@ -376,10 +376,15 @@ evidence behind it and a remediation hint:
 
 Each category starts at 100 and loses 60 / 25 / 10 / 3 points per Critical /
 High / Medium / Low finding; the overall score is the weighted average (Email,
-Web and TLS 20 each, DNS and Takeover 15, Registration 10) and maps to an
-A+–F letter. Any Critical finding caps the overall grade at F and any High at
-C. A check that could not run (timeout, unreachable source) is reported as
-incomplete and is never counted as a failure.
+Web and TLS 20 each, DNS and Takeover 15, Registration 10), rounded to the
+nearest point, and maps to an A+–F letter. Any Critical finding caps the
+overall grade at F, any High at C and any Medium at A, so A+ means nothing
+worse than Low was found. A check that could not run (timeout, unreachable
+source) is reported as incomplete and is never counted as a failure, but an
+incomplete audit is held at A: A+ is never given for what was not checked.
+Each category shows how many of its checks ran (`Email B (6/9)`), and the
+report lists the biggest wins: the fixes that would raise the overall grade
+most, with the points each is worth.
 
 ```bash
 seer audit example.com                    # Findings + per-category grades
@@ -396,8 +401,11 @@ seer --format json audit example.com      # Machine-readable report
 
 `seer audit` exits `1` on any Critical finding, when nothing could be graded,
 or when the overall grade is below `--fail-under`. The JSON report carries
-`overall`, `categories`, `findings`, `runs` (every check's outcome), `complete`
-(false if any check was incomplete) and `passed` (the gate result).
+`overall` (with `capped_by` and `capped_incomplete` when a cap lowered the
+letter), `categories` (each with `checks_ran` and `checks_total`), `findings`,
+`runs` (every check's outcome), `top_fixes` (the biggest wins: `points` and the
+`letter` after each fix), `complete` (false if any check was incomplete) and
+`passed` (the gate result).
 
 With `--baseline FILE` the gate changes: a finding the baseline accepts no
 longer fails it, whatever its severity, and any new finding above Info does

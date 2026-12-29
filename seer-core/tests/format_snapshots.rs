@@ -19,7 +19,7 @@
 
 use seer_core::audit::{
     AuditReport, BaselineDiff, Category, CategoryGrade, CategoryState, CheckRun, CheckStatus,
-    Finding, FindingKey, OverallGrade, Severity,
+    Finding, FindingKey, OverallGrade, ScoreGain, Severity,
 };
 use seer_core::availability::AvailabilityResult;
 use seer_core::caa::{CaaPolicy, CaaRecord, ISSUANCE_TIME_NOTE};
@@ -1945,11 +1945,13 @@ fn fixture_audit() -> AuditReport {
         remediation: fix.map(Into::into),
         subjects: Vec::new(),
     };
-    let grade = |category, score: Option<u32>, state| CategoryGrade {
+    let grade = |category, score: Option<u32>, state, (checks_ran, checks_total)| CategoryGrade {
         category,
         state,
         score,
         letter: score.map(Letter::from_score),
+        checks_ran,
+        checks_total,
     };
     AuditReport {
         domain: "example.com".into(),
@@ -1958,14 +1960,40 @@ fn fixture_audit() -> AuditReport {
             score: 72,
             letter: Letter::F,
             capped_by: Some(Severity::Critical),
+            capped_incomplete: false,
         }),
         categories: vec![
-            grade(Category::Email, Some(65), CategoryState::Graded),
-            grade(Category::Web, Some(77), CategoryState::Graded),
-            grade(Category::Tls, Some(97), CategoryState::Graded),
-            grade(Category::Dns, None, CategoryState::Incomplete),
-            grade(Category::Takeover, Some(40), CategoryState::Graded),
-            grade(Category::Registration, Some(100), CategoryState::Graded),
+            grade(Category::Email, Some(65), CategoryState::Graded, (6, 9)),
+            grade(Category::Web, Some(77), CategoryState::Graded, (3, 3)),
+            grade(Category::Tls, Some(97), CategoryState::Graded, (4, 4)),
+            grade(Category::Dns, None, CategoryState::Incomplete, (0, 4)),
+            grade(Category::Takeover, Some(40), CategoryState::Graded, (1, 1)),
+            grade(
+                Category::Registration,
+                Some(100),
+                CategoryState::Graded,
+                (1, 1),
+            ),
+        ],
+        top_fixes: vec![
+            ScoreGain {
+                id: "takeover.cname.vulnerable",
+                category: Category::Takeover,
+                severity: Severity::Critical,
+                host: "www.example.com".into(),
+                title: "Subdomain can be taken over".into(),
+                points: 11,
+                letter: Letter::C,
+            },
+            ScoreGain {
+                id: "email.dmarc.missing",
+                category: Category::Email,
+                severity: Severity::High,
+                host: "example.com".into(),
+                title: "No DMARC record".into(),
+                points: 5,
+                letter: Letter::F,
+            },
         ],
         findings: vec![
             f(
@@ -2113,6 +2141,27 @@ fn audit_baseline_gate_states_its_verdict_in_words() {
         ..fixture_audit()
     };
     assert!(!markdown().format_audit(&none).contains("Gate"));
+}
+
+/// An incomplete audit held at A says why, beside any severity cap.
+#[test]
+fn audit_states_every_cap_on_its_letter() {
+    let plain = seer_core::output::HumanFormatter::new().without_colors();
+    let held = AuditReport {
+        overall: Some(OverallGrade {
+            score: 97,
+            letter: Letter::A,
+            capped_by: Some(Severity::Medium),
+            capped_incomplete: true,
+        }),
+        ..fixture_audit()
+    };
+    for out in [plain.format_audit(&held), markdown().format_audit(&held)] {
+        assert!(
+            out.contains("capped by a medium finding; held at A: some checks did not finish"),
+            "{out}"
+        );
+    }
 }
 
 snapshot_tests! {
