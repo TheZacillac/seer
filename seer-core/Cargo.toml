@@ -6,7 +6,6 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Core library for Seer domain name utilities"
 readme = "../README.md"
 # The insta snapshot suite (tests/ + its .snap baselines) isn't needed to build

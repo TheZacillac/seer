@@ -6,7 +6,6 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "HTTP server for Seer domain name utilities"
 # Not on crates.io and not shipped by cargo-dist yet. [profile.dist] sets
 # panic = "abort", under which one panicking request would end the process;
