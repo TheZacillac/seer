@@ -8,7 +8,7 @@ semicolon_if_nothing_returned = "warn"
 manual_let_else = "warn"
 
 [workspace.lints.rust]
-unsafe_code = "warn"
+unsafe_code = "forbid"
 unused_qualifications = "warn"
 
 [workspace.package]
