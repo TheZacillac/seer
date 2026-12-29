@@ -10,8 +10,8 @@ use crate::output::{audit_cap, audit_gate, check_coverage, score_gain};
 impl HumanFormatter {
     /// A letter colored by band: A/A+ pass, B–C partial, D and below fail.
     fn letter(&self, letter: Letter) -> String {
-        match letter {
-            Letter::APlus | Letter::A => self.success(letter.as_str()),
+        match letter.base() {
+            Letter::A => self.success(letter.as_str()),
             Letter::B | Letter::C => self.warning(letter.as_str()),
             _ => self.error(letter.as_str()),
         }

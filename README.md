@@ -377,7 +377,10 @@ evidence behind it and a remediation hint:
 Each category starts at 100 and loses 60 / 25 / 10 / 3 points per Critical /
 High / Medium / Low finding, its Low findings at most 10 together; the
 overall score is the weighted average (Email, Web and TLS 20 each, DNS and
-Takeover 15, Registration 10), rounded to the nearest point, and maps to an A+–F letter. Any Critical finding caps the
+Takeover 15, Registration 10), rounded to the nearest point, and maps to a
+letter: A 90–100, B 80–89, C 70–79, D 60–69 and F below 60, each passing
+letter split by its last digit into minus (0–2), plain (3–6) and plus (7–9),
+with 100 an A+. There is no E. `seer headers` uses the same scale. Any Critical finding caps the
 overall grade at F, any High at C and any Medium at A, so A+ means nothing
 worse than Low was found. A check that could not run (timeout, unreachable
 source) is reported as incomplete and is never counted as a failure, but an

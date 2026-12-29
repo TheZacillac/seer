@@ -442,7 +442,7 @@ enum Commands {
     Audit {
         /// Domain to audit
         domain: String,
-        /// Exit 1 when the overall grade is below this (A+, A, B, C, D, E, F)
+        /// Exit 1 when the overall grade is below this (A+, A, A-, B+ … D-, F)
         #[arg(long, value_name = "GRADE")]
         fail_under: Option<seer_core::grade::Letter>,
         /// Compare with the findings accepted in this baseline file: exit 1

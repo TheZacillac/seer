@@ -31,7 +31,8 @@ def test_headers_live_report_shape():
     assert report["domain"] == "example.com"
     assert isinstance(report["score"], int)
     assert 0 <= report["score"] <= 100
-    assert report["grade"] in {"A+", "A", "B", "C", "D", "E", "F"}
+    letters = {"A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "F"}
+    assert report["grade"] in letters
 
     # Every weighted header is graded, present or not.
     graded = {h["header"] for h in report["headers"]}

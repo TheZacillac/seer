@@ -11,7 +11,7 @@ inputs:
     description: Domain to audit (e.g. example.com).
     required: true
   fail-under:
-    description: Fail when the overall grade is below this (A+, A, B, C, D, E, F). Empty for the default gate (no critical finding).
+    description: Fail when the overall grade is below this (A+, A, A-, B+, B, B-, C+, C, C-, D+, D, D-, F). Empty for the default gate (no critical finding).
     required: false
     default: ""
   skip:

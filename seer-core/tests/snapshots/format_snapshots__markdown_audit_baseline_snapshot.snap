@@ -13,11 +13,11 @@ expression: markdown ().format_audit (& fixture_audit_baseline())
 
 | Category | Grade | Checks |
 | --- | --- | --- |
-| Email | C | 6/9 |
-| Web | B | 3/3 |
+| Email | D | 6/9 |
+| Web | C+ | 3/3 |
 | TLS | A+ | 4/4 |
 | DNS | ? | 0/4 |
-| Takeover | E | 1/1 |
+| Takeover | F | 1/1 |
 | Registration | A+ | 1/1 |
 
 ### Biggest wins

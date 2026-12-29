@@ -8,7 +8,8 @@
 //! rounded to the nearest point. Each category also says how many of its
 //! applicable checks ran, so a grade read off one check of nine says so.
 //! Caps apply after the mean: any Critical caps the letter at F, any High
-//! at C, any Medium at A — a takeover or an expired certificate cannot hide
+//! at C, any Medium at A (each the plain letter: a High holds a C+ at C)
+//! — a takeover or an expired certificate cannot hide
 //! behind good scores, and A+ means nothing worse than Low was found. An
 //! audit with an incomplete check is held at A too: A+ is never given for
 //! what was not checked.
@@ -275,7 +276,7 @@ mod tests {
         ];
         let grades = grade_categories(&all_ran(), &findings);
         assert_eq!(grade_of(&grades, Category::Web).score, Some(87));
-        assert_eq!(grade_of(&grades, Category::Web).letter, Some(Letter::A));
+        assert_eq!(grade_of(&grades, Category::Web).letter, Some(Letter::BPlus));
 
         let findings = vec![
             finding(Category::Tls, Severity::Critical),
@@ -397,7 +398,7 @@ mod tests {
         assert!(o.capped_incomplete);
     }
 
-    /// Regression: the mean was truncated, so 94.67 read as 94 (A, not A+).
+    /// Regression: the mean was truncated, so 94.67 read as 94.
     #[test]
     fn the_overall_score_is_rounded_to_the_nearest_point() {
         // Email 97 (weight 20) and Registration 90 (weight 10):
@@ -471,7 +472,7 @@ mod tests {
             .collect();
         let o = overall(&grade_categories(&all_ran(), &findings), &findings, true).unwrap();
         assert_eq!(o.score, 50);
-        assert_eq!(o.letter, Letter::D);
+        assert_eq!(o.letter, Letter::F);
         assert_eq!(o.capped_by, None);
     }
 
