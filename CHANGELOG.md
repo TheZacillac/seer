@@ -11,6 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-29
+
+**Coming from 0.67.0?** 0.68.0 reached crates.io only: its GitHub release
+and Homebrew update never published, so Homebrew, installer and GitHub
+Action users get its changes with this release. The ones to act on:
+
+- **Audit grades change for some domains.** The letter scale is new
+  (A 90–100, B 80–89, C 70–79, D 60–69, F below 60, each passing letter
+  with a minus and a plus, no E), A+ now needs a clean, complete audit, and
+  `--fail-under` compares the exact letter, so `--fail-under B` now fails a
+  B-. Re-check any CI gate or watch-audit history that relies on a grade.
+- The audit shows how much of each category it checked (`Email B (6/9)`)
+  and lists its biggest fixes; a category's Low findings cost at most 10
+  points together.
+- The GitHub Action verifies what it installs (signed build provenance from
+  this release on, the published sha256 before) instead of piping the
+  installer into `sh`.
+
+See the [0.68.0 notes](https://github.com/TheZacillac/seer/blob/main/CHANGELOG.md#0680---2026-12-29)
+for everything in it.
+
 ### Added
 
 - MCP: interactive cards in hosts that support MCP Apps (such as Claude) for more
@@ -3183,7 +3204,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.68.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.69.0...HEAD
+[0.69.0]: https://github.com/TheZacillac/seer/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/TheZacillac/seer/compare/v0.67.0...v0.68.0
 [0.67.0]: https://github.com/TheZacillac/seer/compare/v0.66.0...v0.67.0
 [0.66.0]: https://github.com/TheZacillac/seer/compare/v0.65.0...v0.66.0
