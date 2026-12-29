@@ -354,15 +354,21 @@ enum ScriptControl {
 const PERMISSIVE_SCRIPT_SCHEMES: [&str; 3] = ["http:", "https:", "data:"];
 
 /// True for a host source that names any host: `*`, alone or with an
-/// `http`/`https` scheme, a port or a path (CSP3 §6.7.2.8). `*.example.com`
-/// is not one.
+/// `http`/`https` scheme, a port or a path (CSP3 §6.7.2.8), or a wildcard
+/// directly under a public suffix (`*.com`, `*.co.uk`), which lets in every
+/// site registered there. `*.example.com` is not one.
 fn is_any_host(source: &str) -> bool {
     let host_part = match source.split_once("://") {
         Some(("http" | "https", rest)) => rest,
         Some(_) => return false,
         None => source,
     };
-    host_part.split([':', '/']).next() == Some("*")
+    let host = host_part.split([':', '/']).next().unwrap_or_default();
+    host == "*"
+        || host.strip_prefix("*.").is_some_and(|suffix| {
+            crate::psl::registrable_domain(&suffix.trim_end_matches('.').to_ascii_lowercase())
+                .is_none()
+        })
 }
 
 fn script_control(policy: &CspPolicy) -> ScriptControl {
@@ -1112,14 +1118,16 @@ mod tests {
             assert_eq!(verdict, HeaderVerdict::Weak, "{policy}");
             assert!(note.is_some(), "{policy}");
         }
-        // A host source whose host is `*` is any origin too, whatever scheme,
-        // port or path is written around it.
+        // A host source whose host is `*`, or a wildcard straight under a
+        // public suffix, is any origin too, whatever is written around it.
         for source in [
             "https://*",
             "http://*",
             "*:443",
             "https://*:*",
             "https://*/js/",
+            "https://*.com",
+            "*.co.uk",
         ] {
             let policy = format!("script-src 'self' {source}");
             assert_eq!(

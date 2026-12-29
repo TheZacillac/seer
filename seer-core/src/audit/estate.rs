@@ -237,10 +237,9 @@ enum Liveness {
 /// The three lookups go out together: most CT names are dead, and asking
 /// one after another cost a dead name three round trips.
 async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
-    let (a, aaaa, cname) = tokio::join!(
+    let (a, aaaa) = tokio::join!(
         dns.resolve(host, RecordType::A, None),
         dns.resolve(host, RecordType::AAAA, None),
-        dns.resolve(host, RecordType::CNAME, None),
     );
     let found = |r: &Result<Vec<_>>| r.as_ref().is_ok_and(|records| !records.is_empty());
     if found(&a) || found(&aaaa) {
@@ -250,7 +249,9 @@ async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
     if a.is_err() || aaaa.is_err() {
         return Liveness::Unknown;
     }
-    match cname {
+    // Asked only now: most names resolve, and a CNAME query for each would
+    // add a third of the estate's DNS traffic for nothing.
+    match dns.resolve(host, RecordType::CNAME, None).await {
         Ok(records) if !records.is_empty() => Liveness::Dangling,
         Ok(_) => Liveness::Dead,
         Err(_) => Liveness::Unknown,
@@ -361,6 +362,28 @@ mod tests {
         ] {
             assert_eq!(liveness(&dns, host).await, expected, "{host}");
         }
+    }
+
+    /// A host that resolves costs its two address queries, not a CNAME
+    /// query as well.
+    #[tokio::test]
+    async fn a_live_host_is_not_asked_for_its_cname() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let cname_queries = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&cname_queries);
+        let port = spawn_mock_dns_fn(move |_, qtype| match qtype {
+            WireType::A => MockReply::Answer(vec![RData::A(A::new(192, 0, 2, 1))]),
+            WireType::CNAME => {
+                counter.fetch_add(1, Ordering::SeqCst);
+                MockReply::NoData
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+        let dns = mock_dns_resolver_default(port);
+        assert_eq!(liveness(&dns, "live.example.com").await, Liveness::Resolves);
+        assert_eq!(cname_queries.load(Ordering::SeqCst), 0);
     }
 
     fn summary(host: &str, grade: Option<Letter>, findings: &[(&str, Severity)]) -> AuditSummary {
