@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer comparison</title>
+<!--
+  MCP Apps view for seer_diff (ui://seer/diff.html): the two domains side by
+  side, registration, DNS and certificate, with the rows that differ marked.
+  Shared pieces come from _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.wrap { overflow-x: auto; margin-top: 12px; }
+table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-border-secondary); vertical-align: top; overflow-wrap: anywhere; }
+thead th { font-size: 15px; font-weight: 650; }
+th.label, td.label { width: 9em; color: var(--color-text-secondary); font-weight: 400; }
+tr.group th { padding-top: 14px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-tertiary); }
+tr.differs td:not(.label) { background: color-mix(in srgb, var(--color-text-warning) 9%, transparent); }
+tr.differs td.label::after { content: " ≠"; color: var(--color-text-warning); font-weight: 700; }
+.list { font-family: var(--font-mono); font-size: 12.5px; }
+.only { color: var(--color-text-warning); font-weight: 600; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+// Section -> [field, label, kind] in display order. A field Seer adds later
+// still shows, under its own name, after these.
+const LAYOUT = [
+  ["registration", "Registration", [["registrar", "Registrar"], ["organization", "Organization"], ["created", "Created", "date"], ["expires", "Expires", "date"]]],
+  ["dns", "DNS", [["resolves", "Resolves", "bool"], ["a_records", "Addresses", "list"], ["nameservers", "Nameservers", "list"]]],
+  ["ssl", "Certificate", [["is_valid", "Trusted", "bool"], ["issuer", "Issuer"], ["valid_until", "Valid until", "date"], ["days_remaining", "Days left", "days"]]],
+];
+
+function same(a, b) {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const x = a.map(line).sort(), y = b.map(line).sort();
+    return x.length === y.length && x.every((v, i) => v === y[i]);
+  }
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function cell(value, kind, other) {
+  if (value === null || value === undefined || (Array.isArray(value) && !value.length)) return el("span", { class: "dim" }, "–");
+  if (kind === "bool" || typeof value === "boolean") return chip(value ? "Yes" : "No", value ? "success" : "danger");
+  if (kind === "days" && typeof value === "number") return el("span", { class: `tone ${expiryTone(value, 14)}` }, String(value));
+  if (kind === "date") return day(value) || line(value);
+  if (Array.isArray(value)) {
+    // Names only one side has are marked.
+    const theirs = new Set((Array.isArray(other) ? other : []).map((v) => line(v).toLowerCase()));
+    return el("div", { class: "list" }, value.map(line).sort().map((v) =>
+      el("div", { class: theirs.has(v.toLowerCase()) ? "" : "only" }, v)));
+  }
+  return line(value);
+}
+
+function draw(p) {
+  const rows = [];
+  for (const [key, title, fields] of LAYOUT) {
+    const section = isObject(p[key]) ? p[key] : {};
+    const known = new Set(fields.map((f) => f[0]));
+    const all = fields.concat(Object.keys(section).filter((k) => !known.has(k)).map((k) => [k, capitalize(k.replace(/_/g, " "))]));
+    rows.push(el("tr", { class: "group" }, el("th", { colSpan: 3 }, title)));
+    for (const [field, label, kind] of all) {
+      const pair = Array.isArray(section[field]) ? section[field] : [null, null];
+      const [a, b] = pair;
+      rows.push(el("tr", { class: same(a, b) ? "" : "differs" },
+        el("td", { class: "label" }, label),
+        el("td", {}, cell(a, kind, b)),
+        el("td", {}, cell(b, kind, a))));
+    }
+  }
+  const differing = rows.filter((r) => r.className === "differs").length;
+  const errors = lines(p.errors);
+  return [
+    el("header", {},
+      el("h1", {}, `${line(p.domain_a)} vs ${line(p.domain_b)}`),
+      el("p", { class: "summary" }, differing ? `${plural(differing, "field differs", "fields differ")}, marked ≠` : "Every compared field matches")),
+    errors.length ? el("section", { class: "section" }, el("ul", { class: "notes" }, errors.map((e) => el("li", { class: "tone danger" }, e)))) : null,
+    el("div", { class: "wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", { class: "label" }, ""), el("th", {}, line(p.domain_a)), el("th", {}, line(p.domain_b)))),
+      el("tbody", {}, rows))),
+  ];
+}
+
+card({
+  name: "seer-diff",
+  accepts: (p) => isObject(p) && typeof p.domain_a === "string" && typeof p.domain_b === "string",
+  draw,
+  waiting: (args) => argument(args, "domain_a") && argument(args, "domain_b")
+    ? `Comparing ${argument(args, "domain_a")} and ${argument(args, "domain_b")}…` : "Waiting for the comparison…",
+  failed: "The comparison failed.",
+});
+</script>
+</body>
+</html>

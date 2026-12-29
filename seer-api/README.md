@@ -356,29 +356,36 @@ data, and which tool fits which question.
 ### Interactive views (MCP Apps)
 
 Hosts that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps)
-(the `io.modelcontextprotocol/ui` extension) show `seer_audit` as an
-interactive report card instead of plain text:
+(the `io.modelcontextprotocol/ui` extension) show these tools' results as
+interactive cards instead of plain text:
 
-- the overall grade and each category's grade, plotted on Seer's letter
-  bands, with the score and any cap a finding put on the grade;
-- findings you can filter by category (click a row) and severity, each
-  opening to its evidence, fix and finding id;
-- **Ask about this**, which puts a question about the finding in the chat;
-- **Run again**, which re-runs the audit with the same options;
-- the checks that could not run or do not apply, with the reason.
+| View | Tools | Shows |
+|------|-------|-------|
+| `ui://seer/audit.html` | `seer_audit` | Overall and per-category grades on Seer's letter bands, findings filterable by category and severity (each with evidence, fix and id), **Ask about this**, **Run again**, and the checks that could not run |
+| `ui://seer/registration.html` | `seer_lookup`, `seer_info`, `seer_whois`, `seer_rdap_domain` | Registrar, a registered-to-expiry timeline with days left, status codes, DNSSEC, abuse contact and nameservers |
+| `ui://seer/posture.html` | `seer_posture` | A verdict tile for each of SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE, the DMARC policy, SPF lookups against the limit of ten, mail servers and Seer's notes |
+| `ui://seer/certificate.html` | `seer_ssl` | Trust and name match, days left, warnings, TLS 1.0/1.1 and weak ciphers, the chain up to its root, covered names and CAA |
+| `ui://seer/status.html` | `seer_status` | HTTP status and page title, days left on the certificate and the registration, and what the name resolves to |
+| `ui://seer/propagation.html` | `seer_propagation` | One tile per resolver, grouped by region and coloured by the answer it gave |
+| `ui://seer/trace.html` | `seer_dns_trace` | Each step from the root to the zone that answers |
+| `ui://seer/delegation.html` | `seer_delegation` | Each nameserver: listed by the parent, by the zone, its probe result and addresses |
+| `ui://seer/diff.html` | `seer_diff` | The two domains side by side, with differing fields marked |
+| `ui://seer/bulk.html` | every `seer_bulk_*` tool | One row per domain, columns chosen by the operation, sortable and filterable |
 
-The tool's `_meta.ui.resourceUri` names the view, `ui://seer/audit.html`.
-The host fetches it with `resources/list` / `resources/read`. The page is
-one self-contained HTML file (`seer_api/mcp/ui/`) that loads nothing from
+Each tool's `_meta.ui.resourceUri` names its view; the host fetches it with
+`resources/list` / `resources/read`. Each page is served as one
+self-contained HTML file (`seer_api/mcp/ui/`, with the pieces every view
+shares pasted in from `_common.css` and `_common.js`) that loads nothing from
 outside, so the host's default content-security policy covers it. It reads
-the same text result every client gets. Report text reaches the page as
-plain text only, never as HTML. The question **Ask about this** sends holds
-only the finding id and the domain and host names, never text from the
-report. Hosts without MCP Apps ignore the metadata and show the text result
-as before. Both transports serve the view. The server lists the extension
-under `capabilities.extensions` on protocol 2026-07-28; earlier protocol
-versions have no such field, and their hosts find the view through the
-tool's `_meta`.
+the same text result every client gets. Remote text reaches the page as
+plain text only, never as HTML. Only the audit card talks back: the question
+**Ask about this** sends holds only the finding id and the domain and host
+names, never text from the report, and **Run again** repeats the call with
+the same options. Hosts without MCP Apps ignore the metadata and show the
+text result as before. Both transports serve the views. The server lists the
+extension under `capabilities.extensions` on protocol 2026-07-28; earlier
+protocol versions have no such field, and their hosts find the views through
+the tools' `_meta`.
 
 ### Claude Desktop Integration
 

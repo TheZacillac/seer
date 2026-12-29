@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 import unicodedata
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,6 +24,7 @@ from seer_api.mcp import server
 
 _SSE_HEADERS = {"Accept": "application/json, text/event-stream"}
 _AUDIT_VIEW = "ui://seer/audit.html"
+_UI_DIR = Path(server.__file__).parent / "ui"
 
 
 def _tools() -> dict:
@@ -32,17 +34,39 @@ def _tools() -> dict:
 # --- Tool metadata ------------------------------------------------------------
 
 
-def test_audit_tool_points_at_its_view():
-    meta = _tools()["seer_audit"].meta
-    assert meta["ui"] == {"resourceUri": _AUDIT_VIEW}
+# Which view each tool shows its result in. Every other tool has none.
+_BOUND = {
+    "seer_audit": _AUDIT_VIEW,
+    "seer_lookup": "ui://seer/registration.html",
+    "seer_info": "ui://seer/registration.html",
+    "seer_whois": "ui://seer/registration.html",
+    "seer_rdap_domain": "ui://seer/registration.html",
+    "seer_posture": "ui://seer/posture.html",
+    "seer_ssl": "ui://seer/certificate.html",
+    "seer_status": "ui://seer/status.html",
+    "seer_propagation": "ui://seer/propagation.html",
+    "seer_dns_trace": "ui://seer/trace.html",
+    "seer_delegation": "ui://seer/delegation.html",
+    "seer_diff": "ui://seer/diff.html",
+    **{
+        f"seer_bulk_{op}": "ui://seer/bulk.html"
+        for op in ("lookup", "whois", "dig", "status", "propagation", "info", "ssl", "availability")
+    },
+}
+
+
+@pytest.mark.parametrize("name", sorted(_BOUND))
+def test_tool_points_at_its_view(name):
+    meta = _tools()[name].meta
+    assert meta["ui"] == {"resourceUri": _BOUND[name]}
     # The flat key the spec deprecates, still read by hosts that predate
     # `_meta.ui`; the reference SDK sends both.
-    assert meta["ui/resourceUri"] == _AUDIT_VIEW
+    assert meta["ui/resourceUri"] == _BOUND[name]
 
 
 def test_tools_without_a_view_carry_no_meta():
     for name, tool in _tools().items():
-        if name != "seer_audit":
+        if name not in _BOUND:
             assert tool.meta is None, name
 
 
@@ -68,10 +92,11 @@ def test_resources_list_names_every_view():
         assert r.name and r.description
 
 
-def test_resources_read_serves_the_view():
-    result = asyncio.run(server.read_ui_resource(_AUDIT_VIEW))
+@pytest.mark.parametrize("uri", list(server._UI_RESOURCES))
+def test_resources_read_serves_the_view(uri):
+    result = asyncio.run(server.read_ui_resource(uri))
     (content,) = result.contents
-    assert str(content.uri) == _AUDIT_VIEW
+    assert str(content.uri) == uri
     assert content.mime_type == "text/html;profile=mcp-app"
     assert content.text.lstrip().lower().startswith("<!doctype html>")
     # No `csp` key: the host applies the spec's restrictive default
@@ -103,9 +128,30 @@ def test_server_advertises_the_apps_extension():
 # --- The view's HTML ----------------------------------------------------------
 
 
+@pytest.fixture(scope="module", params=list(server._UI_RESOURCES))
+def view_html(request) -> str:
+    return asyncio.run(server.read_ui_resource(request.param)).contents[0].text
+
+
 @pytest.fixture(scope="module")
 def audit_html() -> str:
     return asyncio.run(server.read_ui_resource(_AUDIT_VIEW)).contents[0].text
+
+
+def test_every_view_file_holds_each_shared_marker_once():
+    # The server pastes _common.css / _common.js in place of these, so every
+    # view gets the one copy of the safe-text helpers and the host code.
+    for view in server._UI_RESOURCES.values():
+        source = (_UI_DIR / view.file).read_text(encoding="utf-8")
+        for marker in server._UI_SHARED:
+            assert source.count(marker) == 1, (view.file, marker)
+
+
+def test_served_views_carry_the_shared_code(view_html):
+    for marker in server._UI_SHARED:
+        assert marker not in view_html
+    assert "function line(" in view_html
+    assert view_html.count("function line(") == 1
 
 
 @pytest.mark.parametrize(
@@ -121,26 +167,26 @@ def audit_html() -> str:
         "srcdoc",
     ],
 )
-def test_view_never_parses_remote_text_as_html(audit_html, sink):
+def test_view_never_parses_remote_text_as_html(view_html, sink):
     # Every finding, evidence and reason string came from a registry, DNS
     # answer or web server: the view builds nodes and sets textContent only.
-    assert sink not in audit_html
+    assert sink not in view_html
 
 
-def test_view_source_has_no_invisible_characters(audit_html):
+def test_view_source_has_no_invisible_characters(view_html):
     # Bidi overrides, zero-width and other format characters are written as
     # \u escapes: raw, they reorder the source in editors and can be
     # stripped by tools without anyone noticing.
     hidden = sorted(
-        {f"U+{ord(c):04X}" for c in audit_html if unicodedata.category(c) in ("Cf", "Zl", "Zp")}
+        {f"U+{ord(c):04X}" for c in view_html if unicodedata.category(c) in ("Cf", "Zl", "Zp")}
     )
     assert hidden == []
 
 
-def test_view_strips_every_bidi_and_invisible_format_character(audit_html):
+def test_view_strips_every_bidi_and_invisible_format_character(view_html):
     # The UNSAFE class must cover the bidi marks, embeddings, overrides and
     # isolates, and the zero-width and invisible-operator characters.
-    unsafe = re.search(r"const UNSAFE = /\[(.*?)\]/g;", audit_html).group(1)
+    unsafe = re.search(r"const UNSAFE = /\[(.*?)\]/g;", view_html).group(1)
     for needed in (
         r"\u061c",
         r"\u200b-\u200f",
@@ -152,28 +198,28 @@ def test_view_strips_every_bidi_and_invisible_format_character(audit_html):
         assert needed in unsafe, needed
 
 
-def test_view_loads_nothing_from_outside(audit_html):
+def test_view_loads_nothing_from_outside(view_html):
     # Self-contained: the host's default CSP blocks every outside origin, and
     # a page that needed one would break in strict hosts.
-    assert not re.search(r"<script[^>]*\bsrc=", audit_html, re.I)
-    assert not re.search(r"<link\b", audit_html, re.I)
-    assert not re.search(r"\b(?:src|href)\s*=\s*[\"']?(?:https?:)?//", audit_html, re.I)
-    assert "@import" not in audit_html
-    assert "fetch(" not in audit_html
-    assert "XMLHttpRequest" not in audit_html
+    assert not re.search(r"<script[^>]*\bsrc=", view_html, re.I)
+    assert not re.search(r"<link\b", view_html, re.I)
+    assert not re.search(r"\b(?:src|href)\s*=\s*[\"']?(?:https?:)?//", view_html, re.I)
+    assert "@import" not in view_html
+    assert "fetch(" not in view_html
+    assert "XMLHttpRequest" not in view_html
 
 
-def test_view_only_trusts_messages_from_its_host(audit_html):
-    assert "event.source !== window.parent" in audit_html
+def test_view_only_trusts_messages_from_its_host(view_html):
+    assert "event.source !== window.parent" in view_html
 
 
-def test_view_reads_the_payload_after_the_preamble(audit_html):
+def test_view_reads_the_payload_after_the_preamble(view_html):
     # The view drops the result's first line (the untrusted-data marker) and
     # parses the rest as JSON; that holds while the marker is one line.
     assert server.UNTRUSTED_PREAMBLE.endswith("\n")
     assert server.UNTRUSTED_PREAMBLE.count("\n") == 1
     assert server.UNTRUSTED_PREAMBLE.startswith("[TOOL RESULT")
-    assert '"[TOOL RESULT"' in audit_html
+    assert '"[TOOL RESULT"' in view_html
 
 
 # --- Over the HTTP transport --------------------------------------------------
@@ -217,7 +263,7 @@ def test_view_is_served_over_http(client):
     )
 
     listed = rpc("resources/list")["result"]["resources"]
-    assert [r["uri"] for r in listed] == [_AUDIT_VIEW]
+    assert [r["uri"] for r in listed] == list(server._UI_RESOURCES)
 
     read = rpc("resources/read", {"uri": _AUDIT_VIEW})["result"]["contents"][0]
     assert read["mimeType"] == "text/html;profile=mcp-app"
@@ -267,3 +313,12 @@ def test_view_asks_the_chat_with_seer_values_only(audit_html):
     assert "finding.title" not in body
     assert "finding.evidence" not in body
     assert "finding.remediation" not in body
+
+
+@pytest.mark.parametrize("uri", [u for u in server._UI_RESOURCES if u != _AUDIT_VIEW])
+def test_read_only_cards_send_nothing_to_the_chat(uri):
+    # Only the audit view asks the chat (with Seer-controlled values, above)
+    # or calls a tool again; the other cards only draw what they were given.
+    html = asyncio.run(server.read_ui_resource(uri)).contents[0].text
+    assert "ui/message" not in html
+    assert '"tools/call"' not in html

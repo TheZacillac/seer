@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP: interactive cards in hosts that support MCP Apps (such as Claude) for more
+  tools, besides the audit's report card. `seer_lookup`, `seer_info`, `seer_whois`
+  and `seer_rdap_domain` show a registration card with an expiry timeline;
+  `seer_posture` an email security card; `seer_ssl` a certificate card; `seer_status`
+  a site status card; `seer_propagation` a grid of resolvers coloured by answer;
+  `seer_dns_trace` a step-by-step ladder; `seer_delegation` a parent-versus-zone
+  nameserver table; `seer_diff` a side-by-side comparison; and every `seer_bulk_*`
+  tool a sortable, filterable results table. Hosts without MCP Apps show the same
+  text result as before.
+
 ### Fixed
 
 - `seer audit`: a CSRF cookie (`XSRF-TOKEN`, `csrftoken`) is no longer told to set

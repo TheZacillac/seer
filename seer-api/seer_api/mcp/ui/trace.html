@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seer DNS trace</title>
+<!--
+  MCP Apps view for seer_dns_trace (ui://seer/trace.html): the walk from the
+  root down to the zone that answers, one step per delegation level, then
+  the answer. Shared pieces come from _common.css / _common.js.
+-->
+<style>
+/* seer:common.css */
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; align-items: center; }
+.steps { list-style: none; margin: 14px 0 0; padding: 0; }
+.steps > li { position: relative; padding: 0 0 14px 30px; }
+.steps > li::before {
+  content: attr(data-n); position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--tone); color: var(--color-background-primary); font-size: 11px; font-weight: 700;
+  display: grid; place-items: center;
+}
+.steps > li:not(:last-child)::after {
+  content: ""; position: absolute; left: 9px; top: 22px; bottom: 2px; border-left: 2px solid var(--color-border-primary);
+}
+.zone { font-weight: 650; font-family: var(--font-mono); }
+.who { color: var(--color-text-secondary); font-size: var(--font-text-sm-size); }
+.next { margin-top: 2px; font-size: var(--font-text-sm-size); }
+.answers { margin: 4px 0 0; }
+.answers li { font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"></main>
+<script>
+"use strict";
+// seer:common.js
+
+function answers(list) {
+  return el("ul", { class: "plain answers" }, list.map((r) =>
+    el("li", {}, `${line(r?.name)}  ${line(r?.record_type)}  ${recordText(r)}`, typeof r?.ttl === "number" ? el("span", { class: "dim" }, `  ttl ${r.ttl}`) : null)));
+}
+
+function step(h, i) {
+  const status = line(h?.status);
+  const ok = status === "NOERROR";
+  const refs = lines(h?.referral);
+  const got = Array.isArray(h?.answers) ? h.answers : [];
+  const failedServers = lines(h?.failed_servers);
+  let next;
+  if (refs.length) next = el("div", { class: "next" }, "Refers to ", el("span", { class: "zone" }, line(h.referral_zone) || "?"),
+    el("span", { class: "dim" }, ` · ${plural(refs.length, "nameserver", "nameservers")}: ${refs.slice(0, 4).join(", ")}${refs.length > 4 ? "…" : ""}`));
+  else if (got.length) next = [el("div", { class: "next" }, h.authoritative ? chip("Authoritative answer", "success") : chip("Answer (not authoritative)", "warning")), answers(got)];
+  else next = el("div", { class: "next" }, chip(status || "No answer", ok ? "muted" : "danger"));
+  return el("li", { class: ok ? (got.length ? "success" : "info") : "danger", "data-n": String(i + 1) },
+    el("div", { class: "zone" }, line(h?.zone) || "?"),
+    el("div", { class: "who" }, [line(h?.server), line(h?.address), typeof h?.query_time_ms === "number" ? `${h.query_time_ms} ms` : "", ok ? "" : status].filter(Boolean).join(" · ")),
+    next,
+    failedServers.length ? el("div", { class: "who tone warning" }, `Did not answer: ${failedServers.join(", ")}`) : null);
+}
+
+function draw(p) {
+  const hops = Array.isArray(p.hops) ? p.hops : [];
+  const status = line(p.status);
+  const ok = status === "NOERROR" && !p.error;
+  return [
+    el("header", { class: "head" },
+      el("h1", {}, `${line(p.name)} `, el("span", { class: "dim" }, line(p.record_type))),
+      chip(p.error ? "Stopped early" : status || "No answer", ok ? "success" : "danger")),
+    el("p", { class: "summary" }, `${plural(hops.length, "step", "steps")} from the root`),
+    p.error ? el("p", { class: "notice", role: "alert" }, line(p.error)) : null,
+    el("ol", { class: "steps" }, hops.map(step)),
+  ];
+}
+
+card({
+  name: "seer-trace",
+  accepts: (p) => isObject(p) && Array.isArray(p.hops),
+  draw,
+  waiting: (args) => argument(args, "domain") ? `Tracing ${argument(args, "domain")} from the root…` : "Waiting for the trace…",
+  failed: "The trace failed.",
+});
+</script>
+</body>
+</html>
