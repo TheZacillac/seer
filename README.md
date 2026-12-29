@@ -766,7 +766,7 @@ if cert := status.get("certificate"):
 
 ```toml
 [dependencies]
-seer-core = "0.66"
+seer-core = "0.67"
 tokio = { version = "1", features = ["full"] }
 ```
 

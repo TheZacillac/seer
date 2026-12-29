@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-29
+
 ### Added
 - **A Claude Code skill for the CLI.** `.claude/skills/seer/SKILL.md` maps
   questions to commands, shows how to get JSON or single fields, and lists
@@ -3089,7 +3091,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.66.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.67.0...HEAD
+[0.67.0]: https://github.com/TheZacillac/seer/compare/v0.66.0...v0.67.0
 [0.66.0]: https://github.com/TheZacillac/seer/compare/v0.65.0...v0.66.0
 [0.65.0]: https://github.com/TheZacillac/seer/compare/v0.64.0...v0.65.0
 [0.64.0]: https://github.com/TheZacillac/seer/compare/v0.63.0...v0.64.0
