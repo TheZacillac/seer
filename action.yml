@@ -96,7 +96,8 @@ runs:
         curl --proto '=https' --tlsv1.2 -fLsS -o "$archive" "$base/$archive"
         # First release with build attestations.
         if [ "$(printf '%s\n' v0.68.0 "$SEER_VERSION" | sort -V | head -n1)" = v0.68.0 ]; then
-          gh attestation verify "$archive" --repo "$repo"
+          gh attestation verify "$archive" --repo "$repo" \
+            --signer-workflow "$repo/.github/workflows/release.yml"
         else
           echo "::warning::$SEER_VERSION predates signed release provenance; checking its sha256 only"
           curl --proto '=https' --tlsv1.2 -fLsS -o "$archive.sha256" "$base/$archive.sha256"
