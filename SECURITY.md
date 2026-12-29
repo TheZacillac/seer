@@ -28,7 +28,8 @@ domain are ordinary bugs: open an issue for those.
 
 ## Verifying a release
 
-From v0.68.0, every release artifact carries signed build provenance:
+From v0.69.0, every release artifact on GitHub carries signed build provenance
+(v0.68.0 was published to crates.io only):
 
 ```bash
 gh attestation verify seer-cli-x86_64-unknown-linux-gnu.tar.xz --repo TheZacillac/seer

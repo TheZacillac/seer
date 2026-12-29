@@ -27,6 +27,14 @@ targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-da
 # Windows release build (see the file for the history).
 github-build-setup = "../build-setup.yml"
 
+# Runners for the build jobs. dist's default for Apple Silicon, macos-15, got
+# no hosted runner for the 0.68.0 release (three tries, 15 minutes each) after
+# stalling on 0.65.0 and 0.67.0, while CI's macos-latest jobs ran. If this
+# pool stalls too, cross-build on the Intel pool instead:
+# { runner = "macos-15-intel", host = "x86_64-apple-darwin" }.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-latest"
+
 # Override the GitHub Action refs dist bakes into `release.yml`. dist 0.33.1
 # still defaults `actions/checkout` to `v6`, while every hand-written workflow
 # (ci.yml, publish.yml) is on `v7` — so Dependabot repeatedly opened a
