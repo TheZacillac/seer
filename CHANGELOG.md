@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-29
+
+**Audit grades change for some domains.** The letter scale is new (ten-point
+bands with plus and minus, no E), A+ now needs a clean, complete audit, and
+`--fail-under` compares the exact letter, so `--fail-under B` now fails a
+B-. Re-check any CI gate or watch-audit history that relies on a grade.
+
 ### Added
 - **The audit shows how much it checked.** Each category carries
   `checks_ran` and `checks_total` (checks that ran of those that applied),
@@ -3149,7 +3156,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.67.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.68.0...HEAD
+[0.68.0]: https://github.com/TheZacillac/seer/compare/v0.67.0...v0.68.0
 [0.67.0]: https://github.com/TheZacillac/seer/compare/v0.66.0...v0.67.0
 [0.66.0]: https://github.com/TheZacillac/seer/compare/v0.65.0...v0.66.0
 [0.65.0]: https://github.com/TheZacillac/seer/compare/v0.64.0...v0.65.0
