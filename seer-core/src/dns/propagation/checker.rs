@@ -134,14 +134,13 @@ impl PropagationChecker {
         // passes through instead of being mangled as `host:port`.
         let domain = crate::dns::names::prepare_query(domain, record_type)?;
 
-        // An SRV query needs a `_service._proto.name` query name. A bare domain
-        // is a deterministic input error: without this guard it fails identically
-        // on every server, and the aggregate result (0% / all
+        // A bad wire name (a bare-domain SRV query, or a bad `_service`
+        // label) is a deterministic input error: without this guard it fails
+        // identically on every server, and the aggregate result (0% / all
         // unreachable) is indistinguishable from a real network-wide outage.
-        // Reject it once, up front, before any fan-out.
-        if record_type == RecordType::SRV && crate::dns::names::parse_srv_query(&domain).is_none() {
-            return Err(crate::dns::names::srv_format_error());
-        }
+        // Reject it once, up front, before any fan-out — the check every
+        // per-server query runs.
+        crate::dns::names::wire_query_name(&domain, record_type)?;
 
         debug!(servers = self.servers.len(), "Starting propagation check");
 
@@ -509,6 +508,15 @@ mod tests {
             .check("example.com", RecordType::SRV)
             .await
             .expect_err("bare-domain SRV must be rejected as an input error");
+        assert!(
+            matches!(err, SeerError::InvalidInput(_)),
+            "expected InvalidInput, got: {err:?}"
+        );
+        // Right shape, bad service label: still one input error, not 0%.
+        let err = checker
+            .check("_my_svc._tcp.example.com", RecordType::SRV)
+            .await
+            .expect_err("a bad SRV service label must be rejected as an input error");
         assert!(
             matches!(err, SeerError::InvalidInput(_)),
             "expected InvalidInput, got: {err:?}"
