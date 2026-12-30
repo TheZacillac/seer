@@ -68,8 +68,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [--changes-only]`), reading words by shape and in any order the way `dig`
   and `follow` take them. → no longer pastes a usage hint into the line; it
   still finishes a word.
+- **One "expiring soon" edge.** A certificate or registration is expiring
+  soon with fewer than 30 days left, everywhere. `ssl`, `info` and
+  `portfolio` used to count exactly 30 days as expiring soon while
+  `status`, the watchlist and the audit did not, so `portfolio` exited 1
+  where `status` exited 0. Portfolio's buckets are now fewer than 30, 30–59
+  and 60–89 days. The TUI watch lens colors days left as the human output
+  does (red under 30, yellow under 90).
+- **The audit fetches the home page once** for `web.headers` and
+  `web.content`, and sends one wildcard probe for `dns.wildcard` and
+  `dns.guess`.
+- seer-api: `SEER_DOCS_ENABLED`, `SEER_METRICS_ENABLED`, `SEER_RELOAD` and
+  `SEER_TRUST_PROXY` all take `1`, `true`, `yes` or `on`, with spaces
+  ignored (`on` used to work for `SEER_TRUST_PROXY` only).
 
 ### Fixed
+- **Minus and plus grades keep their color.** `seer headers` and the TUI
+  colored a header grade such as `A-` or `B+` red, like an F; they now use
+  the letter's band, as the audit does.
+- **TUI `:compare` takes the CLI grammar**, so
+  `compare example.com @8.8.8.8 1.1.1.1` (one server with `@`, one without)
+  works there too.
 - **`delegation` says why no parent server answered.** When every parent-zone
   server failed, the error now lists each one's reason (no reply, REFUSED, a
   blocked address), so a network that blocks direct DNS is told apart from a
