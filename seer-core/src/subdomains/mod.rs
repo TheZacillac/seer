@@ -34,7 +34,7 @@ pub use classify::{
 pub use issuance::{Issuance, IssuanceReport};
 
 use crate::error::{Result, SeerError};
-use sources::{PaginationSpec, Source};
+use sources::{Fetch, PaginationSpec, Source};
 
 /// Result of subdomain enumeration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,12 +130,12 @@ async fn enumerate_with_sources(
             timeout,
             deadline: Instant::now() + timeout * SOURCE_BUDGET_TIMEOUTS,
         };
-        let fetched = match &src.paginate {
-            Some(spec) => fetch_paginated(domain, &src.base, spec, budget).await,
-            None => {
-                let url = (src.build_url)(&src.base, domain);
+        let fetched = match &src.fetch {
+            Fetch::Paged(spec) => fetch_paginated(domain, &src.base, spec, budget).await,
+            Fetch::Single { build_url, parse } => {
+                let url = build_url(&src.base, domain);
                 match http::fetch_with_retry(&url, budget).await {
-                    Ok(body) => (src.parse)(&body).map(|names| (names, false)),
+                    Ok(body) => parse(&body).map(|names| (names, false)),
                     Err(e) => Err(e),
                 }
             }
@@ -346,16 +346,18 @@ mod tests {
             Source {
                 name: "primary",
                 base: primary.uri(),
-                build_url: |b, d| format!("{}/?q={}", b, d),
-                parse: sources::parse_crtsh,
-                paginate: None,
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?q={}", b, d),
+                    parse: sources::parse_crtsh,
+                },
             },
             Source {
                 name: "fallback",
                 base: fallback.uri(),
-                build_url: |b, d| format!("{}/?domain={}", b, d),
-                parse: sources::parse_certspotter,
-                paginate: None,
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?domain={}", b, d),
+                    parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
+                },
             },
         ];
 
@@ -379,9 +381,10 @@ mod tests {
         let srcs = vec![Source {
             name: "only",
             base: down.uri(),
-            build_url: |b, d| format!("{}/?q={}", b, d),
-            parse: sources::parse_crtsh,
-            paginate: None,
+            fetch: Fetch::Single {
+                build_url: |b, d| format!("{}/?q={}", b, d),
+                parse: sources::parse_crtsh,
+            },
         }];
 
         let err = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT).await;
@@ -426,9 +429,7 @@ mod tests {
         let srcs = vec![Source {
             name: "paged",
             base: server.uri(),
-            build_url: |b, d| format!("{}/?domain={}", b, d),
-            parse: sources::parse_certspotter,
-            paginate: Some(PaginationSpec {
+            fetch: Fetch::Paged(PaginationSpec {
                 url_after: |base, domain, after| {
                     let mut url = format!("{}/v1/issuances?domain={}", base, domain);
                     if let Some(c) = after {
@@ -457,9 +458,7 @@ mod tests {
         Source {
             name: "paged",
             base,
-            build_url: |b, d| format!("{}/?domain={}", b, d),
-            parse: sources::parse_certspotter,
-            paginate: Some(PaginationSpec {
+            fetch: Fetch::Paged(PaginationSpec {
                 url_after: |base, domain, after| match after {
                     Some(c) => format!("{base}/v1/issuances?domain={domain}&after={c}"),
                     None => format!("{base}/v1/issuances?domain={domain}"),
@@ -535,16 +534,18 @@ mod tests {
             Source {
                 name: "hanging",
                 base: hanging.uri(),
-                build_url: |b, d| format!("{}/?q={}", b, d),
-                parse: sources::parse_crtsh,
-                paginate: None,
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?q={}", b, d),
+                    parse: sources::parse_crtsh,
+                },
             },
             Source {
                 name: "fallback",
                 base: fallback.uri(),
-                build_url: |b, d| format!("{}/?domain={}", b, d),
-                parse: sources::parse_certspotter,
-                paginate: None,
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?domain={}", b, d),
+                    parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
+                },
             },
         ];
         let timeout = Duration::from_millis(200);

@@ -167,9 +167,10 @@ pub(crate) struct Traced<T> {
 pub(crate) struct GuardedFetcher {
     timeout: Duration,
     max_body: usize,
-    /// When true, skips SSRF validation/pinning so tests can target a
-    /// 127.0.0.1 wiremock fixture. Not settable outside `#[cfg(test)]` builds
-    /// — production fetches always validate and pin every hop.
+    /// When true, skips SSRF validation/pinning for a loopback IP literal
+    /// only, so tests can target a 127.0.0.1 wiremock fixture while every
+    /// other hop is still guarded. Not settable outside `#[cfg(test)]`
+    /// builds — production fetches always validate and pin every hop.
     allow_private: bool,
     /// When false, a redirect is the final response instead of a hop to
     /// follow (MTA-STS: RFC 8461 §3.3 forbids following one).
@@ -215,11 +216,22 @@ impl GuardedFetcher {
         self
     }
 
-    /// Test-only: allow fetches against loopback/private addresses.
+    /// Test-only: allow fetches against a loopback IP literal (any port).
     #[cfg(test)]
     pub fn allowing_private_hosts(mut self) -> Self {
         self.allow_private = true;
         self
+    }
+
+    /// Whether this hop skips the SSRF guard: only for a test fetcher, and
+    /// only for a loopback IP literal (the wiremock fixture).
+    fn skips_guard(&self, url: &Url) -> bool {
+        self.allow_private
+            && match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            }
     }
 
     /// GETs `url`, following up to [`MAX_REDIRECTS`] hops with the guard
@@ -352,7 +364,7 @@ impl GuardedFetcher {
             let mut builder =
                 crate::net::client_builder(remaining).user_agent(crate::net::USER_AGENT);
 
-            if !self.allow_private {
+            if !self.skips_guard(&url) {
                 let addrs = crate::net::validate_http_url(&url)
                     .await
                     .map_err(SendError::Other)?;
@@ -647,6 +659,34 @@ mod tests {
             "got {}",
             resp.head.final_url
         );
+    }
+
+    /// Every redirect hop is guarded, not only the first: a fixture that
+    /// redirects to the metadata address is refused at that hop, and nothing
+    /// is requested from it.
+    #[tokio::test]
+    async fn a_redirect_to_a_private_address_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/start"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://169.254.169.254/latest/meta-data"),
+            )
+            .mount(&server)
+            .await;
+
+        let traced = GuardedFetcher::new()
+            .allowing_private_hosts()
+            .get_traced(&format!("{}/start", server.uri()))
+            .await;
+
+        match &traced.result {
+            Err(SendError::Other(e)) => assert!(e.to_string().contains("reserved address"), "{e}"),
+            other => panic!("{:?}", other.as_ref().map(|r| r.head.status)),
+        }
+        assert_eq!(traced.chain.len(), 2, "{:?}", traced.chain);
+        assert!(traced.chain[1].starts_with("http://169.254.169.254/"));
     }
 
     #[tokio::test]

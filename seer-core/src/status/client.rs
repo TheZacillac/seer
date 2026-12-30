@@ -139,7 +139,8 @@ impl StatusClient {
             }
             Err(e) => response.errors.push(sub_check_error("ssl", &e)),
         }
-        response.caa = Some(caa_policy);
+        // CAA does not cover an IP address.
+        response.caa = caa::applies_to(&domain).then_some(caa_policy);
 
         // A registration that could not be read is reported: with no date
         // and no word, an expiry coming up would pass unnoticed.

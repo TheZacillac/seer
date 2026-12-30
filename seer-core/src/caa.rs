@@ -207,12 +207,20 @@ fn analyze_wildcard(records: &[CaaRecord]) -> Option<String> {
 /// How many resolver timeouts the whole CAA tree climb may take.
 pub(crate) const CAA_WALK_BUDGET_TIMEOUTS: u32 = 3;
 
+/// Whether CAA can govern certificates for `host` (normalized): not for
+/// an IP address, which RFC 8659 does not cover.
+pub(crate) fn applies_to(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_err()
+}
+
 /// Looks up CAA records for `host`, climbing the DNS tree per RFC 8659
 /// section 3 until a record set is found or only a TLD remains.
 ///
 /// `host` is normalized here with [`normalize_host`]: CAA is a per-name
 /// policy, so `www.` is kept (it can carry its own records). `nameserver`
 /// is an optional nameserver spec, as for [`DnsResolver::resolve`].
+///
+/// An IP address has no CAA policy: [`CaaPolicy::empty`], nothing asked.
 ///
 /// Errors only on invalid input. A resolver error sets `lookup_failed` on
 /// whatever the rest of the climb finds ([`CaaPolicy::empty`] if nothing) —
@@ -229,6 +237,9 @@ pub async fn lookup_caa(
     nameserver: Option<&str>,
 ) -> Result<CaaPolicy> {
     let mut current = normalize_host(host)?;
+    if !applies_to(&current) {
+        return Ok(CaaPolicy::empty());
+    }
     let mut failed = false;
     let deadline =
         tokio::time::Instant::now() + resolver.timeout().saturating_mul(CAA_WALK_BUDGET_TIMEOUTS);
@@ -466,6 +477,28 @@ mod tests {
         );
 
         assert!(lookup_caa(&resolver, "bad..name", None).await.is_err());
+    }
+
+    /// Regression: an IP target climbed `93.184.216.34`, `184.216.34`,
+    /// `216.34` as names. CAA does not cover IP addresses.
+    #[tokio::test]
+    async fn an_ip_address_has_no_policy_and_asks_nothing() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use std::sync::{Arc, Mutex};
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let port = spawn_mock_dns_fn(move |name, _| {
+            log.lock().unwrap().push(name.to_string());
+            MockReply::NoData
+        })
+        .await;
+        let resolver = mock_dns_resolver_default(port);
+        let policy = lookup_caa(&resolver, "93.184.216.34", None).await.unwrap();
+        assert!(!policy.has_policy && !policy.lookup_failed);
+        assert!(asked.lock().unwrap().is_empty());
+        assert!(!applies_to("93.184.216.34") && !applies_to("2001:db8::1"));
+        assert!(applies_to("example.com"));
     }
 
     fn policy_with(records: Vec<(&str, &str)>) -> CaaPolicy {
