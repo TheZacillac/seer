@@ -1,11 +1,10 @@
 ---
 source: seer-core/tests/format_snapshots.rs
-assertion_line: 255
-expression: markdown().format_status(&fixture_status())
+expression: markdown ().format_status (& fixture_status())
 ---
 ## Status: example.com
 
-- **HTTP Status**: `200` (OK)
+- **HTTPS**: `200` (OK)
 - **Site Title**: Example Domain
 
 ### SSL Certificate

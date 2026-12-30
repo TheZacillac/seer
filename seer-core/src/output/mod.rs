@@ -298,6 +298,17 @@ pub fn availability_label(verdict: &str) -> (&'static str, Emphasis) {
     }
 }
 
+/// What an HTTP status says about reachability, for a 4xx or 5xx: the
+/// server answered, so the site is reachable, which a bare "403" hides
+/// (an edge that refuses automated clients is not a site that is down).
+pub fn status_meaning(code: u16) -> Option<&'static str> {
+    match code {
+        400..=499 => Some("reachable, request refused"),
+        500..=599 => Some("reachable, server error"),
+        _ => None,
+    }
+}
+
 /// The recorded cause of a failed status sub-check — `check` is `"http"`,
 /// `"ssl"` or `"dns"` ([`crate::status::StatusError::check`]) — or `None`
 /// when that check recorded no error. The message is remote-derived text:

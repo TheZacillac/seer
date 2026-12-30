@@ -1,11 +1,10 @@
 ---
 source: seer-core/tests/format_snapshots.rs
-assertion_line: 301
 expression: markdown ().format_status (& fixture_status_expired())
 ---
 ## Status: expired.example
 
-- **HTTP Status**: `200` (OK)
+- **HTTPS**: `200` (OK)
 
 ### SSL Certificate
 

@@ -5,11 +5,17 @@ impl HumanFormatter {
         let mut output = vec![self.header(&format!("Status: {}", sanitize_line(&response.domain)))];
         let mut rows = self.rows(&mut output, "  ");
 
-        // HTTP Status
+        // HTTPS, after its redirects
         if let Some(status) = response.http_status {
             let status_text =
                 sanitize_line(response.http_status_text.as_deref().unwrap_or("Unknown"));
-            let text = format!("{} ({})", status, status_text);
+            let mut text = format!("{} ({})", status, status_text);
+            if let Some(ref url) = response.final_url {
+                text.push_str(&format!(" at {}", sanitize_line(url)));
+            }
+            if let Some(meaning) = status_meaning(status) {
+                text.push_str(&format!(" — {meaning}"));
+            }
             let styled = if (200..300).contains(&status) {
                 self.success(&text)
             } else if (300..400).contains(&status) {
@@ -17,19 +23,32 @@ impl HumanFormatter {
             } else {
                 self.error(&text)
             };
-            rows.kv("HTTP Status", styled);
+            rows.kv("HTTPS", styled);
         } else if let Some(cause) = status_check_error(response, "http") {
             // No answer is not "nothing to show": say the probe failed, and why.
             let failed = check_failed(Some(sanitize_line(cause)));
-            rows.kv("HTTP Status", self.warning(&failed));
+            rows.kv("HTTPS", self.warning(&failed));
         }
-        // HTTPS failed but plain HTTP answered: the site is up, insecurely.
+        // Plain HTTP, its redirect not followed: upgrading to HTTPS is the
+        // good answer, anything else serves the site insecurely.
         if let Some(ref plain) = response.plain_http {
             let mut text = format!("{} ({})", plain.status, sanitize_line(&plain.status_text));
             if let Some(ref location) = plain.location {
                 text.push_str(&format!(" to {}", sanitize_line(location)));
             }
-            rows.kv("Plain HTTP", self.warning(&text));
+            if let Some(meaning) = status_meaning(plain.status) {
+                text.push_str(&format!(" — {meaning}"));
+            }
+            let upgrades = plain
+                .location
+                .as_deref()
+                .is_some_and(|l| l.starts_with("https://"));
+            let styled = if upgrades {
+                self.success(&text)
+            } else {
+                self.warning(&text)
+            };
+            rows.kv("HTTP", styled);
         }
 
         rows.opt("Site Title", &response.title);

@@ -1,7 +1,7 @@
 //! Status lens — big HTTP code + composite health.
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use seer_core::output::sanitize_line;
+use seer_core::output::{sanitize_line, status_meaning};
 
 use crate::tui::action::LensData;
 use crate::tui::theme::Theme;
@@ -13,7 +13,10 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
         return None;
     };
     let code = or_dash(s.http_status);
-    let text = sanitize_line(s.http_status_text.as_deref().unwrap_or_default());
+    let mut text = sanitize_line(s.http_status_text.as_deref().unwrap_or_default());
+    if let Some(meaning) = s.http_status.and_then(status_meaning) {
+        text.push_str(&format!(" — {meaning}"));
+    }
     let headline = Line::from(vec![
         Span::styled(
             format!("{code} "),
@@ -24,11 +27,16 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
         Span::styled(text, Style::default().fg(theme.subtext)),
     ]);
 
+    // The headline is the HTTPS answer; these say where it came from and
+    // what plain HTTP answered.
     let mut rows = vec![("title", or_dash(s.title.as_deref()))];
+    if let Some(url) = &s.final_url {
+        rows.push(("https at", sanitize_line(url)));
+    }
     if let Some(p) = &s.plain_http {
         let to = p.location.as_deref().map(|l| format!(" to {l}"));
         let text = format!("{} {}{}", p.status, p.status_text, to.unwrap_or_default());
-        rows.push(("plain http", sanitize_line(&text)));
+        rows.push(("http", sanitize_line(&text)));
     }
     if let Some(c) = &s.certificate {
         rows.push(("ssl issuer", c.issuer.clone()));

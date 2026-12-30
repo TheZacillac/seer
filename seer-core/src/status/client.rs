@@ -100,8 +100,9 @@ impl StatusClient {
         // overflowed a 2 MiB Tokio worker stack and aborted the process.
         // On the heap they cost this future five pointers. `boxed()` also
         // erases each type, so a caller's `Send` proof stops here.
-        let (http_result, cert_result, expiry_result, dns_result, caa_policy) = tokio::join!(
+        let (http_result, plain_result, cert_result, expiry_result, dns_result, caa_policy) = tokio::join!(
             self.fetch_http_info(&domain).boxed(),
+            self.fetch_plain_http(&domain).boxed(),
             self.fetch_certificate_info(&domain).boxed(),
             self.fetch_domain_expiration(&domain).boxed(),
             self.fetch_dns_resolution(&domain).boxed(),
@@ -110,19 +111,19 @@ impl StatusClient {
 
         // Apply HTTP info
         match http_result {
-            Ok((status, status_text, title)) => {
-                response.http_status = Some(status);
-                response.http_status_text = Some(status_text);
-                response.title = title;
+            Ok(info) => {
+                response.http_status = Some(info.status);
+                response.http_status_text = Some(info.status_text);
+                response.title = info.title;
+                response.final_url = info.final_url;
             }
-            Err(e) => {
-                response.errors.push(sub_check_error("http", &e));
-                // HTTPS failed; the site may still answer without TLS. A
-                // failure here adds nothing: the HTTPS error already says
-                // the site could not be reached.
-                response.plain_http = self.fetch_plain_http(&domain).boxed().await.ok();
-            }
+            Err(e) => response.errors.push(sub_check_error("http", &e)),
         }
+        // Plain HTTP is asked every time, so the two schemes can be told
+        // apart. Its failure is left out: no `http://` answer is common
+        // (HTTPS-only sites), and the HTTPS row already says whether the
+        // site could be reached.
+        response.plain_http = plain_result.ok();
 
         // Apply certificate info and tag the CAA policy with the issuer
         // comparison if a cert was retrieved.
@@ -175,7 +176,7 @@ impl StatusClient {
     /// invalid cert is the whole point of that code; this path MUST NOT.
     ///
     /// The page title is remote content and should be treated as untrusted.
-    async fn fetch_http_info(&self, domain: &str) -> Result<(u16, String, Option<String>)> {
+    async fn fetch_http_info(&self, domain: &str) -> Result<HttpsInfo> {
         let fetcher = GuardedFetcher::new().with_timeout(self.timeout);
         http_info(&fetcher, &format!("https://{domain}/")).await
     }
@@ -347,15 +348,27 @@ fn registration_name(host: &str) -> Option<&str> {
     crate::psl::registrable_domain(host)
 }
 
-/// GETs `url` and returns `(status code, reason phrase, page title)`.
+/// What the HTTPS request answered.
+#[derive(Debug, PartialEq)]
+struct HttpsInfo {
+    status: u16,
+    status_text: String,
+    title: Option<String>,
+    /// Where the redirects ended, when there were any.
+    final_url: Option<String>,
+}
+
+/// GETs `url` and returns its final status, reason phrase, page title and,
+/// after a redirect, the URL that answered.
 ///
 /// The body is read only for a 2xx `text/html` response, where it feeds the
 /// title; any other final response reports its status straight from the
 /// headers. A body that stalls or errors only costs the title, so it cannot
 /// fail the sub-check.
-async fn http_info(fetcher: &GuardedFetcher, url: &str) -> Result<(u16, String, Option<String>)> {
-    let (response, _) = fetcher.send(url).await?;
+async fn http_info(fetcher: &GuardedFetcher, url: &str) -> Result<HttpsInfo> {
+    let (response, hops) = fetcher.send(url).await?;
     let status = response.status();
+    let final_url = (hops > 0).then(|| response.url().to_string());
     let is_html = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -372,8 +385,12 @@ async fn http_info(fetcher: &GuardedFetcher, url: &str) -> Result<(u16, String, 
     } else {
         None
     };
-    let reason = status.canonical_reason().unwrap_or("Unknown").to_string();
-    Ok((status.as_u16(), reason, title))
+    Ok(HttpsInfo {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or("Unknown").to_string(),
+        title,
+        final_url,
+    })
 }
 
 /// GETs `url` with `fetcher` (built without redirects) and reports the
@@ -644,18 +661,23 @@ mod tests {
         let info = http_info(&fetcher, &format!("{}/", server.uri()))
             .await
             .unwrap();
-        assert_eq!(info, (200, "OK".to_string(), Some("HomePage".to_string())));
+        // The redirect's end is reported, so a status is not read as the
+        // domain's own (adobe.com: a 403 from www.adobe.com).
+        assert_eq!(info.status, 200);
+        assert_eq!(info.title.as_deref(), Some("HomePage"));
+        assert_eq!(info.final_url, Some(format!("{}/home", server.uri())));
 
         let info = http_info(&fetcher, &format!("{}/json", server.uri()))
             .await
             .unwrap();
-        assert_eq!(info, (200, "OK".to_string(), None));
+        assert_eq!((info.status, info.title, info.final_url), (200, None, None));
 
         // Non-2xx reports the status without a title.
         let info = http_info(&fetcher, &format!("{}/missing", server.uri()))
             .await
             .unwrap();
-        assert_eq!(info, (404, "Not Found".to_string(), None));
+        assert_eq!((info.status, info.status_text.as_str()), (404, "Not Found"));
+        assert_eq!((info.title, info.final_url), (None, None));
     }
 
     /// When HTTPS fails, plain HTTP is asked once and its redirect is
@@ -725,7 +747,7 @@ mod tests {
         let info = http_info(&fetcher, &format!("http://{addr}/"))
             .await
             .unwrap();
-        assert_eq!(info, (200, "OK".to_string(), None));
+        assert_eq!((info.status, info.title, info.final_url), (200, None, None));
     }
 
     /// Regression: expiry was looked up for the full host, which no registry

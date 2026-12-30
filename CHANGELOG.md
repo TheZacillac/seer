@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`status` shows HTTPS and HTTP side by side.** Plain `http://` is now
+  asked every time, not only when HTTPS fails, and the rows are labelled
+  "HTTPS" and "HTTP" (JSON keeps `http_status` for HTTPS and `plain_http`
+  for HTTP). When HTTPS redirected, the URL that answered is shown ("403
+  (Forbidden) at https://www.adobe.com/", `final_url` in JSON), and a 4xx
+  or 5xx says the server was reachable ("reachable, request refused"), so
+  an edge that turns away automated clients no longer reads as a site
+  that is down. The terminal, Markdown, TUI and MCP card all show this.
+
 ## [0.70.0] - 2026-12-30
 
 ### Added
