@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`delegation` says why no parent server answered.** When every parent-zone
+  server failed, the error now lists each one's reason (no reply, REFUSED, a
+  blocked address), so a network that blocks direct DNS is told apart from a
+  timeout.
+
 ## [0.69.0] - 2026-12-29
 
 **Coming from 0.67.0?** 0.68.0 reached crates.io only: its GitHub release

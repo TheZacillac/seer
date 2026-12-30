@@ -619,9 +619,13 @@ impl DelegationChecker {
         }
 
         if parent_server_queried.is_empty() {
+            // The warnings hold each server's reason; without them the
+            // error cannot tell a blocked network from a timeout.
             return Err(SeerError::DnsError(format!(
-                "no parent-zone ({}) nameserver answered the delegation query for {}",
-                parent_zone, domain
+                "no parent-zone ({}) nameserver answered the delegation query for {}: {}",
+                parent_zone,
+                domain,
+                warnings.join("; ")
             )));
         }
         if delegated.is_empty() {
@@ -1925,7 +1929,12 @@ mod tests {
             matches!(err, SeerError::DnsError(_)),
             "expected DnsError, got: {err:?}"
         );
-        assert!(err.to_string().contains("parent"), "got: {err}");
+        // Regression: the reason each server was skipped was dropped.
+        let message = err.to_string();
+        assert!(
+            message.contains("parent server a.parent.test did not respond"),
+            "got: {message}"
+        );
     }
 
     /// Regression: each server was probed on one address only, so a server
