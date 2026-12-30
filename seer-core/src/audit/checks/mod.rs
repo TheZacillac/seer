@@ -30,6 +30,7 @@ use futures::future::BoxFuture;
 use super::finding::{Category, CheckRun, CheckStatus, Finding};
 use super::Auditor;
 use crate::error::{Result, SeerError};
+use crate::http::{ResponseHead, SendError};
 use crate::posture::{lookup_email_posture, EmailPosture};
 use tokio::sync::OnceCell;
 
@@ -44,7 +45,13 @@ pub(crate) struct AuditContext<'a> {
     /// reads it (email, SMTP). Filled by the first caller; the others wait
     /// for that lookup rather than sending their own.
     posture: OnceCell<Result<EmailPosture>>,
+    /// `https://<host>/`, fetched once for `web.headers` (the head) and
+    /// `web.content` (the page), the same way as `posture`.
+    home: OnceCell<HomePage>,
 }
+
+/// The home page fetch: its head, with the body read's own outcome.
+pub(crate) type HomePage = std::result::Result<(ResponseHead, Result<String>), SendError>;
 
 impl<'a> AuditContext<'a> {
     pub fn new(auditor: &'a Auditor, domain: &'a str, host: &'a str) -> Self {
@@ -53,6 +60,7 @@ impl<'a> AuditContext<'a> {
             domain,
             host,
             posture: OnceCell::new(),
+            home: OnceCell::new(),
         }
     }
 
@@ -62,6 +70,19 @@ impl<'a> AuditContext<'a> {
     pub async fn email_posture(&self) -> &Result<EmailPosture> {
         self.posture
             .get_or_init(|| lookup_email_posture(&self.auditor.dns, self.domain, None))
+            .await
+    }
+
+    /// `https://<host>/`, fetched on first use (see `posture`).
+    pub async fn home_page(&self) -> &HomePage {
+        self.home
+            .get_or_init(|| async {
+                self.auditor
+                    .fetcher()
+                    .get_page_traced(&format!("https://{}/", self.host))
+                    .await
+                    .result
+            })
             .await
     }
 }

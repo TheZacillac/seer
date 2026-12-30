@@ -274,18 +274,26 @@ impl GuardedFetcher {
     /// [`GuardedFetcher::get`] that also reports the URLs attempted and keeps
     /// the connect/other split. See [`Traced`].
     pub async fn get_traced(&self, url: &str) -> Traced<FetchedResponse> {
+        let Traced { chain, result } = self.get_page_traced(url).await;
+        let result = result.and_then(|(head, body)| {
+            body.map(|body| FetchedResponse { head, body })
+                .map_err(SendError::Other)
+        });
+        Traced { chain, result }
+    }
+
+    /// [`GuardedFetcher::get_traced`] with the body read's failure kept
+    /// apart from the request's, so one fetch can serve a check that grades
+    /// only the head (a stalled body must not fail it) and one that reads
+    /// the page.
+    pub async fn get_page_traced(&self, url: &str) -> Traced<(ResponseHead, Result<String>)> {
         let deadline = self.deadline();
         let mut chain = Vec::new();
         let result = match self.send_until(url, &mut chain, deadline).await {
             Ok(response) => {
                 let head = ResponseHead::of(&response, chain.len().saturating_sub(1));
-                self.read_body_until(response, deadline)
-                    .await
-                    .map(|body| FetchedResponse {
-                        head,
-                        body: lossy(&body),
-                    })
-                    .map_err(SendError::Other)
+                let body = self.read_body_until(response, deadline).await;
+                Ok((head, body.map(|body| lossy(&body))))
             }
             Err(e) => Err(e),
         };

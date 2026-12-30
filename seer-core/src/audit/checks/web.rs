@@ -17,7 +17,7 @@ use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::dns::{DnsRecord, RecordData, RecordType};
 use crate::error::SeerError;
-use crate::headers::{audit_headers_with, CookieFinding, HeaderReport, HeaderVerdict};
+use crate::headers::{build_report, CookieFinding, HeaderReport, HeaderVerdict};
 use crate::http::SendError;
 use crate::https_upgrade::{self, HttpsUpgradeReport};
 use crate::security_txt::{self, SecurityTxtIssue, SecurityTxtReport};
@@ -118,21 +118,25 @@ pub(crate) fn assess_https_record(host: &str, records: &[DnsRecord]) -> Vec<Find
 
 fn run_headers<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
-        let fetched = audit_headers_with(&ctx.auditor.fetcher(), ctx.host).await;
+        let fetched = ctx
+            .home_page()
+            .await
+            .as_ref()
+            .map(|(head, _)| build_report(ctx.host.to_string(), head));
         headers_output(ctx.host, fetched)
     })
 }
 
 /// Maps the header fetch's outcome to the `web.headers` run. Pure.
-fn headers_output(host: &str, fetched: Result<HeaderReport, SendError>) -> CheckOutput {
+fn headers_output(host: &str, fetched: Result<HeaderReport, &SendError>) -> CheckOutput {
     let mut out = CheckOutput::default();
     match fetched {
         Ok(report) => out.ran(HEADERS_CHECK, W, assess_headers(host, &report)),
         Err(SendError::Connect(e)) => {
             tracing::debug!(host, error = %e, "audit: HTTPS connect failed");
-            out.ran(HEADERS_CHECK, W, vec![unreachable(host, &e)]);
+            out.ran(HEADERS_CHECK, W, vec![unreachable(host, e)]);
         }
-        Err(SendError::Other(e)) => out.failed(HEADERS_CHECK, W, &e),
+        Err(SendError::Other(e)) => out.failed(HEADERS_CHECK, W, e),
     }
     out
 }
@@ -767,7 +771,6 @@ mod tests {
     #[tokio::test]
     async fn a_failed_redirect_target_is_incomplete_not_unreachable() {
         use crate::audit::finding::CheckStatus;
-        use crate::headers::build_report;
         use crate::http::{GuardedFetcher, CLOSED_PORT_TEST_TIMEOUT};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -800,7 +803,7 @@ mod tests {
             .await
             .result
             .map(|h| build_report("example.com".into(), &h));
-        incomplete(&headers_output("example.com", head));
+        incomplete(&headers_output("example.com", head.as_ref().cloned()));
 
         let txt = security_txt::fetch_url(
             &fetcher,
