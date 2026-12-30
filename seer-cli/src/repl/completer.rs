@@ -2,7 +2,7 @@ use rustyline::completion::{Completer, Pair};
 use std::borrow::Cow;
 
 use rustyline::highlight::{CmdKind, Highlighter};
-use rustyline::hint::Hinter;
+use rustyline::hint::{Hint, Hinter};
 use rustyline::validate::Validator;
 use rustyline::Helper;
 
@@ -159,24 +159,47 @@ fn completion_hint(line: &str) -> Option<String> {
     (!rest.is_empty()).then_some(rest)
 }
 
+/// A hint: the rest of a word, which → inserts, or a usage line, which it
+/// must not (it would paste `[type] [@server]` into the command).
+pub struct SeerHint {
+    text: String,
+    insertable: bool,
+}
+
+impl Hint for SeerHint {
+    fn display(&self) -> &str {
+        &self.text
+    }
+
+    fn completion(&self) -> Option<&str> {
+        self.insertable.then_some(self.text.as_str())
+    }
+}
+
 impl Hinter for SeerCompleter {
-    type Hint = String;
+    type Hint = SeerHint;
 
     /// After a space, hints the arguments of the command's usage that the
     /// words so far have not filled; inside a partly typed argument with a
     /// single completion, hints the rest of it.
-    fn hint(&self, line: &str, pos: usize, _ctx: &rustyline::Context<'_>) -> Option<String> {
+    fn hint(&self, line: &str, pos: usize, _ctx: &rustyline::Context<'_>) -> Option<SeerHint> {
         if pos < line.len() {
             return None;
         }
         if !line.ends_with(' ') {
-            return completion_hint(line);
+            return completion_hint(line).map(|text| SeerHint {
+                text,
+                insertable: true,
+            });
         }
         let words: Vec<&str> = line.split_whitespace().collect();
         let (command, args) = words.split_first()?;
         let usage = catalog::find(&command.to_lowercase())?.usage;
         let rest = remaining_usage(usage, args);
-        (!rest.is_empty()).then(|| format!(" {rest}"))
+        (!rest.is_empty()).then(|| SeerHint {
+            text: format!(" {rest}"),
+            insertable: false,
+        })
     }
 }
 
@@ -386,7 +409,26 @@ mod tests {
     fn hint(line: &str) -> Option<String> {
         let history = DefaultHistory::new();
         let ctx = rustyline::Context::new(&history);
-        SeerCompleter::new().hint(line, line.len(), &ctx)
+        SeerCompleter::new()
+            .hint(line, line.len(), &ctx)
+            .map(|h| h.display().to_string())
+    }
+
+    /// → used to paste the usage hint into the line as if typed; it now
+    /// inserts only the rest of a word.
+    #[test]
+    fn only_word_hints_are_inserted_by_the_right_arrow() {
+        let history = DefaultHistory::new();
+        let ctx = rustyline::Context::new(&history);
+        let insert = |line: &str| {
+            SeerCompleter::new()
+                .hint(line, line.len(), &ctx)
+                .and_then(|h| h.completion().map(str::to_string))
+        };
+        assert_eq!(insert("dig example.com +sh"), Some("ort".to_string()));
+        assert!(hint("follow example.com ").is_some());
+        assert_eq!(insert("follow example.com "), None);
+        assert_eq!(insert("whois "), None);
     }
 
     /// `propagation` was dispatched but missing from the hand-kept list.

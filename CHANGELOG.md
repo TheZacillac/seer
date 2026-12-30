@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command's arguments. After each word it shows the arguments still to give
   (`follow example.com 20 ` hints `[interval_minutes] [type] [@server]
   [--changes-only]`), reading words by shape and in any order the way `dig`
-  and `follow` take them.
+  and `follow` take them. → no longer pastes a usage hint into the line; it
+  still finishes a word.
 
 ## [0.69.0] - 2026-12-29
 
