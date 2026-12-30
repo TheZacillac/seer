@@ -71,7 +71,7 @@ pub fn routes() -> Vec<Route> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{assemble, router};
+    use crate::app::assemble;
     use crate::core::recording::RecordingCore;
     use crate::settings::Settings;
     use crate::state::{AppState, Clients};
@@ -90,11 +90,13 @@ mod tests {
             ..ServerConfig::default()
         };
         let settings = Settings::new(&server, Some(KEY.to_string())).unwrap();
-        router(
+        let table = routes();
+        let state = AppState::new(
             settings,
             Clients::from_config(&SeerConfig::default()),
-            routes(),
-        )
+            &table,
+        );
+        assemble(state, table)
     }
 
     #[test]
@@ -356,7 +358,19 @@ mod tests {
             "/headers/example.com",
             "headers example.com",
         ),
-        ("/audit/{domain}", "/audit/example.com", "audit example.com"),
+        (
+            "/audit/{domain}",
+            "/audit/example.com",
+            "audit example.com only=[] skip=[] no_third_party=false with=[] \
+             allow_active=false fail_under=None",
+        ),
+        // The options reach core; a strange caller never gets active probes.
+        (
+            "/audit/{domain}",
+            "/audit/example.com?only=email,%20tls.cipher&skip=dns,,&third_party=false&format=sarif",
+            "audit example.com only=[\"email\", \"tls.cipher\"] skip=[\"dns\"] \
+             no_third_party=true with=[] allow_active=false fail_under=None",
+        ),
         (
             "/takeover/{domain}",
             "/takeover/example.com?concurrency=3",
@@ -403,6 +417,8 @@ mod tests {
             "/ssl/127.0.0.1",
             "/dns/example.com/A?nameserver=10.0.0.1",
             "/takeover/example.com?concurrency=51",
+            "/audit/example.com?format=html",
+            "/audit/example.com?third_party=maybe",
             "/dns/compare/example.com?server_a=8.8.8.8",
         ] {
             let reply = get_with_key(&app, uri, KEY).await;
@@ -504,9 +520,28 @@ mod tests {
             ),
             (
                 "/audit/{domain}",
-                &["www.example.com"],
+                &["www.example.com", "json", "third_party", "", ""],
                 "/audit/WWW.example.com",
                 "/audit/example.com",
+            ),
+            // Every option selects the answer.
+            (
+                "/audit/{domain}",
+                &["example.com", "sarif", "no_third_party", "email,tls", "dns"],
+                "/audit/example.com?format=sarif&third_party=false&only=email,%20tls&skip=dns",
+                "/audit/example.com?format=sarif&third_party=false&only=email,tls",
+            ),
+            (
+                "/audit/{domain}",
+                &["example.org", "json", "no_third_party", "", ""],
+                "/audit/example.org?third_party=false",
+                "/audit/example.org",
+            ),
+            (
+                "/audit/{domain}",
+                &["example.net", "json", "third_party", "", ""],
+                "/audit/example.net?format=json",
+                "/audit/example.net?format=junit",
             ),
             // Order matters in a diff.
             (
@@ -557,6 +592,18 @@ mod tests {
                 "{miss} shared {hit}'s entry"
             );
         }
+        // A JUnit answer is XML, from the cache as when fresh.
+        state.cache.put(
+            crate::cache::key(
+                "/audit/{domain}",
+                &["example.com", "junit", "third_party", "", ""],
+            ),
+            "<testsuites/>".into(),
+        );
+        let junit = get_with_key(&app, "/audit/example.com?format=junit", KEY).await;
+        assert_eq!(junit.status, StatusCode::OK);
+        assert_eq!(junit.headers["content-type"], "application/xml");
+        assert_eq!(junit.text, "<testsuites/>");
         // Compare is never cached: nothing is read, whatever is stored.
         let compare = "/dns/compare/example.com?server_a=8.8.8.8&server_b=1.1.1.1";
         state.cache.put(

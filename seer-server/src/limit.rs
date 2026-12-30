@@ -178,6 +178,7 @@ impl Limits {
     }
 
     /// Anonymous callers currently tracked, over all cost classes.
+    #[cfg(test)]
     pub fn tracked(&self) -> usize {
         self.anonymous.values().map(|limiter| limiter.len()).sum()
     }

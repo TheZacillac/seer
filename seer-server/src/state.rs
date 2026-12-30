@@ -150,11 +150,13 @@ impl Permits {
     }
 
     /// Free heavy slots right now.
+    #[cfg(test)]
     pub fn heavy_available(&self) -> usize {
         self.heavy.available_permits()
     }
 
     /// Free slots right now, as (total, anonymous).
+    #[cfg(test)]
     pub fn available(&self) -> (usize, usize) {
         (
             self.total.available_permits(),
@@ -225,6 +227,7 @@ impl PerClient {
     }
 
     /// Clients with a lookup in flight right now.
+    #[cfg(test)]
     pub fn clients(&self) -> usize {
         self.lock().len()
     }
