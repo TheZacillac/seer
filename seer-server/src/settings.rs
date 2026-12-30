@@ -74,7 +74,8 @@ const MIN_PROXY_PREFIX_V6: u8 = 16;
 pub enum StartupError {
     /// `[server] bind` is not an `address:port`.
     InvalidBind(String),
-    /// A `[server] cors_origins` entry is not `scheme://host[:port]`.
+    /// A `[server] cors_origins` entry is not `scheme://host[:port]` in
+    /// the form a browser sends: lowercase, without the default port.
     InvalidOrigin(String),
     /// A `[server] trusted_proxies` entry is not an IP address or a range.
     InvalidProxy(String),
@@ -103,7 +104,8 @@ impl fmt::Display for StartupError {
             StartupError::InvalidOrigin(origin) => write!(
                 f,
                 "[server] cors_origins entry {origin:?} is not an origin \
-                 (e.g. \"https://example.com\", no path or trailing slash)"
+                 (e.g. \"https://example.com\": lowercase, no default port, no path or \
+                 trailing slash)"
             ),
             StartupError::InvalidProxy(entry) => write!(
                 f,
@@ -217,7 +219,9 @@ impl Settings {
 }
 
 /// `"*"` anywhere allows any origin; otherwise every entry must be a bare
-/// origin, which is what a browser sends in its `Origin` header.
+/// origin, spelled as a browser sends it in its `Origin` header (the
+/// match is byte for byte): lowercase, and no `:443` on https or `:80` on
+/// http.
 fn parse_origins(origins: &[String]) -> Result<CorsOrigins, StartupError> {
     if origins.iter().any(|origin| origin.trim() == "*") {
         return Ok(CorsOrigins::Any);
@@ -228,7 +232,14 @@ fn parse_origins(origins: &[String]) -> Result<CorsOrigins, StartupError> {
         let host = trimmed
             .strip_prefix("https://")
             .or_else(|| trimmed.strip_prefix("http://"));
-        let valid = host.is_some_and(|host| !host.is_empty() && !host.contains('/'));
+        let default_port = if trimmed.starts_with("https://") {
+            ":443"
+        } else {
+            ":80"
+        };
+        let valid = host.is_some_and(|host| !host.is_empty() && !host.contains('/'))
+            && trimmed == trimmed.to_ascii_lowercase()
+            && !trimmed.ends_with(default_port);
         match (valid, HeaderValue::from_str(trimmed)) {
             (true, Ok(value)) => list.push(value),
             _ => return Err(StartupError::InvalidOrigin(origin.clone())),
@@ -466,6 +477,10 @@ mod tests {
             "https://example.com/",
             "https://example.com/app",
             "ftp://x",
+            // Accepted once, but a browser never sends these spellings.
+            "https://Example.com",
+            "https://example.com:443",
+            "http://example.com:80",
         ] {
             let error = Settings::new(&server("127.0.0.1:1", true, &[origin]), None).unwrap_err();
             assert_eq!(error, StartupError::InvalidOrigin(origin.to_string()));
