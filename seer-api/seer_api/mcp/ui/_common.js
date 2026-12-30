@@ -97,11 +97,14 @@ function relativeDays(days) {
   return `${plural(-days, "day", "days")} ago`;
 }
 
+// seer-core's `contract::EXPIRING_SOON_DAYS`, pasted in by the server.
+const EXPIRING_SOON_DAYS = /* seer:expiring_soon_days */;
+
 /** Tone for something that runs out in `days` (certificates, registrations). */
-function expiryTone(days, warnBelow) {
+function expiryTone(days) {
   if (typeof days !== "number") return "muted";
   if (days < 0) return "danger";
-  if (days < warnBelow) return "warning";
+  if (days < EXPIRING_SOON_DAYS) return "warning";
   return "success";
 }
 

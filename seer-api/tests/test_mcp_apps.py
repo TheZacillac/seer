@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
+import subprocess
 import unicodedata
 from pathlib import Path
 
@@ -138,6 +140,28 @@ def audit_html() -> str:
     return asyncio.run(server.read_ui_resource(_AUDIT_VIEW)).contents[0].text
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_audit_card_tones_match_the_cli(audit_html):
+    """Regression: the card showed B green and D amber, and Low findings in
+    the info color, where the CLI shows B amber, D red and Low dim."""
+    tone_fn = re.search(r"^function tone\(.*?^}$", audit_html, re.S | re.M).group(0)
+    severity = re.search(r"^const SEVERITY_TONE = \{.*?^};$", audit_html, re.S | re.M).group(0)
+    probe = f"""{tone_fn}
+      {severity}
+      console.log(JSON.stringify({{
+        grades: ["A+", "A-", "B", "C+", "D", "F"].map(tone),
+        low: SEVERITY_TONE.low,
+      }}));
+    """
+    out = subprocess.run(
+        ["node", "-e", probe], capture_output=True, text=True, timeout=30, check=True
+    ).stdout
+    assert json.loads(out.strip().splitlines()[-1]) == {
+        "grades": ["success", "success", "warning", "warning", "danger", "danger"],
+        "low": "muted",
+    }
+
+
 def test_every_view_file_holds_each_shared_marker_once():
     # The server pastes _common.css / _common.js in place of these, so every
     # view gets the one copy of the safe-text helpers and the host code.
@@ -152,6 +176,17 @@ def test_served_views_carry_the_shared_code(view_html):
         assert marker not in view_html
     assert "function line(" in view_html
     assert view_html.count("function line(") == 1
+
+
+def test_views_warn_at_cores_expiring_soon_threshold(view_html):
+    """Regression: the certificate, status, diff and bulk cards turned amber at
+    14 days while every core report says "expiring soon" below 30. The one
+    threshold comes from seer-core's contract; no view passes its own."""
+    from seer_api._contract import EXPIRING_SOON_DAYS
+
+    assert server._EXPIRING_SOON_MARKER not in view_html
+    assert f"const EXPIRING_SOON_DAYS = {EXPIRING_SOON_DAYS};" in view_html
+    assert not re.search(r"expiryTone\([^)]*,", view_html)
 
 
 @pytest.mark.parametrize(

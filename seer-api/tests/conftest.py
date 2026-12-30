@@ -175,6 +175,7 @@ def _install_seer_stub() -> None:
             "concurrency_max": 50,
             "bulk_domains_max": 100,
             "heavy_slots": 8,
+            "expiring_soon_days": 30,
             "rate_limits": {"light": 60, "standard": 30, "moderate": 20, "heavy": 5},
         }
 

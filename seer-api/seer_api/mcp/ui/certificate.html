@@ -71,7 +71,7 @@ function chain(certs) {
     el("ol", { class: "chain" }, certs.map((c, i) => {
       const left = daysUntil(c.valid_until);
       const key = [line(c.key_type), c.key_bits ? `${c.key_bits}-bit` : ""].filter(Boolean).join(" ");
-      return el("li", { class: expiryTone(left, i === 0 ? 14 : 30) },
+      return el("li", { class: expiryTone(left) },
         el("div", { class: "who" }, commonName(c.subject), el("span", { class: "dim" }, i === 0 ? "  site" : c.is_ca ? "  CA" : "")),
         el("div", { class: "what" }, [
           `until ${day(c.valid_until)}`, key, line(c.signature_algorithm),
@@ -91,7 +91,7 @@ function draw(p) {
   const certs = Array.isArray(p.chain) ? p.chain : [];
   const leaf = certs[0];
   const days = typeof p.days_until_expiry === "number" ? p.days_until_expiry : null;
-  const tone = p.is_valid ? expiryTone(days, 14) : "danger";
+  const tone = p.is_valid ? expiryTone(days) : "danger";
   const warnings = Array.isArray(p.warnings) ? p.warnings : [];
   const sans = lines(p.san_names);
   return [

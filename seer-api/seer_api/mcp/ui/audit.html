@@ -192,7 +192,7 @@ const CATEGORIES = {
 };
 const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 const SEVERITY_TONE = {
-  critical: "danger", high: "danger", medium: "warning", low: "info", info: "muted",
+  critical: "danger", high: "danger", medium: "warning", low: "muted", info: "muted",
 };
 
 // --- Reading results ---------------------------------------------------------
@@ -287,8 +287,9 @@ async function ask(finding, key) {
 
 function tone(letter) {
   const base = String(letter ?? "").charAt(0);
-  if (base === "A" || base === "B") return "success";
-  if (base === "C" || base === "D") return "warning";
+  // The CLI's band (seer-core `output::grade_emphasis`): A good, B and C caution.
+  if (base === "A") return "success";
+  if (base === "B" || base === "C") return "warning";
   return "danger";
 }
 

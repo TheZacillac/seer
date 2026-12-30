@@ -45,7 +45,7 @@ function timeline(r) {
   const end = Date.parse(String(r.expires ?? ""));
   const left = daysUntil(r.expires);
   if (Number.isNaN(end)) return r.created ? el("p", { class: "summary" }, `Registered ${day(r.created)}. No expiry date published.`) : null;
-  const tone = expiryTone(left, 30);
+  const tone = expiryTone(left);
   const span = Number.isNaN(start) || end <= start ? null : (Date.now() - start) / (end - start);
   const pct = span === null ? null : `${Math.max(0, Math.min(1, span)) * 100}%`;
   return el("section", { class: `timeline ${tone}`, "aria-label": "Registration period" },

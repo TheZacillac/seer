@@ -48,7 +48,7 @@ function same(a, b) {
 function cell(value, kind, other) {
   if (value === null || value === undefined || (Array.isArray(value) && !value.length)) return el("span", { class: "dim" }, "–");
   if (kind === "bool" || typeof value === "boolean") return chip(value ? "Yes" : "No", value ? "success" : "danger");
-  if (kind === "days" && typeof value === "number") return el("span", { class: `tone ${expiryTone(value, 14)}` }, String(value));
+  if (kind === "days" && typeof value === "number") return el("span", { class: `tone ${expiryTone(value)}` }, String(value));
   if (kind === "date") return day(value) || line(value);
   if (Array.isArray(value)) {
     // Names only one side has are marked.

@@ -41,6 +41,7 @@ _CONTRACT_KEYS = (
     "concurrency_max",
     "bulk_domains_max",
     "heavy_slots",
+    "expiring_soon_days",
     "rate_limits",
 )
 
