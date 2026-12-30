@@ -2,31 +2,18 @@
 //! abuse contacts, parking, provider stack, TLD sweep, portfolio, evidence
 //! bundles, zone-file checks, mail reports and HTTPS service bindings.
 
-use jiff::Timestamp;
-
 use super::{sanitize_line, HumanFormatter};
 use crate::abuse::AbuseReport;
 use crate::doctor::{CheckStatus, DoctorReport};
 use crate::evidence::EvidenceBundle;
 use crate::mailreport::{MailReport, MailReportSummary};
+use crate::output::reports;
 use crate::parked::{ParkedReport, SiteUse};
 use crate::portfolio::PortfolioReport;
 use crate::stack::StackReport;
 use crate::svcb::ServiceReport;
 use crate::sweep::{SweepReport, SweepState};
 use crate::zone::{ZoneCheckReport, ZoneDiffKind};
-
-fn day(at: Timestamp) -> String {
-    crate::dates::ymd(at)
-}
-
-/// `1 report` / `3 reports`.
-fn reports(count: usize) -> String {
-    match count {
-        1 => "1 report".to_string(),
-        n => format!("{n} reports"),
-    }
-}
 
 impl HumanFormatter {
     /// `seer doctor`: one line per check, then the overall verdict. Details
@@ -161,7 +148,11 @@ impl HumanFormatter {
             let mut detail: Vec<String> = Vec::new();
             detail.extend(entry.registrar.iter().map(|r| sanitize_line(r)));
             detail.extend(entry.organization.iter().map(|o| sanitize_line(o)));
-            detail.extend(entry.expires.map(|e| format!("expires {}", day(e))));
+            detail.extend(
+                entry
+                    .expires
+                    .map(|e| format!("expires {}", crate::dates::ymd(e))),
+            );
             detail.extend(entry.detail.iter().map(|d| sanitize_line(d)));
             out.push(format!(
                 "  {:<width$}  {state}  {}",
@@ -430,8 +421,13 @@ impl HumanFormatter {
                     self.warning(&sanitize_line(error.as_deref().unwrap_or("not read")))
                 }
             };
+            // A repeat of an earlier report keeps its numbers and says so.
+            let note = match (&file.report, &file.error) {
+                (Some(_), Some(error)) => format!("  {}", self.warning(&sanitize_line(error))),
+                _ => String::new(),
+            };
             out.push(format!(
-                "  {}  {detail}",
+                "  {}  {detail}{note}",
                 self.dim(&sanitize_line(&file.file))
             ));
         }

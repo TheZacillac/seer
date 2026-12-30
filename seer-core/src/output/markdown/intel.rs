@@ -4,11 +4,15 @@
 
 use jiff::Timestamp;
 
-use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
+use super::{
+    bullet_section, heading, or_dash, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell,
+    MdSafe,
+};
 use crate::abuse::AbuseReport;
 use crate::doctor::DoctorReport;
 use crate::evidence::EvidenceBundle;
 use crate::mailreport::{MailReport, MailReportSummary};
+use crate::output::reports;
 use crate::parked::ParkedReport;
 use crate::portfolio::PortfolioReport;
 use crate::stack::StackReport;
@@ -18,28 +22,6 @@ use crate::zone::ZoneCheckReport;
 
 fn day(at: Option<Timestamp>) -> String {
     at.map_or_else(|| "—".to_string(), crate::dates::ymd)
-}
-
-/// Remote text for a table cell, or `—` when absent.
-fn cell(value: Option<&str>) -> String {
-    value.map_or_else(|| "—".to_string(), |v| MdSafe(v).to_string())
-}
-
-/// A `### title` section of one text bullet per item; nothing when empty.
-fn section(out: &mut Vec<String>, title: &str, items: &[String]) {
-    if items.is_empty() {
-        return;
-    }
-    out.extend([String::new(), format!("### {title}"), String::new()]);
-    out.extend(items.iter().map(|item| format!("- {}", MdSafe(item))));
-}
-
-/// `1 report` / `3 reports`.
-fn reports(count: usize) -> String {
-    match count {
-        1 => "1 report".to_string(),
-        n => format!("{n} reports"),
-    }
 }
 
 impl MarkdownFormatter {
@@ -67,22 +49,26 @@ impl MarkdownFormatter {
         if report.contacts.is_empty() {
             out.push("_No abuse contact found._".to_string());
         } else {
-            table_header(&mut out, &["Role", "Name", "Email", "Phone", "Found via"]);
+            table_header(
+                &mut out,
+                &["Role", "Name", "Email", "Phone", "Network", "Found via"],
+            );
             for c in &report.contacts {
                 let roles: Vec<&str> = c.roles.iter().map(|r| r.as_str()).collect();
                 out.push(format!(
-                    "| {} | {} | {} | {} | {} |",
+                    "| {} | {} | {} | {} | {} | {} |",
                     roles.join(", "),
-                    cell(c.name.as_deref()),
+                    or_dash(c.name.as_deref()),
                     c.email
                         .as_deref()
                         .map_or_else(|| "—".to_string(), |e| format!("`{}`", MdCodeCell(e))),
-                    cell(c.phone.as_deref()),
-                    cell(c.found_via.as_deref()),
+                    or_dash(c.phone.as_deref()),
+                    or_dash(c.handle.as_deref()),
+                    or_dash(c.found_via.as_deref()),
                 ));
             }
         }
-        section(&mut out, "Notes", &report.notes);
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 
@@ -96,7 +82,7 @@ impl MarkdownFormatter {
         }
         b.opt("Title", &report.title);
         b.code_list("Nameservers", &report.nameservers);
-        section(&mut out, "Evidence", &report.evidence);
+        bullet_section(&mut out, "Evidence", &report.evidence);
         out.join("\n")
     }
 
@@ -114,11 +100,11 @@ impl MarkdownFormatter {
                     "| {} | {providers} | {} | {} |",
                     layer.layer.as_str(),
                     MdSafe(&layer.hosts.join(", ")),
-                    cell(layer.network.as_deref()),
+                    or_dash(layer.network.as_deref()),
                 ));
             }
         }
-        section(&mut out, "Notes", &report.notes);
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 
@@ -145,13 +131,13 @@ impl MarkdownFormatter {
                 "| `{}` | {} | {} | {} | {} | {} |",
                 MdCodeCell(&e.domain),
                 e.state.as_str(),
-                cell(e.registrar.as_deref()),
-                cell(e.organization.as_deref()),
+                or_dash(e.registrar.as_deref()),
+                or_dash(e.organization.as_deref()),
                 day(e.expires),
-                cell(e.detail.as_deref()),
+                or_dash(e.detail.as_deref()),
             ));
         }
-        section(&mut out, "Notes", &report.notes);
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 
@@ -224,12 +210,12 @@ impl MarkdownFormatter {
                 day(d.expires),
                 d.days_left
                     .map_or_else(|| "—".to_string(), |n| n.to_string()),
-                cell(d.registrar.as_deref()),
+                or_dash(d.registrar.as_deref()),
                 flag(d.locked),
                 flag(d.dnssec),
             ));
         }
-        section(&mut out, "Notes", &report.notes);
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 
@@ -287,7 +273,7 @@ impl MarkdownFormatter {
             }
             None => b.raw("HTTP", "not captured"),
         }
-        section(&mut out, "Not captured", &bundle.errors);
+        bullet_section(&mut out, "Not captured", &bundle.errors);
         out.join("\n")
     }
 
@@ -319,8 +305,8 @@ impl MarkdownFormatter {
                 ));
             }
         }
-        section(&mut out, "Zone file problems", &report.lint);
-        section(&mut out, "Notes", &report.notes);
+        bullet_section(&mut out, "Zone file problems", &report.lint);
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 
@@ -376,10 +362,10 @@ impl MarkdownFormatter {
         out.extend([String::new(), "### Files".to_string(), String::new()]);
         table_header(&mut out, &["File", "Kind", "Reporter", "Result"]);
         for f in &summary.files {
-            let (kind, reporter, result) = match (&f.report, &f.error) {
+            let (kind, reporter, mut result) = match (&f.report, &f.error) {
                 (Some(MailReport::Dmarc(r)), _) => (
                     "DMARC",
-                    MdSafe(&r.org).to_string(),
+                    format!("{} about {}", MdSafe(&r.org), MdSafe(&r.domain)),
                     format!("{} messages, {} failing", r.messages, r.failing),
                 ),
                 (Some(MailReport::TlsRpt(r)), _) => (
@@ -393,6 +379,10 @@ impl MarkdownFormatter {
                     MdSafe(error.as_deref().unwrap_or("not read")).to_string(),
                 ),
             };
+            // A repeat of an earlier report keeps its numbers and says so.
+            if let (Some(_), Some(error)) = (&f.report, &f.error) {
+                result = format!("{result} ({})", MdSafe(error));
+            }
             out.push(format!(
                 "| `{}` | {kind} | {reporter} | {result} |",
                 MdCodeCell(&f.file)
@@ -448,7 +438,7 @@ impl MarkdownFormatter {
                 ));
             }
         }
-        section(&mut out, "Notes", &report.notes);
+        bullet_section(&mut out, "Notes", &report.notes);
         out.join("\n")
     }
 }

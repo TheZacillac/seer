@@ -97,6 +97,18 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace
+      # Test builds turn on dev-dependency features (insta enables every
+      # regex Unicode class), so a pattern that needs a feature the real
+      # binary lacks passes `cargo test` and panics in a release. Run the
+      # redacted log export, the regex-heaviest path, on a plain build.
+      - name: Smoke test the plain binary (redacted log export)
+        if: runner.os == 'Linux'
+        run: |
+          dir="$(mktemp -d)"
+          printf '%s\n' '{"timestamp":"2026-01-01T00:00:00Z","level":"INFO","target":"seer","fields":{"message":"peer:2001:db8::1 mail admin@example.com"}}' > "$dir/seer.log.2026-01-01"
+          cargo build -p seer-cli
+          ARCANUM_LOG_DIR="$dir" ./target/debug/seer logs export --redact -o - | tee "$dir/out.json"
+          ! grep -q -e '2001:db8' -e 'admin@example.com' "$dir/out.json"
 
   python:
     name: Python (seer-py + seer-api)
@@ -113,9 +125,11 @@ jobs:
       # Lint before the (slow) maturin build so style failures surface fast.
       # Both packages configure ruff in their own pyproject.toml; ruff's
       # per-file config discovery applies the right one to each tree.
+      # ruff and pip-audit are pinned like the actions: a new release must
+      # not turn an unchanged PR red. Raise them by hand.
       - name: Lint (ruff)
         run: |
-          pip install ruff
+          pip install ruff==0.17.8
           ruff check seer-py/python seer-py/tests seer-api
       # Dev profile: the release profile's fat LTO + codegen-units=1 roughly
       # triples this build, and the pytest suite doesn't need optimized code.
@@ -131,7 +145,7 @@ jobs:
       # seer-py and seer-api themselves are local builds and are skipped.
       - name: Audit Python dependencies (pip-audit)
         run: |
-          pip install pip-audit
+          pip install pip-audit==2.10.1
           pip-audit --skip-editable --progress-spinner off
       - name: Test seer-py
         run: python -m pytest seer-py/tests -q

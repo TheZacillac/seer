@@ -38,7 +38,7 @@ function certGauge(c) {
     el("div", {}, el("div", { class: "big" }, "No certificate"), el("div", { class: "summary" }, "HTTPS could not be checked.")));
   const days = typeof c.days_until_expiry === "number" ? c.days_until_expiry : null;
   const span = Math.round((Date.parse(String(c.valid_until)) - Date.parse(String(c.valid_from))) / 86400000) || 90;
-  const tone = c.is_valid && c.hostname_verified !== false ? expiryTone(days, 14) : "danger";
+  const tone = c.is_valid && c.hostname_verified !== false ? expiryTone(days) : "danger";
   const trouble = !c.is_valid ? "Not trusted · " : c.hostname_verified === false ? "Name mismatch · " : "";
   return el("div", { class: `gauge ${tone}` }, ring(days, span, tone),
     el("div", {},
@@ -51,7 +51,7 @@ function domainGauge(d) {
   if (!isObject(d)) return el("div", { class: "gauge muted" }, ring(null, 1, "muted"),
     el("div", {}, el("div", { class: "big" }, "Registration"), el("div", { class: "summary" }, "No expiry date found.")));
   const days = typeof d.days_until_expiry === "number" ? d.days_until_expiry : null;
-  const tone = expiryTone(days, 30);
+  const tone = expiryTone(days);
   return el("div", { class: `gauge ${tone}` }, ring(days, 365, tone),
     el("div", {},
       el("div", { class: "big" }, "Registration"),

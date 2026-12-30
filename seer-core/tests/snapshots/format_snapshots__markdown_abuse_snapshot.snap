@@ -4,11 +4,11 @@ expression: markdown ().format_abuse (& fixture_abuse())
 ---
 ## Abuse contacts: shop.example.com
 
-| Role | Name | Email | Phone | Found via |
-| --- | --- | --- | --- | --- |
-| registrar | Example Registrar, Inc. | `abuse@registrar.example` | +1.5550100 | — |
-| hosting, mail | EXAMPLE-NET | `abuse@net.example` | — | shop.example.com 192.0.2.10 |
-| dns | DNS\|HOST | — | — | ns1.dns.example 198.51.100.1 |
+| Role | Name | Email | Phone | Network | Found via |
+| --- | --- | --- | --- | --- | --- |
+| registrar | Example Registrar, Inc. | `abuse@registrar.example` | +1.5550100 | — | — |
+| hosting, mail | EXAMPLE-NET | `abuse@net.example` | — | NET-192-0-2-0-1 | shop.example.com 192.0.2.10 |
+| dns | DNS\|HOST | — | — | NET-198-51-100-0-1 | ns1.dns.example 198.51.100.1 |
 
 ### Notes
 

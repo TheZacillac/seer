@@ -15,8 +15,9 @@
 //!
 //! This module closes that gap by adding the HTTP half:
 //!
-//! 1. Resolve each candidate host's addresses and walk its CNAME chain (up
-//!    to 8 hops, `MAX_CNAME_HOPS`).
+//! 1. Resolve each candidate host's addresses and read its CNAME chain from
+//!    the A answer (walked one CNAME query per hop, up to 8, `MAX_CNAME_HOPS`,
+//!    only when that answer is an error).
 //! 2. Match every hop against the provider table below — a vanity CNAME
 //!    often points at the provider through an intermediate name. Hosts with
 //!    no provider anywhere in the chain are [`TakeoverVerdict::Safe`] and are
@@ -55,7 +56,7 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::dns::{DnsResolver, RecordData, RecordType};
+use crate::dns::{DnsResolver, DnsStatus, RecordData, RecordType};
 use crate::error::Result;
 use crate::http::GuardedFetcher;
 use crate::validation::{normalize_domain, normalize_host};
@@ -521,12 +522,19 @@ async fn cname_of(
     }))
 }
 
-/// Resolves the addresses of `host` and walks its CNAME chain for a provider.
+/// Resolves the addresses of `host` and reads its CNAME chain for a provider.
+///
+/// The chain is read from an A answer's own CNAME chain, as a recursive
+/// resolver relays it (it keeps the chain on NXDOMAIN, the dangling case).
+/// Asking for the CNAME type instead is not reliable: Exchange Online's
+/// servers answer that query with SERVFAIL. Only when the A answer is
+/// neither NOERROR nor NXDOMAIN — a SERVFAIL at the chain's last zone
+/// usually carries no chain — is the chain walked one CNAME query per hop.
 pub(crate) async fn resolve_host(resolver: &DnsResolver, host: &str) -> HostResolution {
-    let (a, aaaa, cname) = tokio::join!(
+    let (a, aaaa, chained) = tokio::join!(
         Box::pin(resolver.resolve(host, RecordType::A, None)),
         Box::pin(resolver.resolve(host, RecordType::AAAA, None)),
-        Box::pin(cname_of(resolver, host)),
+        Box::pin(resolver.query_unprobed(host, RecordType::A, None)),
     );
 
     let mut addresses = Vec::new();
@@ -547,11 +555,49 @@ pub(crate) async fn resolve_host(resolver: &DnsResolver, host: &str) -> HostReso
         lookup_error = None;
     }
 
-    // A resolver answers a CNAME query with one hop and does not chase it, so
-    // the chain is walked here, one query per hop, until a hop names a
-    // provider, the chain ends, it loops, or the hop cap is reached.
+    let chain: Option<Vec<String>> = chained.ok().and_then(|answer| {
+        matches!(answer.status, DnsStatus::NoError | DnsStatus::NxDomain).then(|| {
+            answer
+                .cname_chain()
+                .filter_map(|r| match &r.data {
+                    RecordData::CNAME { target } => Some(target.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    });
+    let (cname, provider, cname_error) = match chain {
+        Some(hops) => {
+            let provider = hops
+                .iter()
+                .find_map(|hop| match_provider(hop).map(|p| (p, hop.clone())));
+            (hops.into_iter().next(), provider, None)
+        }
+        None => walk_cname_chain(resolver, host).await,
+    };
+
+    HostResolution {
+        addresses,
+        cname,
+        provider,
+        lookup_error,
+        cname_error,
+    }
+}
+
+/// The fallback chain walk: one CNAME query per hop, until a hop names a
+/// provider, the chain ends, it loops, or the hop cap is reached. Returns
+/// the first hop, the provider hop, and the error of a failed hop.
+async fn walk_cname_chain(
+    resolver: &DnsResolver,
+    host: &str,
+) -> (
+    Option<String>,
+    Option<(&'static ProviderFingerprint, String)>,
+    Option<String>,
+) {
     let mut cname_error = None;
-    let cname = cname.unwrap_or_else(|e| {
+    let cname = cname_of(resolver, host).await.unwrap_or_else(|e| {
         cname_error = Some(e);
         None
     });
@@ -572,14 +618,7 @@ pub(crate) async fn resolve_host(resolver: &DnsResolver, host: &str) -> HostReso
             None
         });
     }
-
-    HostResolution {
-        addresses,
-        cname,
-        provider,
-        lookup_error,
-        cname_error,
-    }
+    (cname, provider, cname_error)
 }
 
 /// Turns a completed probe into a finding.
@@ -1312,23 +1351,112 @@ mod tests {
         assert!(!report.has_findings());
     }
 
-    /// A scripted zone: `name`'s CNAME target, or no record.
+    /// A scripted zone: `name`'s CNAME target, or no record. An A query is
+    /// answered as a recursive resolver relays it: the whole chain, then
+    /// NXDOMAIN at its end — or SERVFAIL when the chain loops.
     async fn chain_resolver(chain: &'static [(&'static str, &'static str)]) -> DnsResolver {
         use crate::dns::test_support::{
-            cname_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+            cname_rdata, mock_dns_resolver_default, record, spawn_mock_dns_fn, MockReply,
         };
+        use hickory_resolver::proto::op::ResponseCode;
         use hickory_resolver::proto::rr::RecordType as WireType;
 
-        let port = spawn_mock_dns_fn(move |name, rtype| {
-            match chain.iter().find(|(from, _)| *from == name) {
-                Some((_, to)) if rtype == WireType::CNAME => {
-                    MockReply::Answer(vec![cname_rdata(to)])
+        let target = |name: &str| {
+            chain
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map(|(_, to)| *to)
+        };
+        let port = spawn_mock_dns_fn(move |name, rtype| match rtype {
+            WireType::CNAME => match target(name) {
+                Some(to) => MockReply::Answer(vec![cname_rdata(to)]),
+                None => MockReply::NxDomain,
+            },
+            WireType::A => {
+                let mut records = Vec::new();
+                let mut at = name.to_string();
+                while let Some(to) = target(&at) {
+                    if records.len() > chain.len() {
+                        return MockReply::Rcode(ResponseCode::ServFail);
+                    }
+                    records.push(record(&at, 300, cname_rdata(to)));
+                    at = to.to_string();
                 }
-                _ => MockReply::NxDomain,
+                MockReply::Negative {
+                    code: ResponseCode::NXDomain,
+                    chain: records,
+                    soa: "example.net",
+                }
             }
+            _ => MockReply::NxDomain,
         })
         .await;
         mock_dns_resolver_default(port)
+    }
+
+    /// Regression: the chain was walked with CNAME-type queries, which
+    /// Exchange Online's servers answer with SERVFAIL (NOTIMP), so such a
+    /// host was "inconclusive; re-run to confirm" on every run.
+    #[tokio::test]
+    async fn a_chain_whose_servers_refuse_cname_queries_is_read_from_the_a_answer() {
+        use crate::dns::test_support::{
+            a_rdata, cname_rdata, mock_dns_resolver_default, record, spawn_mock_dns_fn, MockReply,
+        };
+        use hickory_resolver::proto::op::ResponseCode;
+        use hickory_resolver::proto::rr::RecordType as WireType;
+
+        let port = spawn_mock_dns_fn(|_, rtype| match rtype {
+            WireType::A => MockReply::Records(vec![
+                record(
+                    "smtp.example.com",
+                    300,
+                    cname_rdata("example-com.mail.protection.outlook.com"),
+                ),
+                record(
+                    "example-com.mail.protection.outlook.com",
+                    300,
+                    a_rdata([52, 101, 0, 1]),
+                ),
+            ]),
+            WireType::AAAA => MockReply::NoData,
+            _ => MockReply::Rcode(ResponseCode::ServFail),
+        })
+        .await;
+        let report = scan_takeover(
+            &mock_dns_resolver_default(port),
+            "example.com",
+            vec!["smtp.example.com".into()],
+            1,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.inconclusive, 0);
+        assert_eq!(report.findings.len(), 0);
+    }
+
+    /// A SERVFAIL A answer carries no chain: the per-hop walk still reads it.
+    #[tokio::test]
+    async fn a_failed_a_answer_falls_back_to_the_per_hop_walk() {
+        use crate::dns::test_support::{
+            cname_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+        };
+        use hickory_resolver::proto::op::ResponseCode;
+        use hickory_resolver::proto::rr::RecordType as WireType;
+
+        let port = spawn_mock_dns_fn(|name, rtype| match (name, rtype) {
+            ("blog.example.com", WireType::CNAME) => {
+                MockReply::Answer(vec![cname_rdata("gone.github.io")])
+            }
+            (_, WireType::CNAME) => MockReply::NoData,
+            _ => MockReply::Rcode(ResponseCode::ServFail),
+        })
+        .await;
+        let r = resolve_host(&mock_dns_resolver_default(port), "blog.example.com").await;
+        let (provider, hop) = r.provider.expect("provider from the walk");
+        assert_eq!(provider.provider, "GitHub Pages");
+        assert_eq!(hop, "gone.github.io.");
+        assert!(r.cname_error.is_none());
     }
 
     /// Regression: only the first CNAME hop was matched, so a vanity CNAME

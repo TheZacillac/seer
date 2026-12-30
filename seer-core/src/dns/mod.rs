@@ -62,7 +62,7 @@ pub use query::{DnsQueryResult, DnsStatus, FailedType, WildcardProbe};
 pub(crate) use transport::is_local_no_route;
 // Crate-internal: the one wildcard-probe label generator, shared with
 // subdomain classification.
-pub(crate) use names::dns_name_key;
+pub(crate) use names::{dns_name_key, in_zone};
 pub(crate) use query::random_probe_label;
 pub use records::{DnsRecord, RecordData, RecordType, SvcParam};
 pub use resolver::{DnsPresence, DnsResolver};

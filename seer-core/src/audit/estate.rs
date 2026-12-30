@@ -177,13 +177,7 @@ impl Auditor {
                 "{hosts_live} live hosts; the first {limit} were audited (raise the limit to cover more)."
             ));
         }
-        // The CT issuer check reads the whole domain's certificates; the
-        // domain's own audit covers it once.
-        let host_options = AuditOptions {
-            only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
-            with: Vec::new(),
-            ..options.audit.clone()
-        };
+        let host_options = host_options(&options.audit);
         let audited: Vec<(String, Result<super::AuditReport>)> =
             stream::iter(live.into_iter().take(limit))
                 .map(|(host, dangling)| {
@@ -227,6 +221,20 @@ impl Auditor {
             unaudited,
             notes,
         ))
+    }
+}
+
+/// The options each host's audit runs with. The CT issuer check reads the
+/// whole domain's certificates, so the domain's own audit covers it once:
+/// it is skipped, since `[audit] with` in the config would turn it back on.
+fn host_options(audit: &AuditOptions) -> AuditOptions {
+    let mut skip = audit.skip.clone();
+    skip.push(super::checks::ct::CHECK.to_string());
+    AuditOptions {
+        only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
+        skip,
+        with: Vec::new(),
+        ..audit.clone()
     }
 }
 
@@ -301,7 +309,7 @@ fn roll_up(
                 hosts: Vec::new(),
             });
             entry.severity = entry.severity.max(f.severity);
-            entry.hosts.push(summary.domain.clone());
+            entry.hosts.push(f.host.clone());
         }
     }
     let mut findings: Vec<EstateFinding> = by_id
@@ -415,6 +423,7 @@ mod tests {
                     id: id.to_string(),
                     severity: *severity,
                     title: format!("{id} title"),
+                    host: host.to_string(),
                 })
                 .collect(),
         }
@@ -459,6 +468,41 @@ mod tests {
         assert_eq!(report.findings[1].id, "web.csp.missing");
         assert_eq!(report.findings[1].hosts, ["example.com", "www.example.com"]);
         assert_eq!((report.hosts_found, report.hosts_live), (9, 3));
+    }
+
+    /// Regression: a config `[audit] with = ["tls.ct-issuers"]` was chained
+    /// back into every host's audit, one crt.sh query per host.
+    #[test]
+    fn host_audits_never_run_the_ct_issuer_check() {
+        use crate::audit::checks::{ct, Selection};
+        use crate::audit::Category;
+        let mut options = host_options(&AuditOptions::default());
+        let config_with = vec![ct::CHECK.to_string()];
+        for only in [options.only.clone(), vec!["takeover".to_string()]] {
+            options.only = only;
+            let selection = Selection {
+                only: &options.only,
+                skip: &options.skip,
+                with: &config_with,
+                third_party: true,
+                allow_active: false,
+            };
+            assert!(!selection.includes(&ct::SPEC, ct::CHECK, Category::Tls));
+        }
+    }
+
+    /// Regression: every finding was filed under the audited host, so the
+    /// apex audit's takeover hit on `www` was listed under the apex.
+    #[test]
+    fn a_finding_is_listed_under_its_own_host() {
+        let mut apex = summary(
+            "example.com",
+            Some(Letter::F),
+            &[("takeover.cname.vulnerable", Severity::Critical)],
+        );
+        apex.findings[0].host = "www.example.com".into();
+        let report = roll_up(apex, vec![], 1, 0, false, false, vec![]);
+        assert_eq!(report.findings[0].hosts, ["www.example.com"]);
     }
 
     #[test]

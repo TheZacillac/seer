@@ -49,6 +49,7 @@ from .._contract import (
     AUDIT_CHECKS_MAX,
     BULK_LIMIT,
     DOMAIN_MAX_LENGTH,
+    EXPIRING_SOON_DAYS,
     HEAVY_LIMIT,
     IP_MAX_LENGTH,
     MAX_BULK_DOMAINS,
@@ -585,6 +586,8 @@ _UI_SHARED = {
     "/* seer:common.css */": "_common.css",
     "// seer:common.js": "_common.js",
 }
+# In `_common.js`: where the expiry threshold goes.
+_EXPIRING_SOON_MARKER = "/* seer:expiring_soon_days */"
 
 
 def _view_html(file: str) -> str:
@@ -594,7 +597,8 @@ def _view_html(file: str) -> str:
         if html.count(marker) != 1:
             raise RuntimeError(f"MCP view {file} must hold {marker!r} exactly once")
         html = html.replace(marker, ui.joinpath(shared).read_text(encoding="utf-8"))
-    return html
+    # One expiry threshold for every card, the one core's reports use.
+    return html.replace(_EXPIRING_SOON_MARKER, str(EXPIRING_SOON_DAYS))
 
 
 # Read once at import: a view missing from the installed package fails the

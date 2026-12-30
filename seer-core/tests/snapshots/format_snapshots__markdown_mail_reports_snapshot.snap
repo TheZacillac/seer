@@ -2,7 +2,7 @@
 source: seer-core/tests/format_snapshots.rs
 expression: markdown ().format_mail_reports (& fixture_mail_reports())
 ---
-## Mail reports: 3 files
+## Mail reports: 4 files
 
 - **DMARC**: 57 messages in 1 report, 17 failing
 - **TLS**: 105 sessions in 1 report, 5 failed
@@ -24,6 +24,7 @@ expression: markdown ().format_mail_reports (& fixture_mail_reports())
 
 | File | Kind | Reporter | Result |
 | --- | --- | --- | --- |
-| `google.com!example.com!1700000000!1700086399.xml.gz` | DMARC | google.com | 57 messages, 17 failing |
+| `google.com!example.com!1700000000!1700086399.xml.gz` | DMARC | google.com about example.com | 57 messages, 17 failing |
 | `tls.json` | TLS | Example Mail | 105 sessions, 5 failed |
 | `notes.txt` | — | — | not a DMARC aggregate report (XML) or an SMTP TLS report (JSON) |
+| `copy.xml` | DMARC | google.com about example.com | 57 messages, 17 failing (duplicate of google.com!example.com!1700000000!1700086399.xml.gz) |

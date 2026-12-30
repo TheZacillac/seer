@@ -6,6 +6,7 @@
 
 use axum::response::Response;
 use seer_core::validation::{normalize_domain, normalize_host};
+use seer_core::AuditOptions;
 use serde::Deserialize;
 
 use crate::call::Call;
@@ -117,17 +118,89 @@ pub async fn headers(
         .await
 }
 
+/// Query parameters of the audit, as seer-api's `/audit` takes them.
+#[derive(Debug, Deserialize)]
+pub struct AuditQuery {
+    /// Comma-separated check or category names to run (default all).
+    only: Option<String>,
+    /// Comma-separated check or category names to leave out.
+    skip: Option<String>,
+    /// `false` leaves out the checks that ask outside services about the
+    /// domain's addresses (default `true`).
+    third_party: Option<bool>,
+    /// `json` (default), `sarif` (SARIF 2.1.0) or `junit` (JUnit XML).
+    #[serde(default)]
+    format: AuditFormat,
+}
+
+/// The shape of an audit answer.
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditFormat {
+    /// The report itself.
+    #[default]
+    Json,
+    /// SARIF 2.1.0, for code-scanning tools.
+    Sarif,
+    /// JUnit XML, one suite per category.
+    Junit,
+}
+
 /// `GET /audit/{domain}`: the graded security audit. Around forty
 /// outbound requests, so it is a heavy route with its own deadline.
 pub async fn audit(
     call: Call,
     PathParams(domain): PathParams<String>,
+    QueryParams(query): QueryParams<AuditQuery>,
 ) -> Result<Response, ApiError> {
     edge::domain(&domain)?;
+    let only = edge::audit_checks(query.only.as_deref())?;
+    let skip = edge::audit_checks(query.skip.as_deref())?;
     edge::public_literal(&domain, 443).await?;
     // The host is the finer of the two names an audit uses.
     let host = normalize_host(&domain)?;
-    call.respond(&[&host], call.state.core.audit(&domain)).await
+    let third_party = query.third_party.unwrap_or(true);
+    // Everything that selects the answer is in the key. A name holding the
+    // key separator is not a check, so core refuses it and nothing is cached.
+    let (only_key, skip_key) = (only.join(","), skip.join(","));
+    let format = query.format;
+    let parts = [
+        host.as_str(),
+        match format {
+            AuditFormat::Json => "json",
+            AuditFormat::Sarif => "sarif",
+            AuditFormat::Junit => "junit",
+        },
+        if third_party {
+            "third_party"
+        } else {
+            "no_third_party"
+        },
+        &only_key,
+        &skip_key,
+    ];
+    // Default for the rest: no opt-in checks and no active probes, which
+    // only the CLI may run.
+    let options = AuditOptions {
+        only,
+        skip,
+        no_third_party: !third_party,
+        ..AuditOptions::default()
+    };
+    let work = call.state.core.audit(&domain, options);
+    match format {
+        AuditFormat::Json => call.respond(&parts, work).await,
+        AuditFormat::Sarif => {
+            call.respond(&parts, async { work.await.map(|report| report.to_sarif()) })
+                .await
+        }
+        AuditFormat::Junit => {
+            call.respond_as(&parts, "application/xml", work, |report| {
+                Ok(report.to_junit().into())
+            })
+            .await
+        }
+    }
 }
 
 /// Query parameters of the scans that fan out over many hosts.

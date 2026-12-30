@@ -550,7 +550,7 @@ fn downgrade(verdict: PostureVerdict) -> PostureVerdict {
 }
 
 /// Extracts the TXT record strings from a resolved record set.
-fn txt_strings(records: &[crate::dns::DnsRecord]) -> Vec<String> {
+pub(crate) fn txt_strings(records: &[crate::dns::DnsRecord]) -> Vec<String> {
     records
         .iter()
         .filter_map(|r| match &r.data {

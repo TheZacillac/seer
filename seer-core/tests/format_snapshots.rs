@@ -2319,6 +2319,7 @@ fn fixture_estate() -> seer_core::EstateReport {
                 id: "web.csp.missing".into(),
                 severity: Severity::Medium,
                 title: "No Content-Security-Policy".into(),
+                host: host.into(),
             }],
         };
     seer_core::EstateReport {
@@ -2590,7 +2591,7 @@ fn fixture_mail_reports() -> seer_core::MailReportSummary {
         dkim: vec![],
         spf: vec![],
     };
-    summarize(vec![
+    let mut files = vec![
         MailReportFile {
             file: "google.com!example.com!1700000000!1700086399.xml.gz".into(),
             report: Some(MailReport::Dmarc(DmarcAggregate {
@@ -2640,7 +2641,13 @@ fn fixture_mail_reports() -> seer_core::MailReportSummary {
             report: None,
             error: Some("not a DMARC aggregate report (XML) or an SMTP TLS report (JSON)".into()),
         },
-    ])
+    ];
+    // The same DMARC report again, as a second `rua=` mailbox delivers it.
+    files.push(MailReportFile {
+        file: "copy.xml".into(),
+        ..files[0].clone()
+    });
+    summarize(files)
 }
 
 fn fixture_doctor() -> seer_core::doctor::DoctorReport {

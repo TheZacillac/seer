@@ -178,16 +178,16 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
             Query::Drift { domain, record }
         }
         "caa" => Query::Caa(arg()?),
-        "blocklist" | "dnsbl" => Query::Blocklist(arg()?),
-        "routing" | "asn" => Query::Routing(arg()?),
+        "blocklist" => Query::Blocklist(arg()?),
+        "routing" => Query::Routing(arg()?),
         "abuse" => Query::Abuse(arg()?),
         "parked" => Query::Parked(arg()?),
-        "stack" | "providers" => Query::Stack(arg()?),
+        "stack" => Query::Stack(arg()?),
         "sweep" => Query::Sweep {
             label: arg()?,
             tlds: Vec::new(),
         },
-        "svcb" | "https-rr" => Query::Service(arg()?),
+        "svcb" => Query::Service(arg()?),
         "evidence" => Query::Evidence {
             target: arg()?,
             output: None,
@@ -201,7 +201,11 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
         "headers" => Query::Headers(arg()?),
         "audit" => Query::Audit {
             domain: arg()?,
-            options: seer_core::AuditOptions::default(),
+            // Same user as `seer audit`, so the same active probes may run.
+            options: seer_core::AuditOptions {
+                allow_active: true,
+                ..Default::default()
+            },
             baseline: None,
             record: false,
             sarif: None,
@@ -789,6 +793,16 @@ mod tests {
         assert!(matches!(
             parse_query("doctor", &["doctor"]),
             Ok(Query::Doctor)
+        ));
+    }
+
+    /// The REPL audit used to refuse the active probes `[audit] with`
+    /// turns on, which `seer audit` runs.
+    #[test]
+    fn repl_audit_allows_active_probes() {
+        assert!(matches!(
+            parse_query("audit", &["audit", "example.com"]),
+            Ok(Query::Audit { ref options, .. }) if options.allow_active
         ));
     }
 

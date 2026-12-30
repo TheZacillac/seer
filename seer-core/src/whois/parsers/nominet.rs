@@ -292,17 +292,9 @@ fn parse_nominet_date(date_str: &str) -> Option<Timestamp> {
         .find_map(|fmt| dates::parse_utc(fmt, cleaned))
 }
 
-/// Checks if a value is a privacy/redaction placeholder.
+/// Checks if a value is empty or a privacy/redaction placeholder.
 fn is_redacted(value: &str) -> bool {
-    let lower = value.to_lowercase();
-    lower.contains("redacted")
-        || lower.contains("data protected")
-        || lower.contains("privacy")
-        || lower.contains("not disclosed")
-        || lower.contains("withheld")
-        || lower == "n/a"
-        || lower == "none"
-        || value.is_empty()
+    value.is_empty() || crate::whois::is_placeholder_value(value)
 }
 
 #[cfg(test)]

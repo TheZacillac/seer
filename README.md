@@ -961,7 +961,7 @@ operation:
 | `/subdomains/{domain}` | Names from CT logs (`?resolve=true` classifies them; `?concurrency=`) |
 | `/takeover/{domain}` | Subdomain takeover exposure (`?concurrency=`) |
 | `/confusables/{domain}` | Registered look-alike domains (`?concurrency=`) |
-| `/audit/{domain}` | The graded security audit |
+| `/audit/{domain}` | The graded security audit (`only`, `skip`, `third_party=false`; `format=sarif` or `format=junit`) |
 
 Callers are **keyed** (`Authorization: Bearer $SEER_API_KEY`) or, when
 `public = true`, **anonymous**. A wrong key is always a 401. Errors are
@@ -1190,7 +1190,10 @@ retention_days = 14  # the newest N daily files are kept (1–365)
 ```
 
 When on, seer writes one file per day, `~/.seer/logs/seer.log.YYYY-MM-DD`,
-as JSON lines. The folder is owner-only (0700) and the files 0600 on Unix.
+as JSON lines. On Unix the folder is owner-only (0700) and the files there
+at startup 0600; a file started at the day's rollover gets your umask's mode,
+so an `ARCANUM_LOG_DIR` that already existed (seer leaves its permissions as
+they are) may let others read it.
 The file has its own level, so a `debug` file does not make the console
 chatty. `ARCANUM_LOG_FILE`, `ARCANUM_LOG_LEVEL` (then `RUST_LOG`) and
 `ARCANUM_LOG_DIR` override the table.

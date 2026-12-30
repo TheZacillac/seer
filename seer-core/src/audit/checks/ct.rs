@@ -17,7 +17,7 @@ use crate::caa::{classify_issuer, lookup_caa, CaaPolicy, IssuerCaaMatch};
 use crate::subdomains::IssuanceReport;
 
 const T: Category = Category::Tls;
-const CHECK: &str = "tls.ct-issuers";
+pub(crate) const CHECK: &str = "tls.ct-issuers";
 
 pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, T)],

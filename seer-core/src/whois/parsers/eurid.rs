@@ -23,7 +23,7 @@
 //!         ns2bru.europa.eu (147.67.250.3)
 //! ```
 
-use super::{push_bounded, MAX_NAMESERVERS};
+use super::{extract_field, push_bounded, MAX_NAMESERVERS};
 use crate::whois::parser::WhoisResponse;
 
 static_regex! {
@@ -42,7 +42,6 @@ pub(super) const TLDS: &[&str] = &["eu", "xn--e1a4c", "xn--qxa6a"];
 /// Parses .eu domains using the EURid format.
 pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     let mut registrar = None;
-    let mut registrar_url = None;
     let mut nameservers = Vec::new();
     let mut tech_org = None;
     let mut tech_email = None;
@@ -114,10 +113,6 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                         if registrar.is_none() {
                             registrar = Some(val);
                         }
-                    } else if let Some(val) = extract_field(trimmed, "Website") {
-                        if registrar_url.is_none() {
-                            registrar_url = Some(val);
-                        }
                     }
                 }
                 Section::Technical => {
@@ -155,27 +150,6 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
         // EURid redacts registrant info and omits dates on port 43.
         ..Default::default()
     }
-}
-
-/// Extract a value from a `Key: Value` line.
-///
-/// Matches `key` case-insensitively, immediately followed by `:`, then returns
-/// the trimmed remainder with original casing.
-///
-/// The value is sliced at the actual `:` separator (always a valid char
-/// boundary) rather than by `key.len()`. `key.len()` is the byte length of the
-/// ASCII key, but `to_lowercase()` is not length-preserving for all Unicode, so
-/// indexing the untrusted original line by it could land off a char boundary
-/// and panic.
-fn extract_field(line: &str, key: &str) -> Option<String> {
-    let (prefix, value) = line.split_once(':')?;
-    if prefix.eq_ignore_ascii_case(key) {
-        let value = value.trim();
-        if !value.is_empty() {
-            return Some(value.to_string());
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -282,35 +256,5 @@ Please visit www.eurid.eu for more info."#;
 
         // EURid redacts registrant on port 43
         assert!(result.registrant.is_none());
-    }
-
-    #[test]
-    fn extract_field_is_char_boundary_safe() {
-        // WHOIS bodies are untrusted. The old impl sliced the ORIGINAL line by
-        // `key.len() + 1`, derived from the lowercased copy; `to_lowercase()` is
-        // not length-preserving for all Unicode (e.g. Turkish İ → i̇, 2→3
-        // bytes), so that index could fall off a char boundary and panic. The
-        // value must come from the actual `:` separator (always a boundary) and
-        // keep its original casing, including multibyte content.
-        assert_eq!(
-            extract_field("Name: Müller & Söhne KG", "Name").as_deref(),
-            Some("Müller & Söhne KG")
-        );
-        assert_eq!(
-            extract_field("Website:Ünïcode", "Website").as_deref(),
-            Some("Ünïcode")
-        );
-    }
-
-    #[test]
-    fn extract_field_preserves_strict_match_semantics() {
-        // Regression guard: matches the old `starts_with("key:")` gate exactly.
-        assert_eq!(
-            extract_field("Website: https://example.eu", "Website").as_deref(),
-            Some("https://example.eu")
-        );
-        assert_eq!(extract_field("Name:", "Name"), None); // empty value
-        assert_eq!(extract_field("Other: x", "Name"), None); // wrong key
-        assert_eq!(extract_field("Name : x", "Name"), None); // space before colon
     }
 }

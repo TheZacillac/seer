@@ -97,7 +97,7 @@ use tracing::{debug, instrument};
 use super::resolver::{apply_standard_opts, build_recursive_resolver, fqdn, single_server_config};
 use super::seams::Seams;
 use super::transport::{is_local_no_route, partition_reserved, Transport};
-use super::{dns_name_key, DEFAULT_DNS_TIMEOUT};
+use super::{dns_name_key, in_zone, DEFAULT_DNS_TIMEOUT};
 use crate::error::{Result, SeerError};
 use crate::rdap::RdapClient;
 use crate::validation::normalize_domain;
@@ -1091,7 +1091,7 @@ impl DelegationChecker {
             }
             Err(e) if e.is_no_records_found() => Ok(Vec::new()),
             Err(e) => Err(SeerError::DnsError(format!(
-                "NS lookup for parent zone {} failed: {}",
+                "NS lookup for {} failed: {}",
                 zone, e
             ))),
         }
@@ -1397,7 +1397,7 @@ fn parent_answer(direct: DirectNs, domain: &str) -> ParentAnswer {
             response_code,
             soa_zone: Some(zone),
             ..
-        } if zone_contains(&zone, domain) => ParentAnswer::Negative(response_code),
+        } if in_zone(domain, &zone) => ParentAnswer::Negative(response_code),
         DirectNs::Response { response_code, .. } => ParentAnswer::Lame(format!(
             "gave no delegation for {domain} ({response_code} without the zone's SOA)"
         )),
@@ -1407,15 +1407,6 @@ fn parent_answer(direct: DirectNs, domain: &str) -> ParentAnswer {
             ParentAnswer::Lame(format!("not probed — no route from this host ({reason})"))
         }
     }
-}
-
-/// True when `name` is `zone` or a name below it (both normalized).
-fn zone_contains(zone: &str, name: &str) -> bool {
-    zone.is_empty()
-        || name == zone
-        || name
-            .strip_suffix(zone)
-            .is_some_and(|rest| rest.ends_with('.'))
 }
 
 #[cfg(test)]

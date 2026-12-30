@@ -13,5 +13,5 @@ expression: markdown ().format_follow (& fixture_follow())
 
 | # | Time | Records | Status |
 | --- | --- | --- | --- |
-| 1 | 12:00:00 | 1 | initial |
-| 2 | 12:00:30 | 1 | CHANGED |
+| 1 | 12:00:00 UTC | 1 | initial |
+| 2 | 12:00:30 UTC | 1 | CHANGED |

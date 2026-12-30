@@ -4,7 +4,7 @@ expression: markdown ().format_dns_comparison (& fixture_dns_comparison())
 ---
 ## DNS Comparison: example.com A
 
-**Result**: Records differ
+**Result**: 1.1.1.1 gave no usable answer
 
 ### Server A (8.8.8.8)
 

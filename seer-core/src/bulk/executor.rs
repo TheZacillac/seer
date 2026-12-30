@@ -171,6 +171,9 @@ pub struct BulkExecutor {
     ssl_checker: SslChecker,
     routing_checker: crate::routing::RoutingChecker,
     auditor: Arc<crate::audit::Auditor>,
+    /// Lets `bulk audit` run the active probes `[audit] with` names; see
+    /// [`AuditOptions::allow_active`](crate::audit::AuditOptions::allow_active).
+    allow_active: bool,
     /// Upstream nameserver for DNS operations (`None` = the resolver
     /// default), so `bulk dns` honors the config's `nameserver` like `dig`.
     nameserver: Option<String>,
@@ -197,6 +200,7 @@ impl BulkExecutor {
             ssl_checker: SslChecker::new(),
             routing_checker: crate::routing::RoutingChecker::new(),
             auditor: Arc::new(crate::audit::Auditor::new()),
+            allow_active: false,
             nameserver: None,
         }
     }
@@ -234,6 +238,20 @@ impl BulkExecutor {
     pub fn with_rate_limit(mut self, delay: Duration) -> Self {
         self.rate_limit_delay = delay;
         self
+    }
+
+    /// Lets audits run active probes (off by default). Only the CLI sets
+    /// it, for the reason [`AuditOptions::allow_active`](crate::audit::AuditOptions::allow_active) gives.
+    pub fn with_active_probes(mut self, allow: bool) -> Self {
+        self.allow_active = allow;
+        self
+    }
+
+    fn audit_options(&self) -> crate::audit::AuditOptions {
+        crate::audit::AuditOptions {
+            allow_active: self.allow_active,
+            ..Default::default()
+        }
     }
 
     #[instrument(skip(self, operations, progress), fields(count = operations.len(), concurrency = self.concurrency))]
@@ -466,10 +484,7 @@ impl BulkExecutor {
             }
             BulkOperation::Audit { domain } => {
                 // `[audit]` in the config still chooses the checks.
-                let report = self
-                    .auditor
-                    .audit(domain, crate::audit::AuditOptions::default())
-                    .await?;
+                let report = self.auditor.audit(domain, self.audit_options()).await?;
                 Ok(BulkResultData::Audit(report.summary()))
             }
         }
@@ -625,6 +640,14 @@ csv,format,example.org
             parse_domains_from_file("\u{FEFF}example.com\n"),
             vec!["example.com"]
         );
+    }
+
+    /// Active probes stay off unless the caller (the CLI) turns them on.
+    #[test]
+    fn audit_active_probes_are_the_callers_choice() {
+        assert!(!BulkExecutor::new().audit_options().allow_active);
+        let executor = BulkExecutor::new().with_active_probes(true);
+        assert!(executor.audit_options().allow_active);
     }
 
     #[test]

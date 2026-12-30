@@ -397,6 +397,8 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dict.set_item("concurrency_max", shared::CONCURRENCY_MAX)?;
     dict.set_item("bulk_domains_max", shared::BULK_DOMAINS_MAX)?;
     dict.set_item("heavy_slots", shared::HEAVY_SLOTS)?;
+    dict.set_item("expiring_soon_days", shared::EXPIRING_SOON_DAYS)?;
+    dict.set_item("audit_checks_max_length", shared::AUDIT_CHECKS_MAX_LENGTH)?;
     dict.set_item("rate_limits", rate_limits)?;
     Ok(dict)
 }
@@ -448,6 +450,10 @@ call_fn! {
     posture(domain: String) => seer_core::lookup_email_posture(&DNS_RESOLVER, &domain, None);
     headers(domain: String)
         => seer_core::audit_headers(&domain, seer_core::DEFAULT_HEADER_TIMEOUT);
+    /// CAA policy for a domain. The input goes to core as given: normalizing
+    /// it is core's job (a presentation-layer `normalize_domain` here dropped
+    /// `www.`, which has its own CAA answer).
+    caa(domain: String) => seer_core::caa::lookup_caa(&DNS_RESOLVER, &domain, None);
     /// Check a domain, its web addresses and its mail hosts against DNS
     /// blocklists. Returns the report as a dict; `listed` is true when any
     /// list answered with a listing, and lists that refused the query are
@@ -907,17 +913,13 @@ fn bulk_dig<'py>(
     #[pyo3(from_py_with = int_arg)] concurrency: i64,
     progress: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    validate_domains(&domains)?;
-    let concurrency = validate_concurrency(concurrency)?;
     let record_type = parse_record_type(record_type)?;
-    let operations = domains
-        .into_iter()
-        .map(|domain| BulkOperation::Dns {
+    run_bulk(py, domains, concurrency, progress, |domain| {
+        BulkOperation::Dns {
             domain,
             record_type,
-        })
-        .collect();
-    execute_bulk(py, operations, concurrency, progress)
+        }
+    })
 }
 
 #[pyfunction]
@@ -929,28 +931,13 @@ fn bulk_propagation<'py>(
     #[pyo3(from_py_with = int_arg)] concurrency: i64,
     progress: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    validate_domains(&domains)?;
-    let concurrency = validate_concurrency(concurrency)?;
     let record_type = parse_record_type(record_type)?;
-    let operations = domains
-        .into_iter()
-        .map(|domain| BulkOperation::Propagation {
+    run_bulk(py, domains, concurrency, progress, |domain| {
+        BulkOperation::Propagation {
             domain,
             record_type,
-        })
-        .collect();
-    execute_bulk(py, operations, concurrency, progress)
-}
-
-/// CAA policy for a domain. The input goes to core as given: normalizing it
-/// is core's job (a presentation-layer `normalize_domain` here dropped `www.`,
-/// which has its own CAA answer).
-#[pyfunction]
-fn caa<'py>(py: Python<'py>, domain: String) -> PyResult<Bound<'py, PyAny>> {
-    let policy = run_async(py, async move {
-        seer_core::caa::lookup_caa(&DNS_RESOLVER, &domain, None).await
-    })?;
-    to_py(py, &policy)
+        }
+    })
 }
 
 #[pyfunction]

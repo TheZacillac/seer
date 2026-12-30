@@ -378,7 +378,17 @@ impl Tasks {
         let clients = Arc::clone(&self.clients);
         let config = self.config.clone();
         let handle = tokio::spawn(async move {
-            let result = data::fetch(req, &clients, &config).await;
+            let result = data::fetch(req, &clients, &config)
+                .await
+                .map(|(data, footnote)| {
+                    if let Some(msg) = footnote {
+                        let _ = tx.send(Msg::Toast {
+                            tone: Tone::Warn,
+                            msg,
+                        });
+                    }
+                    data
+                });
             let _ = tx.send(Msg::Data { lens, gen, result });
         })
         .abort_handle();
@@ -464,7 +474,8 @@ impl Tasks {
                     Ok(operations) => {
                         // from_config: honor ~/.seer/config.toml (concurrency,
                         // rate limit, timeouts) like `seer bulk` does.
-                        let executor = seer_core::BulkExecutor::from_config(&self.config);
+                        let executor = seer_core::BulkExecutor::from_config(&self.config)
+                            .with_active_probes(true);
                         let run = run_bulk(self.tx.clone(), executor, operations, p.gen);
                         self.bulk = Some(tokio::spawn(run).abort_handle());
                     }
@@ -475,7 +486,8 @@ impl Tasks {
             Action::StartBulkFromFile { op, path, gen } => {
                 self.stop_bulk();
                 let tx = self.tx.clone();
-                let executor = seer_core::BulkExecutor::from_config(&self.config);
+                let executor =
+                    seer_core::BulkExecutor::from_config(&self.config).with_active_probes(true);
                 // The file read is blocking and the run must own the abort
                 // handle, so the whole load+run lives in one task.
                 let handle = tokio::spawn(async move {

@@ -200,6 +200,10 @@ pub async fn watch_check(
             &mut report,
             &auditor,
             &mut baselines,
+            seer_core::AuditOptions {
+                allow_active: true,
+                ..Default::default()
+            },
             config.bulk.concurrency.min(WATCH_AUDIT_CONCURRENCY),
         )
         .await;

@@ -62,6 +62,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`audit --with` takes check names only.** A category name there (or in
+  `[audit] with`) is now an error, and a check left out by
+  `--no-third-party` says "third-party checks are off".
+- **seer-server refuses a malformed `cors_origins` entry** at startup: one
+  with capital letters or a default port (`:443`) would never match a
+  browser's `Origin`.
+- `avail` recognizes redemption and pending-delete by the same rule as
+  `info`.
+- **Breaking (seer-core Rust API):** `AbuseReport::emails()` and
+  `logging::log_dir()` are removed (nothing used them);
+  `watchlist::audit_watchlist` takes `AuditOptions`; `BulkExecutor` gains
+  `with_active_probes(bool)`, off by default.
+- **seer-api needs the matching bindings:** `seer.contract()` gains
+  `expiring_soon_days` and `audit_checks_max_length`, and seer-api refuses
+  to start with bindings that lack them.
+
 - REPL: the grey usage hint no longer disappears once you start typing a
   command's arguments. After each word it shows the arguments still to give
   (`follow example.com 20 ` hints `[interval_minutes] [type] [@server]
@@ -83,6 +99,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignored (`on` used to work for `SEER_TRUST_PROXY` only).
 
 ### Fixed
+- **`seer logs export --redact` no longer panics in release builds.** The
+  workspace's `regex` lacked the `unicode-gencat` feature, which test builds
+  got from a dev-dependency. CI now runs the plain binary once. Redaction
+  also hides IPv6 after a word and colon (`peer:2001:db8::1`, SPF `ip6:`).
+- **Audit findings about several hosts list them** (`subjects`), so
+  `--baseline` and the watch audit report a newly affected nameserver,
+  file, port or address instead of accepting it, and their SARIF
+  fingerprints differ (alerts for email, SMTP and DKIM findings re-key
+  once).
+- **`audit --estate` puts each finding under its host**, no longer
+  re-scans the apex for takeover when auditing `www.` or a subdomain, runs
+  the crt.sh issuer check once instead of once per host, and shows a
+  spinner. Summary `findings` entries gain `host`.
+- **The REPL, TUI, `watch --audit` and `bulk audit` run the active probes**
+  `[audit] with` turns on, as `seer audit` does.
+- **seer-server `/audit/{domain}` honors `only`, `skip`, `third_party` and
+  `format`** (json, sarif, junit), as seer-api does, and a cached answer's
+  `max-age` is its remaining lifetime.
+- **`takeover` and `subdomains --classify` read the CNAME chain from the
+  address answer**, so a host behind a provider that refuses CNAME queries
+  (Exchange Online) is no longer inconclusive.
+- **The MTA-STS check** reports a policy host that does not exist or
+  resolves to a private address as an unusable policy, not incomplete.
+- `ssl` and `status` for an IP address no longer ask for CAA records.
+- **`mailreport` counts a report given twice once**; the repeat says
+  `duplicate of <file>`.
+- `portfolio` rounds days past expiry like `status` and `info`, and reads
+  DNSSEC `true`/`false`.
+- `compare` says "<server> gave no usable answer" when a server errored,
+  instead of "Records differ"; `propagation` refuses an SRV name with a bad
+  `_service` label as one input error; the delegation warning no longer
+  calls the domain's own zone its parent.
+- `tld`, `tld_info` and the "check the registry directly" hints link a
+  ccTLD's IANA page instead of a guessed `nic.<cc>` site; `tld com.`
+  accepts a trailing dot.
+- RDAP redaction placeholders in registrant and contact fields read as
+  absent, as in WHOIS.
+- The TUI DNS lens names ANY types that got no reply, and the TUI warns
+  when lookup history could not be saved. The REPL aliases `dnsbl`, `asn`,
+  `providers` and `https-rr` work in help, usage and completion.
+- Markdown output escapes `&`, the YAML output escapes U+FEFF, U+FFFE and
+  U+FFFF, and more invisible characters (U+2060–2064, tag characters) are
+  stripped from remote text. Markdown `abuse` gains a Network column,
+  `blocklist` a Host column; `follow` prints its times as UTC.
+- **MCP cards:** certificate, status, diff and bulk cards warn at 30 days
+  left, like the CLI (was 14); the audit card colors grades and severities
+  as the CLI does. seer-api's `/metrics` counts bulk, stream and list routes
+  under their own paths.
 - **Minus and plus grades keep their color.** `seer headers` and the TUI
   colored a header grade such as `A-` or `B+` red, like an F; they now use
   the letter's band, as the audit does.

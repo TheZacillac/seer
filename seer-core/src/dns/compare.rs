@@ -139,8 +139,8 @@ impl DnsComparison {
 
     /// One line saying how the servers compare — the reading every renderer
     /// shares: `Records match`, both outcomes when they differ
-    /// (`Responses differ: NXDOMAIN vs NODATA`), `CNAME chains differ`, or
-    /// `Records differ`.
+    /// (`Responses differ: NXDOMAIN vs NODATA`), `CNAME chains differ`,
+    /// `<server> gave no usable answer` when one errored, or `Records differ`.
     pub fn summary(&self) -> String {
         if self.matches {
             return "Records match".to_string();
@@ -157,6 +157,12 @@ impl DnsComparison {
             if !self.chain_matches() {
                 return "CNAME chains differ".to_string();
             }
+        }
+        if let Some(s) = [&self.server_a, &self.server_b]
+            .into_iter()
+            .find(|s| s.error.is_some())
+        {
+            return format!("{} gave no usable answer", s.nameserver);
         }
         "Records differ".to_string()
     }
@@ -632,7 +638,11 @@ mod tests {
         assert_eq!(cmp.server_b.status, None);
         assert_eq!(cmp.server_b.error.as_deref(), Some("timed out"));
         assert!(!cmp.matches);
-        assert_eq!(cmp.summary(), "Records differ");
+        // A dead server is not a data mismatch.
+        assert_eq!(
+            cmp.summary(),
+            format!("{} gave no usable answer", cmp.server_a.nameserver)
+        );
     }
 
     #[test]

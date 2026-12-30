@@ -286,12 +286,7 @@ fn first_public(records: &[DnsRecord]) -> Option<IpAddr> {
 fn suffix_match(table: &'static [(&str, &str)], host: &str) -> Option<&'static str> {
     table
         .iter()
-        .find(|(suffix, _)| {
-            host == *suffix
-                || host
-                    .strip_suffix(suffix)
-                    .is_some_and(|rest| rest.ends_with('.'))
-        })
+        .find(|(suffix, _)| crate::dns::in_zone(host, suffix))
         .map(|(_, name)| *name)
 }
 

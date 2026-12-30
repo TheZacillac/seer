@@ -111,9 +111,11 @@ opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic"] }
 
 # Utilities
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
-# No pattern uses \p{..} classes; unicode-perl/unicode-case keep \s\d\w\b and
-# (?i) Unicode-aware (e.g. accented AFNIC labels).
-regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+# unicode-perl/unicode-case keep \s\d\w\b and (?i) Unicode-aware (e.g.
+# accented AFNIC labels); unicode-gencat is for \p{L}/\p{N} (the log
+# export's redaction). Test builds get every Unicode feature through insta,
+# so a missing one shows only in a normal build (a test checks this list).
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case", "unicode-gencat"] }
 url = "2"
 base64 = "0.23"
 rand = "0.10"

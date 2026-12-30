@@ -27,8 +27,8 @@ use tracing::Instrument;
 use crate::client_ip::{client_ip, forwarded_for, ClientAddr};
 use crate::error::ApiError;
 use crate::limit::{self, Subject};
-use crate::settings::{CorsOrigins, Settings};
-use crate::state::{AppState, Clients, Deadline};
+use crate::settings::CorsOrigins;
+use crate::state::{AppState, Deadline};
 use crate::tier::{self, Caller, Tier};
 
 /// The response header carrying the id that also tags the request's log
@@ -83,13 +83,8 @@ impl Route {
 }
 
 /// Builds the application: every route in `routes` behind the gate, plus
-/// `/health`, the JSON 404 and the response layers.
-pub fn router(settings: Settings, clients: Clients, routes: Vec<Route>) -> Router {
-    assemble(AppState::new(settings, clients, &routes), routes)
-}
-
-/// [`router`] over state that already exists (it must have been built from
-/// the same `routes`).
+/// `/health`, the JSON 404 and the response layers, over `state` (which
+/// must have been built from the same `routes`).
 pub fn assemble(state: AppState, routes: Vec<Route>) -> Router {
     let mut app = Router::new();
     for route in routes {
@@ -306,6 +301,8 @@ mod tests {
     use super::*;
     use crate::call::Call;
     use crate::edge::PathParams;
+    use crate::settings::Settings;
+    use crate::state::Clients;
     use crate::test_support::{get, get_with_key, send, send_from, KEY};
     use crate::tier::Caller;
     use axum::http::{header, Method, StatusCode};
@@ -434,7 +431,8 @@ mod tests {
         let mut settings = Settings::new(&server, key.map(str::to_string)).unwrap();
         adjust(&mut settings);
         let clients = Clients::from_config(&SeerConfig::default());
-        router(settings, clients, stub_routes())
+        let routes = stub_routes();
+        assemble(AppState::new(settings, clients, &routes), routes)
     }
 
     /// Sends `GET uri` from `peer` until the first refusal; returns how

@@ -516,7 +516,8 @@ async fn recheck_watchlist_with(
 /// Audits every domain in `report`, at most `concurrency` at a time, and
 /// folds what is new since each domain's entry in `baselines` into its
 /// result (see [`WatchAudit`]); `baselines` is updated to this run and the
-/// report's tallies are re-counted. The caller loads and saves `baselines`.
+/// report's tallies are re-counted. The caller loads and saves `baselines`
+/// and chooses `options` (the CLI lets active probes run).
 ///
 /// A new finding above Info is an issue; a new High or Critical one makes
 /// the result critical. An audit that could not run is an issue too, never
@@ -525,20 +526,17 @@ pub async fn audit_watchlist(
     report: &mut WatchReport,
     auditor: &Auditor,
     baselines: &mut AuditBaselines,
+    options: crate::audit::AuditOptions,
     concurrency: usize,
 ) {
     use futures::stream::{self, StreamExt};
 
+    let options = &options;
     let domains: Vec<String> = report.results.iter().map(|r| r.domain.clone()).collect();
     let audits: Vec<(usize, Result<AuditReport>)> = stream::iter(domains.into_iter().enumerate())
-        .map(|(index, domain)| async move {
-            (
-                index,
-                auditor
-                    .audit(&domain, crate::audit::AuditOptions::default())
-                    .await,
-            )
-        })
+        .map(
+            |(index, domain)| async move { (index, auditor.audit(&domain, options.clone()).await) },
+        )
         .buffer_unordered(concurrency.max(1))
         .collect()
         .await;

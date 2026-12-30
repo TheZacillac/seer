@@ -27,7 +27,8 @@ pub struct StatusResponse {
     pub dns_resolution: Option<DnsResolution>,
     /// CAA policy for the domain, with a comparison against the presented
     /// certificate's issuer when available. CAA is issuance-time policy and
-    /// not part of validation — see the `note` on [`CaaPolicy`].
+    /// not part of validation — see the `note` on [`CaaPolicy`]. `None` for
+    /// an IP address, which CAA does not cover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caa: Option<CaaPolicy>,
     /// Errors from sub-checks that failed (check name → error message)

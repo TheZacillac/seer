@@ -109,6 +109,10 @@ def _install_seer_stub() -> None:
 
     stub.bulk_ssl = _stub_bulk_ssl
 
+    # `ssrf.vet_host` normalizes every non-literal host before its literal
+    # check; identity keeps a hostname a hostname, as core would.
+    stub.normalize_host = lambda host: host
+
     # Called at import time by seer_api.mcp.server (to render the record-type
     # schema description), so it must return a real value, not raise.
     # Mirrors seer-core's `RecordType::ALL_NAMES`, in its order.
@@ -171,6 +175,8 @@ def _install_seer_stub() -> None:
             "concurrency_max": 50,
             "bulk_domains_max": 100,
             "heavy_slots": 8,
+            "expiring_soon_days": 30,
+            "audit_checks_max_length": 1024,
             "rate_limits": {"light": 60, "standard": 30, "moderate": 20, "heavy": 5},
         }
 

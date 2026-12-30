@@ -12,22 +12,29 @@ use crate::error::{Result, SeerError};
 
 /// A Certificate Transparency source.
 ///
-/// `base` is split out from `build_url` so tests can point a source at a local
-/// mock server without rewriting its URL logic.
+/// `base` is split out from the URL builders so tests can point a source at
+/// a local mock server without rewriting its URL logic.
 pub(crate) struct Source {
     /// Human-facing provenance label, stored in `SubdomainResult.source`.
     pub name: &'static str,
     /// Base origin, e.g. `https://crt.sh`.
     pub base: String,
-    /// Builds the full query URL from `(base, domain)`.
-    pub build_url: fn(&str, &str) -> String,
-    /// Extracts raw certificate DNS names from the response body.
-    pub parse: fn(&[u8]) -> Result<Vec<String>>,
-    /// Optional cursor-based pagination. When `Some`, the orchestrator fetches
-    /// successive pages (following the per-page cursor, bounded by `max_pages`)
-    /// instead of a single `build_url`/`parse` request — so a provider that
-    /// returns issuances in fixed-size pages isn't silently truncated.
-    pub paginate: Option<PaginationSpec>,
+    /// How the source is fetched.
+    pub fetch: Fetch,
+}
+
+/// How a [`Source`] is fetched: one request, or cursor-paginated.
+pub(crate) enum Fetch {
+    /// One request to `build_url(base, domain)`, whose body `parse` turns
+    /// into raw certificate DNS names.
+    Single {
+        build_url: fn(&str, &str) -> String,
+        parse: fn(&[u8]) -> Result<Vec<String>>,
+    },
+    /// Successive pages, following the per-page cursor (bounded by
+    /// `max_pages`), so a provider that returns issuances in fixed-size pages
+    /// isn't silently truncated.
+    Paged(PaginationSpec),
 }
 
 /// Cursor-based pagination strategy for a [`Source`].
@@ -48,16 +55,15 @@ pub(crate) fn default_sources() -> Vec<Source> {
         Source {
             name: "crt.sh (Certificate Transparency)",
             base: "https://crt.sh".to_string(),
-            build_url: crtsh_url,
-            parse: parse_crtsh,
-            paginate: None,
+            fetch: Fetch::Single {
+                build_url: crtsh_url,
+                parse: parse_crtsh,
+            },
         },
         Source {
             name: "certspotter (Certificate Transparency)",
             base: "https://api.certspotter.com".to_string(),
-            build_url: certspotter_url,
-            parse: parse_certspotter,
-            paginate: Some(PaginationSpec {
+            fetch: Fetch::Paged(PaginationSpec {
                 url_after: certspotter_url_after,
                 parse_page: parse_certspotter_page,
                 max_pages: CERTSPOTTER_MAX_PAGES,
@@ -71,10 +77,6 @@ fn crtsh_url(base: &str, domain: &str) -> String {
     format!("{}/?q=%25.{}&output=json", base, domain)
 }
 
-fn certspotter_url(base: &str, domain: &str) -> String {
-    certspotter_url_after(base, domain, None)
-}
-
 /// Maximum number of certspotter pages to fetch in one enumeration. certspotter
 /// returns issuances in fixed-size pages and expects the client to follow an
 /// `after=<id>` cursor; without paging, a domain with many CT issuances is
@@ -86,8 +88,7 @@ pub(crate) const CERTSPOTTER_MAX_PAGES: usize = 10;
 
 /// Builds a certspotter issuances URL, optionally resuming after a cursor.
 ///
-/// `after = None` yields the first-page URL (identical to the un-paginated
-/// form). `after = Some(id)` appends `&after=<id>` so the request returns the
+/// `after = None` yields the first-page URL. `after = Some(id)` appends `&after=<id>` so the request returns the
 /// issuances that follow `id`, which is how certspotter paginates.
 fn certspotter_url_after(base: &str, domain: &str, after: Option<&str>) -> String {
     let mut url = format!(
@@ -145,14 +146,6 @@ pub(crate) struct CertSpotterPage {
     pub next_cursor: Option<String>,
 }
 
-/// Parse certspotter's `expand=dns_names` response into a flat name list,
-/// discarding the cursor. Retained for the non-paginated [`Source::parse`] slot
-/// and direct single-page tests; the live certspotter source paginates via
-/// [`PaginationSpec`] (`certspotter_url_after` + [`parse_certspotter_page`]).
-pub(crate) fn parse_certspotter(body: &[u8]) -> Result<Vec<String>> {
-    Ok(parse_certspotter_page(body)?.names)
-}
-
 /// Parse a single certspotter page into its DNS names and the next-page cursor.
 ///
 /// The cursor is the numerically-largest issuance `id` on the page (certspotter
@@ -192,7 +185,7 @@ mod tests {
     #[test]
     fn certspotter_url_includes_subdomains() {
         assert_eq!(
-            certspotter_url("https://api.certspotter.com", "example.com"),
+            certspotter_url_after("https://api.certspotter.com", "example.com", None),
             "https://api.certspotter.com/v1/issuances?domain=example.com&include_subdomains=true&expand=dns_names"
         );
     }
@@ -210,7 +203,7 @@ mod tests {
     #[test]
     fn parse_certspotter_extracts_dns_names() {
         let body = br#"[{"dns_names":["zac.app","www.zac.app"]},{"dns_names":["api.zac.app"]}]"#;
-        let names = parse_certspotter(body).unwrap();
+        let names = parse_certspotter_page(body).unwrap().names;
         assert!(names.contains(&"zac.app".to_string()));
         assert!(names.contains(&"www.zac.app".to_string()));
         assert!(names.contains(&"api.zac.app".to_string()));
@@ -219,12 +212,7 @@ mod tests {
     #[test]
     fn certspotter_url_after_appends_cursor() {
         // The cursor-aware builder appends `&after=<id>` so a follow-up request
-        // fetches the next page of issuances. The base (no-cursor) URL is the
-        // `after=None` case and must be byte-identical to `certspotter_url`.
-        assert_eq!(
-            certspotter_url_after("https://api.certspotter.com", "example.com", None),
-            certspotter_url("https://api.certspotter.com", "example.com"),
-        );
+        // fetches the next page of issuances.
         assert_eq!(
             certspotter_url_after("https://api.certspotter.com", "example.com", Some("12345")),
             "https://api.certspotter.com/v1/issuances?domain=example.com&include_subdomains=true&expand=dns_names&after=12345"
@@ -269,6 +257,6 @@ mod tests {
     fn parsers_error_on_html_body() {
         let html = b"<html>502 Bad Gateway</html>";
         assert!(parse_crtsh(html).is_err());
-        assert!(parse_certspotter(html).is_err());
+        assert!(parse_certspotter_page(html).is_err());
     }
 }

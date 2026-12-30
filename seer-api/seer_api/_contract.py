@@ -23,6 +23,8 @@ HEAVY_SLOTS: int = CONTRACT["heavy_slots"]
 # The widest fan-out a caller may ask for: seer-core's ceiling, shared with
 # seer-server and the bindings.
 MAX_CONCURRENCY: int = CONTRACT["concurrency_max"]
+# Days left below which a certificate or registration is "expiring soon".
+EXPIRING_SOON_DAYS: int = CONTRACT["expiring_soon_days"]
 
 # Per-route limits by cost class. The numbers are seer-core's
 # (`contract::CostClass`), shared with seer-server.
@@ -72,7 +74,7 @@ IP_MAX_LENGTH = 45
 # AUDIT_CHECKS_MAX_LENGTH characters.
 AUDIT_CHECKS_MAX = 64
 AUDIT_CHECK_NAME_MAX_LENGTH = 64
-AUDIT_CHECKS_MAX_LENGTH = 1024
+AUDIT_CHECKS_MAX_LENGTH: int = CONTRACT["audit_checks_max_length"]
 
 # A domain path parameter.
 Domain = Annotated[str, Path(min_length=1, max_length=DOMAIN_MAX_LENGTH)]
