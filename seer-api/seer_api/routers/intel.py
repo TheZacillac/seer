@@ -265,9 +265,6 @@ async def headers(request: Request, domain: Domain):
 
 # --- audit ---------------------------------------------------------------
 
-# Room for every check name several times over; the names themselves are
-# validated by seer-core.
-
 
 def _check_names(value: str | None) -> list[str]:
     """A comma-separated ``only``/``skip`` parameter as a list of names."""

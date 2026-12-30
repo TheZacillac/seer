@@ -41,10 +41,9 @@ def test_every_typed_error_keeps_its_status():
 
 
 def test_seer_api_own_errors_keep_their_status():
-    from seer_api.errors import ServerBusy, ServiceUnavailable, http_status_for
+    from seer_api.errors import ServerBusy, http_status_for
 
     assert http_status_for(ServerBusy("busy")) == 503
-    assert http_status_for(ServiceUnavailable("stale")) == 503
     assert http_status_for(RuntimeError("unclassified")) == 500
 
 

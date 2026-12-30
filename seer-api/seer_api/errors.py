@@ -43,13 +43,6 @@ logger = logging.getLogger("seer_api")
 _MAX_MESSAGE_LEN: int = CONTRACT["message_max_length"]
 
 
-class ServiceUnavailable(Exception):
-    """A deployment fault (e.g. stale bindings): HTTP 503 with this message.
-
-    The message is written by seer-api itself and is safe to surface.
-    """
-
-
 class ServerBusy(Exception):
     """Every bulk job slot stayed busy until the request deadline: HTTP 503.
 
@@ -63,7 +56,6 @@ class ServerBusy(Exception):
 # binding raises (builtins first, `seer.SeerError` — an uncategorized core
 # failure — last). Anything matching no row is a 500.
 _STATUS_BY_TYPE: tuple[tuple[type[BaseException], int], ...] = (
-    (ServiceUnavailable, 503),
     (ServerBusy, 503),
     *ERROR_STATUS_TABLE,
 )
@@ -72,15 +64,14 @@ _STATUS_BY_TYPE: tuple[tuple[type[BaseException], int], ...] = (
 def safe_error_message(exc: BaseException, fallback: str = "Request failed") -> str:
     """Return a client-safe message for ``exc``.
 
-    ``ValueError``, ``seer.SeerError``, ``ServiceUnavailable`` and
-    ``ServerBusy`` carry text that is safe to show (the caller's own input
-    echoed back, core's ``sanitized_message``, or seer-api's own text),
-    surfaced through :func:`clean_message`;
+    ``ValueError``, ``seer.SeerError`` and ``ServerBusy`` carry text that is
+    safe to show (the caller's own input echoed back, core's
+    ``sanitized_message``, or seer-api's own text), surfaced through :func:`clean_message`;
     ``TimeoutError`` and ``ConnectionError`` map to canonical strings;
     anything else — an unexpected exception whose text nobody vetted —
     returns ``fallback``.
     """
-    if isinstance(exc, ValueError | seer.SeerError | ServiceUnavailable | ServerBusy):
+    if isinstance(exc, ValueError | seer.SeerError | ServerBusy):
         return clean_message(str(exc))
     if isinstance(exc, TimeoutError):
         return "request timed out"
@@ -113,7 +104,7 @@ def http_error(exc: Exception, message: str = "Request failed") -> HTTPException
     if status < 500:
         logger.info("API request rejected (%d): %s", status, text)
     elif isinstance(
-        exc, TimeoutError | ConnectionError | seer.SeerError | ServiceUnavailable | ServerBusy
+        exc, TimeoutError | ConnectionError | seer.SeerError | ServerBusy
     ):
         logger.warning("API request failed (%d): %s", status, text)
     else:

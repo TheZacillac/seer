@@ -36,33 +36,10 @@ it protects, under the same ``SEER_REQUEST_TIMEOUT``.
 from __future__ import annotations
 
 import ipaddress
-import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
 import seer
-
-from .errors import ServiceUnavailable
-
-logger = logging.getLogger(__name__)
-
-
-def nameserver_target(spec: str) -> tuple[str, int] | None:
-    """``seer.nameserver_target``, failing clearly on bindings that predate it.
-
-    A stale local build (e.g. a dev venv from before the function existed)
-    can lack it even though the ``domain-seer`` floor keeps such bindings out
-    of normal installs; without this check every nameserver request would
-    die on a bare ``AttributeError``. Raises :class:`ServiceUnavailable` (503).
-    """
-    parse = getattr(seer, "nameserver_target", None)
-    if parse is None:
-        logger.error(
-            "installed domain-seer bindings lack nameserver_target; "
-            "rebuild seer-py from the same checkout as seer-api"
-        )
-        raise ServiceUnavailable("Nameserver validation is unavailable")
-    return parse(spec)
 
 
 def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -88,10 +65,7 @@ def vet_host(host: str, port: int = 443) -> None:
     if literal is None:
         # Core reduces other spellings to the same literal (`127.0.0.1.`,
         # `127.0.0.1:443`, `https://127.0.0.1/`), so they get the same answer.
-        # Bindings that predate `normalize_host` only recognize the plain
-        # spelling; core still refuses the address itself either way.
-        normalize = getattr(seer, "normalize_host", None)
-        host = normalize(host) if normalize is not None else None
+        host = seer.normalize_host(host)
         literal = _ip_literal(host) if host else None
     if literal is None:
         return
@@ -113,7 +87,7 @@ def vet_nameserver(spec: str) -> None:
     A spec the core rejects yields ``None`` and is passed through: the core
     then fails it with its own ``Invalid input`` (ValueError -> 400).
     """
-    target = nameserver_target(spec)
+    target = seer.nameserver_target(spec)
     if target is not None:
         vet_host(*target)
 

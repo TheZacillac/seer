@@ -164,11 +164,13 @@ def _route_label(request: Request) -> str:
     # is empty — so this is a no-op there rather than a version fork.
     params = request.scope.get("path_params") or {}
     concrete = request.scope.get("path") or ""
-    if params and concrete:
+    # A parameterless route (`/bulk`, `/`) loses its prefix too, so this runs
+    # with or without params: `rendered` is then just the template.
+    if concrete:
         rendered = template
         for key, value in params.items():
             rendered = rendered.replace(f"{{{key}}}", str(value))
-        if rendered != template and concrete.endswith(rendered):
+        if concrete.endswith(rendered):
             prefix = concrete[: -len(rendered)]
             # Guard against a pathological substitution producing something
             # that isn't a real prefix (e.g. a param value containing a slash).
