@@ -23,6 +23,14 @@ impl HumanFormatter {
             let failed = check_failed(Some(sanitize_line(cause)));
             rows.kv("HTTP Status", self.warning(&failed));
         }
+        // HTTPS failed but plain HTTP answered: the site is up, insecurely.
+        if let Some(ref plain) = response.plain_http {
+            let mut text = format!("{} ({})", plain.status, sanitize_line(&plain.status_text));
+            if let Some(ref location) = plain.location {
+                text.push_str(&format!(" to {}", sanitize_line(location)));
+            }
+            rows.kv("Plain HTTP", self.warning(&text));
+        }
 
         rows.opt("Site Title", &response.title);
 

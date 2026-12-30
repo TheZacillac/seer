@@ -59,6 +59,13 @@ function domainGauge(d) {
       el("div", { class: "summary" }, line(d.registrar))));
 }
 
+// HTTPS failed but plain HTTP answered (its redirect is not followed).
+function plainHttp(h) {
+  if (!isObject(h) || typeof h.status !== "number") return null;
+  const to = h.location ? ` to ${line(h.location)}` : "";
+  return el("div", { class: "summary" }, `Plain HTTP: ${h.status} ${line(h.status_text)}${to}`);
+}
+
 function draw(p) {
   const code = typeof p.http_status === "number" ? p.http_status : null;
   const dns = isObject(p.dns_resolution) ? p.dns_resolution : {};
@@ -68,12 +75,14 @@ function draw(p) {
   return [
     el("header", { class: "head" },
       el("h1", {}, line(p.domain)),
+      code === null && isObject(p.plain_http) ? chip("HTTPS failed", "warning") :
       chip(up ? "Up" : code !== null ? "Answering with an error" : "Down", up ? "success" : code !== null ? "warning" : "danger")),
     el("div", { class: `top ${httpTone(code)}` },
       el("div", { class: "code" }, code === null ? "—" : String(code)),
       el("div", {},
         el("div", {}, code === null ? "No HTTP answer" : line(p.http_status_text) || "HTTP status"),
-        p.title ? el("div", { class: "summary" }, line(p.title)) : null)),
+        p.title ? el("div", { class: "summary" }, line(p.title)) : null,
+        plainHttp(p.plain_http))),
     el("section", { class: "section gauges" }, certGauge(p.certificate), domainGauge(p.domain_expiration)),
     el("section", { class: "section" },
       el("dl", { class: "facts" },

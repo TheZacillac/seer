@@ -17,6 +17,21 @@ impl MarkdownFormatter {
         } else if let Some(cause) = status_check_error(response, "http") {
             b.raw("HTTP Status", check_failed(Some(MdSafe(cause))));
         }
+        if let Some(ref plain) = response.plain_http {
+            let target = plain
+                .location
+                .as_deref()
+                .map(|l| format!(" to `{}`", MdCode(l)))
+                .unwrap_or_default();
+            b.raw(
+                "Plain HTTP",
+                format!(
+                    "`{}` ({}){target}",
+                    plain.status,
+                    MdSafe(&plain.status_text)
+                ),
+            );
+        }
         b.opt("Site Title", &response.title);
 
         // SSL Certificate

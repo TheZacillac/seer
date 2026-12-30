@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   servers on port 53 and warns when the network blocks or answers for them,
   naming the commands that need direct DNS (`trace`, `dig @server`,
   `compare`, `follow`, propagation's nameserver lookups).
+- **`status` asks plain HTTP when HTTPS fails.** A site whose HTTPS
+  handshake fails (no certificate yet, a broken redirect service) used to
+  show only "Check failed". The check now also requests `http://` once and
+  reports its answer as a "Plain HTTP" row (`plain_http` in JSON, with the
+  redirect target when it is a 3xx, not followed): "301 (Moved
+  Permanently) to http://remax.com". `http_status` stays empty, since HTTPS
+  did not answer.
 
 ### Changed
 

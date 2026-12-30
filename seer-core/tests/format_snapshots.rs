@@ -47,7 +47,7 @@ use seer_core::rdap::RdapResponse;
 use seer_core::routing::{AddressRole, RouteOrigin, RoutedAddress, RoutingReport, RpkiStatus};
 use seer_core::ssl::{CertDetail, CertWarning, CertWarningKind, CertWarningSeverity, SslReport};
 use seer_core::status::{
-    CertificateInfo, DnsResolution, DomainExpiration, StatusError, StatusResponse,
+    CertificateInfo, DnsResolution, DomainExpiration, PlainHttp, StatusError, StatusResponse,
 };
 use seer_core::subdomains::{
     ClassifiedSubdomain, SubdomainClassification, SubdomainResult, SubdomainStatus,
@@ -183,6 +183,7 @@ fn fixture_status() -> StatusResponse {
         http_status: Some(200),
         http_status_text: Some("OK".into()),
         title: Some("Example Domain".into()),
+        plain_http: None,
         certificate: None,
         domain_expiration: Some(DomainExpiration {
             expiration_date: "2099-03-15T04:00:00Z".parse().unwrap(),
@@ -203,6 +204,7 @@ fn fixture_status_expired() -> StatusResponse {
         http_status: Some(200),
         http_status_text: Some("OK".into()),
         title: None,
+        plain_http: None,
         certificate: None,
         domain_expiration: Some(DomainExpiration {
             expiration_date: "2020-01-01T00:00:00Z".parse().unwrap(),
@@ -244,6 +246,12 @@ fn fixture_status_errors() -> StatusResponse {
         http_status: None,
         http_status_text: None,
         title: None,
+        // HTTPS failed and plain HTTP redirected; the target is hostile too.
+        plain_http: Some(PlainHttp {
+            status: 301,
+            status_text: "Moved Permanently".into(),
+            location: Some("http://elsewhere.example/`**x**\u{1b}[31m".into()),
+        }),
         certificate: None,
         domain_expiration: None,
         dns_resolution: None,
@@ -271,6 +279,8 @@ fn status_reports_the_recorded_cause_of_each_failed_check() {
             "{out}"
         );
         assert!(out.contains("Check failed: DNS resolution failed"), "{out}");
+        assert!(out.contains("Plain HTTP"), "{out}");
+        assert!(out.contains("Moved Permanently"), "{out}");
         assert!(!out.contains("may not be configured"), "{out}");
         // The hostile message cannot start a row of its own or color one.
         assert!(!out.contains("\n- **forged**"), "{out}");
