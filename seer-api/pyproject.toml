@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "seer-api"
-version = "0.69.0"
+version = "0.70.0"
 description = "FastAPI server and MCP integration for Seer domain utilities"
 readme = "README.md"
 license = { text = "MIT" }
@@ -56,9 +56,11 @@ dependencies = [
     # (`seer.error_status_table`, `seer.contract`, `seer.clean_message`).
     # 0.62.0 adds the bindings behind the blocklist, routing, abuse, parked,
     # stack and svcb routes and tools.
+    # 0.70.0 adds `expiring_soon_days` and `audit_checks_max_length` to
+    # `seer.contract()`, which seer-api reads at startup.
     # A lower resolution installs cleanly and then fails, so bump this
     # whenever a new binding is used.
-    "domain-seer>=0.64.0",
+    "domain-seer>=0.70.0",
     "slowapi>=0.1.9",
     # Imported directly (the /mcp and per-tool MCP rate limiters; the raw
     # /mcp route, middleware and SSE responses), so declared rather than left

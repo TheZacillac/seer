@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-30
+
 ### Added
 - **New audit checks.** `dns.dnssec.zone-walkable` (an NSEC chain anyone
   can walk to list the zone's names, Low), `dns.wildcard` (a random name
@@ -76,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `with_active_probes(bool)`, off by default.
 - **seer-api needs the matching bindings:** `seer.contract()` gains
   `expiring_soon_days` and `audit_checks_max_length`, and seer-api refuses
-  to start with bindings that lack them.
+  to start with bindings that lack them, so it now requires
+  `domain-seer>=0.70.0` (was `>=0.64.0`).
 
 - REPL: the grey usage hint no longer disappears once you start typing a
   command's arguments. After each word it shows the arguments still to give
@@ -3351,7 +3354,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.69.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.70.0...HEAD
+[0.70.0]: https://github.com/TheZacillac/seer/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/TheZacillac/seer/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/TheZacillac/seer/compare/v0.67.0...v0.68.0
 [0.67.0]: https://github.com/TheZacillac/seer/compare/v0.66.0...v0.67.0
