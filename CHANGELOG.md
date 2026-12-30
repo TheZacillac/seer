@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.1] - 2026-12-30
+
 ### Changed
 - **`status` shows HTTPS and HTTP side by side.** Plain `http://` is now
   asked every time, not only when HTTPS fails, and the rows are labelled
@@ -3364,7 +3366,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.70.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.70.1...HEAD
+[0.70.1]: https://github.com/TheZacillac/seer/compare/v0.70.0...v0.70.1
 [0.70.0]: https://github.com/TheZacillac/seer/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/TheZacillac/seer/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/TheZacillac/seer/compare/v0.67.0...v0.68.0
