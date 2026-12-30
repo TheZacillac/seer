@@ -27,7 +27,7 @@
 //! once (across its addresses, IPv4 first), under one connect deadline.
 //! The policy fetch runs alongside the port-25 probes, not before them.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use futures::future::join_all;
@@ -40,10 +40,10 @@ use tokio::net::TcpStream;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::config::SeerConfig;
-use crate::dns::{DnsResolver, RecordType};
+use crate::dns::{DnsResolver, RecordData, RecordType};
 use crate::error::{ErrorCategory, Result, SeerError};
 use crate::http::{GuardedFetcher, SendError};
-use crate::net::{connect_any, resolve_public_host, ConnectError};
+use crate::net::{connect_any, is_reserved_ip, resolve_public_host, ConnectError};
 use crate::posture::{
     lookup_email_posture, EmailPosture, MailExchangers, PostureVerdict, TlsaRecord,
 };
@@ -387,11 +387,10 @@ impl SmtpProber {
 
     /// Whose fault a failed policy fetch is. A policy host that does not
     /// exist, refuses the connection or fails the TLS handshake
-    /// ([`SendError::Connect`]), or that resolves only to non-public
-    /// addresses, is one senders could not use either. Anything else — a
-    /// timeout, a name lookup that failed on this side, a local no-route
-    /// error, a body read cut short — says nothing about the domain
-    /// (unknown).
+    /// ([`SendError::Connect`]), or that resolves to a non-public address,
+    /// is one senders could not use either. Anything else — a timeout, a
+    /// name lookup that failed on this side, a local no-route error, a body
+    /// read cut short — says nothing about the domain (unknown).
     async fn fetch_fault(&self, host: &str, error: &SendError) -> PolicyFault {
         let error = match error {
             SendError::Connect(_) => {
@@ -404,26 +403,38 @@ impl SmtpProber {
             SendError::Other(error) => error,
         };
         let reason = error.sanitized_message();
-        match error.category() {
-            // The fetcher's lookup does not say NXDOMAIN from SERVFAIL:
-            // ask again, and only an answer with no address is the domain's.
-            ErrorCategory::Dns => {
-                let (a, aaaa) = tokio::join!(
-                    self.dns.resolve(host, RecordType::A, None),
-                    self.dns.resolve(host, RecordType::AAAA, None),
-                );
-                if let (Ok(a), Ok(aaaa)) = (&a, &aaaa) {
-                    if a.is_empty() && aaaa.is_empty() {
-                        return PolicyFault::Unusable {
-                            reason: format!("{host} does not resolve"),
-                        };
-                    }
-                }
-                PolicyFault::Unreadable { reason }
+        if error.category() == ErrorCategory::Timeout {
+            return PolicyFault::Unreadable { reason };
+        }
+        // The fetcher's SSRF guard reports a name that does not resolve, or
+        // resolves to a private address, as a plain HTTP error: ask again,
+        // and only an answer with no address, or a non-public one, is the
+        // domain's.
+        let (a, aaaa) = tokio::join!(
+            self.dns.resolve(host, RecordType::A, None),
+            self.dns.resolve(host, RecordType::AAAA, None),
+        );
+        let (Ok(a), Ok(aaaa)) = (a, aaaa) else {
+            return PolicyFault::Unreadable { reason };
+        };
+        let addresses: Vec<IpAddr> = a
+            .iter()
+            .chain(&aaaa)
+            .filter_map(|record| match &record.data {
+                RecordData::A { address } | RecordData::AAAA { address } => address.parse().ok(),
+                _ => None,
+            })
+            .collect();
+        if addresses.is_empty() {
+            PolicyFault::Unusable {
+                reason: format!("{host} does not resolve"),
             }
-            // The SSRF guard refused it: it resolves to a non-public address.
-            ErrorCategory::InvalidInput => PolicyFault::Unusable { reason },
-            _ => PolicyFault::Unreadable { reason },
+        } else if addresses.iter().any(|ip| is_reserved_ip(*ip)) {
+            PolicyFault::Unusable {
+                reason: format!("{host} resolves to a non-public address"),
+            }
+        } else {
+            PolicyFault::Unreadable { reason }
         }
     }
 }
@@ -846,34 +857,58 @@ mod tests {
     }
 
     /// Regression: a name lookup that failed on the auditing side made the
-    /// domain's MTA-STS policy "unusable", a Medium finding.
+    /// domain's MTA-STS policy "unusable", a Medium finding. And the
+    /// fetcher's SSRF guard wraps a missing or private policy host in a
+    /// plain `HttpError`, so a policy host that is not there was "unknown".
     #[tokio::test]
     async fn only_a_policy_host_that_is_not_there_is_the_domains_fault() {
-        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use crate::dns::test_support::{
+            a_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+        };
         use hickory_resolver::proto::op::ResponseCode;
-        let port = spawn_mock_dns_fn(|qname, _| match qname {
-            "mta-sts.flaky.test" => MockReply::Rcode(ResponseCode::ServFail),
+        use hickory_resolver::proto::rr::RecordType as WireType;
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("mta-sts.flaky.test", _) => MockReply::Rcode(ResponseCode::ServFail),
+            ("mta-sts.private.test", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([10, 0, 0, 1])])
+            }
+            ("mta-sts.up.test", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([93, 184, 216, 34])])
+            }
+            ("mta-sts.private.test" | "mta-sts.up.test", _) => MockReply::NoData,
             _ => MockReply::NxDomain,
         })
         .await;
         let prober = SmtpProber::new().with_dns(mock_dns_resolver_default(port));
-        let lookup_failed =
-            || SendError::Other(SeerError::DnsError("DNS resolution failed".into()));
+        // What `GuardedFetcher` returns when its guard refuses the host.
+        let guard_refused = || {
+            SendError::Other(SeerError::HttpError(
+                "DNS error: DNS resolution failed for the host".into(),
+            ))
+        };
         let fault = |host: &'static str, error: SendError| {
             let prober = &prober;
             async move { prober.fetch_fault(host, &error).await }
         };
         assert!(matches!(
-            fault("mta-sts.flaky.test", lookup_failed()).await,
+            fault("mta-sts.flaky.test", guard_refused()).await,
             PolicyFault::Unreadable { .. }
         ));
         assert!(matches!(
-            fault("mta-sts.gone.test", lookup_failed()).await,
+            fault("mta-sts.gone.test", guard_refused()).await,
             PolicyFault::Unusable { .. }
         ));
         assert!(matches!(
+            fault("mta-sts.private.test", guard_refused()).await,
+            PolicyFault::Unusable { .. }
+        ));
+        assert!(matches!(
+            fault("mta-sts.up.test", guard_refused()).await,
+            PolicyFault::Unreadable { .. }
+        ));
+        assert!(matches!(
             fault(
-                "mta-sts.slow.test",
+                "mta-sts.gone.test",
                 SendError::Other(SeerError::Timeout("x".into()))
             )
             .await,
@@ -887,30 +922,13 @@ mod tests {
             .await,
             PolicyFault::Unusable { .. }
         ));
-        assert!(matches!(
-            fault(
-                "mta-sts.private.test",
-                SendError::Other(SeerError::InvalidInput("x".into()))
-            )
-            .await,
-            PolicyFault::Unusable { .. }
-        ));
-    }
-
-    /// Regression: any HTTP failure other than a timeout or a DNS failure
-    /// (a local no-route error, a body read cut short) made the policy
-    /// "unusable", a Medium finding about something the domain did not do.
-    #[tokio::test]
-    async fn a_failure_on_this_side_leaves_the_policy_unknown() {
-        let prober = SmtpProber::new();
+        // A local failure against a host that does resolve stays unknown.
         for error in [
             SeerError::HttpError("No route to host (os error 65)".into()),
             SeerError::HttpError("body chunk: connection reset".into()),
         ] {
             assert!(matches!(
-                prober
-                    .fetch_fault("mta-sts.example.com", &SendError::Other(error))
-                    .await,
+                fault("mta-sts.up.test", SendError::Other(error)).await,
                 PolicyFault::Unreadable { .. }
             ));
         }
