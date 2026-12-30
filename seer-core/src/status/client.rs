@@ -12,7 +12,7 @@ use futures::FutureExt;
 use jiff::Timestamp;
 use tracing::{debug, instrument};
 
-use super::types::{CertificateInfo, DnsResolution, DomainExpiration, StatusResponse};
+use super::types::{CertificateInfo, DnsResolution, DomainExpiration, PlainHttp, StatusResponse};
 use crate::caa::{self, CaaPolicy};
 use crate::dns::{DnsResolver, RecordData, RecordType};
 use crate::error::{Result, SeerError};
@@ -115,7 +115,13 @@ impl StatusClient {
                 response.http_status_text = Some(status_text);
                 response.title = title;
             }
-            Err(e) => response.errors.push(sub_check_error("http", &e)),
+            Err(e) => {
+                response.errors.push(sub_check_error("http", &e));
+                // HTTPS failed; the site may still answer without TLS. A
+                // failure here adds nothing: the HTTPS error already says
+                // the site could not be reached.
+                response.plain_http = self.fetch_plain_http(&domain).boxed().await.ok();
+            }
         }
 
         // Apply certificate info and tag the CAA policy with the issuer
@@ -171,6 +177,15 @@ impl StatusClient {
     async fn fetch_http_info(&self, domain: &str) -> Result<(u16, String, Option<String>)> {
         let fetcher = GuardedFetcher::new().with_timeout(self.timeout);
         http_info(&fetcher, &format!("https://{domain}/")).await
+    }
+
+    /// Fetches what `http://{domain}/` answers, without following a
+    /// redirect (see [`plain_http_info`]).
+    async fn fetch_plain_http(&self, domain: &str) -> Result<PlainHttp> {
+        let fetcher = GuardedFetcher::new()
+            .with_timeout(self.timeout)
+            .without_redirects();
+        plain_http_info(&fetcher, &format!("http://{domain}/")).await
     }
 
     /// Fetches the leaf certificate's details via the inspection handshake
@@ -358,6 +373,27 @@ async fn http_info(fetcher: &GuardedFetcher, url: &str) -> Result<(u16, String, 
     };
     let reason = status.canonical_reason().unwrap_or("Unknown").to_string();
     Ok((status.as_u16(), reason, title))
+}
+
+/// GETs `url` with `fetcher` (built without redirects) and reports the
+/// status, with the `Location` of a redirect. The body is never read. Not
+/// following the redirect keeps the status the domain's own: where it
+/// points is another site, and its answer would be misread as this one's.
+async fn plain_http_info(fetcher: &GuardedFetcher, url: &str) -> Result<PlainHttp> {
+    let (response, _) = fetcher.send(url).await?;
+    let status = response.status();
+    let location = status
+        .is_redirection()
+        .then(|| response.headers().get(reqwest::header::LOCATION))
+        .flatten()
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|v| !v.is_empty());
+    Ok(PlainHttp {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or("Unknown").to_string(),
+        location,
+    })
 }
 
 /// Extracts the title from HTML content.
@@ -619,6 +655,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(info, (404, "Not Found".to_string(), None));
+    }
+
+    /// When HTTPS fails, plain HTTP is asked once and its redirect is
+    /// reported, not followed (remax.web: HTTPS refused, HTTP 301 to
+    /// remax.com, whose own answer is another site's).
+    #[tokio::test]
+    async fn plain_http_reports_a_redirect_without_following_it() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/"))
+            .respond_with(
+                ResponseTemplate::new(301).insert_header("location", "http://elsewhere.test/\t"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/ok"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let fetcher = GuardedFetcher::new()
+            .allowing_private_hosts()
+            .without_redirects();
+        let info = plain_http_info(&fetcher, &format!("{}/", server.uri()))
+            .await
+            .unwrap();
+        assert_eq!(
+            info,
+            PlainHttp {
+                status: 301,
+                status_text: "Moved Permanently".to_string(),
+                location: Some("http://elsewhere.test/".to_string()),
+            }
+        );
+
+        let info = plain_http_info(&fetcher, &format!("{}/ok", server.uri()))
+            .await
+            .unwrap();
+        assert_eq!((info.status, info.location), (200, None));
     }
 
     /// Regression: a 2xx HTML page whose body stalled failed the whole

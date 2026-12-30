@@ -14,6 +14,11 @@ pub struct StatusResponse {
     pub http_status_text: Option<String>,
     /// Page title extracted from HTML
     pub title: Option<String>,
+    /// What plain `http://{domain}/` answered, probed only when the HTTPS
+    /// request failed: the site may still be up without a working
+    /// certificate. `http_status` stays empty, since HTTPS did not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_http: Option<PlainHttp>,
     /// SSL certificate information
     pub certificate: Option<CertificateInfo>,
     /// Domain registration expiration information
@@ -28,6 +33,20 @@ pub struct StatusResponse {
     /// Errors from sub-checks that failed (check name → error message)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<StatusError>,
+}
+
+/// The answer of plain `http://{domain}/` when HTTPS failed. A redirect is
+/// not followed, so the status is the domain's own, with its target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlainHttp {
+    /// HTTP status code (e.g., 301, 200)
+    pub status: u16,
+    /// HTTP status text (e.g., "Moved Permanently")
+    pub status_text: String,
+    /// The redirect's `Location`, as sent (remote text, control characters
+    /// stripped), for a 3xx answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// An error from a specific sub-check within a status operation
@@ -102,6 +121,7 @@ impl StatusResponse {
             http_status: None,
             http_status_text: None,
             title: None,
+            plain_http: None,
             certificate: None,
             domain_expiration: None,
             dns_resolution: None,
@@ -132,6 +152,7 @@ mod tests {
             http_status: Some(200),
             http_status_text: Some("OK".to_string()),
             title: Some("Example".to_string()),
+            plain_http: None,
             certificate: None,
             domain_expiration: None,
             dns_resolution: Some(DnsResolution {
