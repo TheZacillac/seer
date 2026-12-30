@@ -129,6 +129,9 @@ pub struct AuditConfig {
     /// Checks every audit leaves out: check names as the report's `runs`
     /// list them (`email.blocklist`) or category names (`takeover`).
     pub skip: Vec<String>,
+    /// Opt-in checks every audit also runs (check names, e.g.
+    /// `tls.ct-issuers`); `seer audit --with` adds more for one run.
+    pub with: Vec<String>,
     /// Whether the audit may ask reputation and routing services about the
     /// domain's addresses (DNS blocklists, Team Cymru, RIPEstat). On by
     /// default; `seer audit --no-third-party` turns it off for one run.
@@ -139,6 +142,7 @@ impl Default for AuditConfig {
     fn default() -> Self {
         Self {
             skip: Vec::new(),
+            with: Vec::new(),
             third_party: true,
         }
     }

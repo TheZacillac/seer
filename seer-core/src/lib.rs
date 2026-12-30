@@ -60,6 +60,7 @@ pub mod posture;
 mod psl;
 pub mod rdap;
 pub mod retry;
+pub mod revocation;
 pub mod routing;
 pub mod security_txt;
 pub mod smtp;

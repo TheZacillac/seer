@@ -177,8 +177,11 @@ impl Auditor {
                 "{hosts_live} live hosts; the first {limit} were audited (raise the limit to cover more)."
             ));
         }
+        // The CT issuer check reads the whole domain's certificates; the
+        // domain's own audit covers it once.
         let host_options = AuditOptions {
             only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
+            with: Vec::new(),
             ..options.audit.clone()
         };
         let audited: Vec<(String, Result<super::AuditReport>)> =

@@ -265,6 +265,8 @@ step). The tables:
 | Session-cookie name hints (audit) | `audit::checks::web::SESSION_COOKIE_HINTS` (sorted, test-enforced) |
 | Letter-grade scale | `grade::Letter` |
 | DNS blocklists | `dnsbl::BLOCKLISTS` |
+| Ports flagged as risky when exposed (audit, InternetDB) | `audit::checks::exposure::RISKY_PORTS` (sorted, test-enforced) |
+| Active-probe files and guessed names (audit) | `audit::checks::probes::EXPOSED_FILES`, `GUESS_LABELS` (sorted, test-enforced) |
 | Weak TLS cipher suites probed | `legacy_tls::WEAK_SUITES` |
 | Takeover provider fingerprints | `takeover::PROVIDERS` (also used by `subdomains/classify.rs`, and first by `stack.rs` for a web CNAME) |
 | DNS, mail, web and network providers | `stack::DNS_PROVIDERS`, `MAIL_PROVIDERS`, `WEB_PROVIDERS`, `NETWORK_PROVIDERS` (sorted, test-enforced) |

@@ -15,6 +15,8 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, K)],
     run,
     third_party: false,
+    opt_in: false,
+    active: false,
 };
 
 #[cfg(test)]

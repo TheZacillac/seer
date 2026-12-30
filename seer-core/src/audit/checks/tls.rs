@@ -22,6 +22,8 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CERT, T), (PROTOCOL, T), (CIPHER, T), (CAA, T)],
     run,
     third_party: false,
+    opt_in: false,
+    active: false,
 };
 
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub(crate) const IDS: &[&str] = &[
     "tls.cert.no-sct",
     "tls.cert.must-staple-unstapled",
     "tls.protocol.legacy",
+    "tls.protocol.no-tls13",
     "tls.cipher.weak",
     "tls.caa.missing",
     "tls.caa.issuer-not-listed",
@@ -174,23 +177,34 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
     out.ran(CERT, T, cert);
 
     // An accepted version is a finding even when the other went unanswered.
+    let mut protocol = Vec::new();
     let legacy = r.legacy_tls.accepted();
     if !legacy.is_empty() {
-        out.ran(
-            PROTOCOL,
-            T,
-            vec![new(
+        protocol.push(
+            new(
                 "tls.protocol.legacy",
                 Severity::Medium,
                 "Server accepts a deprecated TLS version",
             )
             .evidence(legacy.join(", "))
-            .fix(
-                "Disable TLS 1.0 and 1.1 (RFC 8996); every current client speaks TLS 1.2 or 1.3.",
-            )],
+            .fix("Disable TLS 1.0 and 1.1 (RFC 8996); every current client speaks TLS 1.2 or 1.3."),
         );
-    } else if r.legacy_tls.is_known() {
-        out.ran(PROTOCOL, T, Vec::new());
+    }
+    // The inspection client offers TLS 1.3, so a server that picks 1.2
+    // does not speak 1.3.
+    if r.protocol_version.as_deref() == Some("TLSv1.2") {
+        protocol.push(
+            new(
+                "tls.protocol.no-tls13",
+                Severity::Low,
+                "Server does not support TLS 1.3",
+            )
+            .evidence("negotiated TLSv1.2")
+            .fix("Enable TLS 1.3 (RFC 8446): a faster handshake, forward secrecy always, and no legacy cipher suites."),
+        );
+    }
+    if !protocol.is_empty() || r.legacy_tls.is_known() {
+        out.ran(PROTOCOL, T, protocol);
     } else {
         out.incomplete(PROTOCOL, T, "legacy TLS probe got no answer");
     }
@@ -345,6 +359,18 @@ mod tests {
         let out = assess("example.com", &r);
         assert!(out.findings.is_empty());
         assert!(matches!(status(&out), CheckStatus::Incomplete { .. }));
+    }
+
+    #[test]
+    fn a_tls12_handshake_means_no_tls13_even_with_the_legacy_probe_unanswered() {
+        let mut r = report();
+        r.protocol_version = Some("TLSv1.2".into());
+        r.legacy_tls.tls1_1 = None;
+        let out = assess("example.com", &r);
+        assert_eq!(ids(&out), vec!["tls.protocol.no-tls13"]);
+        assert_eq!(out.findings[0].severity, Severity::Low);
+        let run = out.runs.iter().find(|r| r.check == PROTOCOL).unwrap();
+        assert_eq!(run.status, CheckStatus::Ran);
     }
     fn warning(kind: CertWarningKind) -> CertWarning {
         CertWarning {

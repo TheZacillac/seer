@@ -380,6 +380,24 @@ impl SslChecker {
     }
 }
 
+impl SslChecker {
+    /// The chain `host` presents on port 443, through the same SSRF-vetted,
+    /// pinned connect as [`SslChecker::check`], with nothing parsed: what
+    /// the revocation check needs.
+    pub(crate) async fn presented(&self, host: &str) -> Result<PresentedChain> {
+        let host = normalize_host(host)?;
+        let addrs = resolve_public_host(&host, 443).await.map_err(|e| {
+            SeerError::SslError(format!("could not resolve {host} for SSL inspection: {e}"))
+        })?;
+        crate::tls::inspect(&host, &addrs, self.timeout, SeerError::SslError).await
+    }
+
+    /// The HTTP timeout this checker connects with.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+}
+
 /// Builds the report from what the server presented. Pure (no network), so
 /// the projection is unit-testable against a loopback handshake.
 fn build_report(
@@ -1008,6 +1026,7 @@ mod tests {
             intermediates: vec![],
             protocol: None,
             ocsp_stapled: false,
+            ocsp_response: None,
         };
         let report = build_report(
             "victim.example".to_string(),

@@ -1,0 +1,30 @@
+[ca]
+default_ca = CA_default
+[CA_default]
+dir = .
+database = index.txt
+new_certs_dir = .
+serial = serial
+crlnumber = crlnumber
+default_md = sha256
+policy = policy_any
+default_crl_days = 36500
+[policy_any]
+commonName = supplied
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign, digitalSignature
+subjectKeyIdentifier = hash
+[v3_leaf]
+basicConstraints = CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:leaf.test
+authorityKeyIdentifier = keyid
+authorityInfoAccess = OCSP;URI:http://ocsp.test/
+crlDistributionPoints = URI:http://crl.test/ca.crl
+[v3_ocsp]
+basicConstraints = CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = OCSPSigning
+authorityKeyIdentifier = keyid

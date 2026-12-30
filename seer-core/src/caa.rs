@@ -141,7 +141,7 @@ impl CaaPolicy {
 
     /// Builds a populated policy from discovered records, deriving the `iodef`
     /// contacts and the wildcard-vs-base consistency note.
-    fn from_records(records: Vec<CaaRecord>, effective_domain: String) -> Self {
+    pub(crate) fn from_records(records: Vec<CaaRecord>, effective_domain: String) -> Self {
         let iodef = records
             .iter()
             .filter(|r| r.tag == "iodef")

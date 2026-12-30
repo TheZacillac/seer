@@ -399,6 +399,8 @@ seer audit example.com --sarif audit.sarif              # Also write SARIF 2.1.0
 seer audit example.com --junit audit.xml                # Also write JUnit XML (CI test reports)
 seer audit example.com --only email,tls                 # Run only these categories or checks
 seer audit example.com --skip takeover --no-third-party # Leave checks out
+seer audit example.com --with tls.ct-issuers            # Also run an opt-in check
+seer audit example.com --with web.cors,web.ports         # Active probes (CLI only)
 seer audit example.com --estate                         # The domain and every live subdomain
 seer --format json audit example.com      # Machine-readable report
 ```
@@ -428,11 +430,15 @@ that matches nothing is an error that lists the known ones. A check left
 out is reported as not applicable (`skipped`) and does not count against
 the grade. `--no-third-party` leaves out the checks that ask outside
 services about the domain's addresses (DNS blocklists, Team Cymru,
-RIPEstat). Both can be made permanent:
+RIPEstat, the CA's OCSP responder or CRL for `tls.revocation`, and crt.sh
+for `tls.ct-issuers`). Opt-in checks run only when
+`--with` (or `--only`) names them; otherwise they are reported as not
+applicable (`opt-in`). All of these can be made permanent:
 
 ```toml
 [audit]
 skip = ["takeover"]      # checks or categories every audit leaves out
+with = ["tls.ct-issuers"] # opt-in checks every audit runs
 third_party = false      # never ask reputation or routing services
 ```
 
@@ -454,6 +460,59 @@ depends on and what its mail hosts answer:
   `email.spf.near-lookup-limit`. It also lists each record the policy
   includes or redirects to, with the record that named it and its own
   lookup count (`spf.includes`), so the budget can be traced to a sender.
+- **Zone walking** (`dns.dnssec.zone-walkable`): a random name is asked
+  for with DNSSEC on, and a denial whose NSEC record links two real names
+  (so every name in the zone can be listed) is Low. NSEC3 and the minimal
+  NSEC of online signers (RFC 4470, compact denial) are not flagged.
+- **Wildcard DNS** (`dns.wildcard`): a random name under the domain that
+  resolves means a `*` record answers for every name
+  (`dns.wildcard.present`, Low).
+- **Registry lock** (`registration.lock.registry`, Info): registrar locks
+  alone, with no `serverUpdateProhibited` from the registry.
+- **TLS 1.3** (`tls.protocol.no-tls13`, Low): the handshake settled on
+  TLS 1.2 though the client offered 1.3.
+- **Home page content** (`web.content`): one GET of `https://<host>/`;
+  `http://` resources on the page (`web.content.mixed`) and scripts or
+  stylesheets from another site with no `integrity` hash
+  (`web.content.no-sri`) are Low.
+- **Revocation** (`tls.revocation`, third-party): whether the live
+  certificate is revoked, from the OCSP response the server staples, else
+  the CA's OCSP responder, else its CRL (some CAs, Let's Encrypt among
+  them, publish only CRLs). An answer counts only if it verifies against
+  the issuer (or a responder the issuer certified) and is current; a
+  revoked certificate is Critical (`tls.cert.revoked`), and a status
+  nothing could verify leaves the check incomplete, never clean.
+- **Exposed services** (`web.exposure`, opt-in, third-party): the
+  ports and CVEs Shodan's InternetDB has on record for the host's
+  addresses, without touching the host. A remote-desktop, database or
+  management port (`web.exposure.risky-port`) and banner-matched CVEs
+  (`web.exposure.cves`, unverified) are Medium; any other port besides
+  80 and 443 is Info. Shodan offers InternetDB free for non-commercial
+  use only, which is why it is opt-in.
+- **Certificates from an unlisted CA** (`tls.ct-issuers`, opt-in,
+  third-party): certificates crt.sh logged in the last 30 days whose
+  issuer the domain's CAA policy does not allow
+  (`tls.ct.issuer-not-in-caa`, Low). crt.sh is often slower than the
+  audit's deadline for a large domain, which is why it is opt-in.
+- **Active probes** (opt-in, CLI only): checks that send the host
+  requests a passive lookup would not. They run only from the `seer` CLI
+  when `--with` names them; the Python bindings, the REST API, the MCP
+  server and `seer-server` report them as not applicable (`active probe`),
+  so a shared server never probes hosts for strangers. Private and
+  reserved addresses stay refused.
+  - `web.cors`: one GET with a made-up `Origin`. An echoed origin with
+    credentials allowed is High (`web.cors.any-origin-credentials`);
+    without credentials, Low (`web.cors.any-origin`).
+  - `web.exposed-files`: `/.git/HEAD`, `/.git/config`, `/.env`,
+    `/server-status` and `/.DS_Store`, each counted only when the body
+    looks like the file (`web.exposed-files.found`, at the worst file's
+    severity: High for `.git` and `.env`).
+  - `web.ports`: TCP connects (nothing sent) to the same risky ports as
+    `web.exposure` on up to two of the host's addresses, eight at a time,
+    2 s each (`web.ports.risky-open`, Medium).
+  - `dns.guess`: A lookups of 29 common internal names (`dev`, `staging`,
+    `admin`, `vpn`…) under the domain; skipped when a wildcard answers
+    every name (`dns.guess.found`, Info).
 - **OCSP stapling and HSTS preload**: `seer ssl` reports `ocsp_stapled`
   and warns when a must-staple certificate is served without a staple
   (`tls.cert.must-staple-unstapled`); `seer headers` reports whether the
@@ -1111,7 +1170,7 @@ Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
 delivery, `audit = true` to audit every watched domain, `certs = true` to
-watch certificate issuance), an `[audit]` table (`skip`, `third_party`), a
+watch certificate issuance), an `[audit]` table (`skip`, `with`, `third_party`), a
 `[tui]` table (`theme = "frappe"` or `"latte"`), a `[repl]` table
 (`banner = "full"`, `"compact"` or `"off"`) and a `[logging]` table (below).
 Applies to the CLI and REPL; the TUI reads the output format, theme and

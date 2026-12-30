@@ -174,6 +174,8 @@ pub(crate) struct GuardedFetcher {
     /// When false, a redirect is the final response instead of a hop to
     /// follow (MTA-STS: RFC 8461 §3.3 forbids following one).
     follow_redirects: bool,
+    /// An `Origin` header sent with every hop (the audit's CORS probe).
+    origin: Option<String>,
 }
 
 impl GuardedFetcher {
@@ -183,7 +185,14 @@ impl GuardedFetcher {
             max_body: DEFAULT_MAX_BODY,
             allow_private: false,
             follow_redirects: true,
+            origin: None,
         }
+    }
+
+    /// Sends `origin` as the `Origin` header of every request.
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
+        self
     }
 
     /// Sets the fetch deadline (the whole redirect walk plus the body read).
@@ -352,8 +361,11 @@ impl GuardedFetcher {
                 )))
             })?;
 
-            let response = client
-                .get(url.clone())
+            let mut request = client.get(url.clone());
+            if let Some(origin) = &self.origin {
+                request = request.header(reqwest::header::ORIGIN, origin);
+            }
+            let response = request
                 .send()
                 .await
                 .map_err(|e| classify_send_error(e, hop == 0))?;

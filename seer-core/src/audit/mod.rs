@@ -2,8 +2,10 @@
 //!
 //! Seer's single-purpose checks (email posture, HTTP headers, TLS, DNSSEC,
 //! delegation, takeover, registration, plus DKIM, security.txt, the
-//! HTTP→HTTPS upgrade, the HTTPS DNS record, DNS blocklists and RPKI
-//! validity of the nameservers' routes) each report in their own shape. This module runs them
+//! HTTP→HTTPS upgrade, the HTTPS DNS record, the home page's resources, a
+//! wildcard probe, certificate revocation, DNS blocklists and RPKI validity of the nameservers'
+//! routes) each report in their own shape; opt-in checks (CT issuers) run
+//! only when named in `with`. This module runs them
 //! together and normalises their results into [`Finding`]s — one model the
 //! later phases (profiling, estate, impersonator hunting) build on.
 //!
@@ -63,10 +65,18 @@ pub struct AuditOptions {
     /// Leave these checks out (same names as `only`), in addition to the
     /// config file's `[audit] skip`.
     pub skip: Vec<String>,
-    /// Leave out the checks that ask a reputation or routing service about
-    /// the domain's addresses (DNS blocklists, RPKI), whatever the config
+    /// Leave out the checks that ask an outside service about the domain
+    /// (DNS blocklists, RPKI, revocation, CT), whatever the config
     /// file's `[audit] third_party` says.
     pub no_third_party: bool,
+    /// Also run these opt-in checks (check names), in addition to the
+    /// config file's `[audit] with`.
+    pub with: Vec<String>,
+    /// Let active probes run (checks that send the host unusual requests:
+    /// the CORS, exposed-file, port and name-guessing probes) when `with`
+    /// names them. Only the CLI sets it: a server auditing for strangers
+    /// must not probe hosts on their behalf.
+    pub allow_active: bool,
 }
 
 /// The graded audit of one domain.
@@ -219,10 +229,12 @@ pub struct Auditor {
     pub(crate) delegation: DelegationChecker,
     pub(crate) routing: RoutingChecker,
     pub(crate) smtp: crate::smtp::SmtpProber,
+    pub(crate) ct: crate::subdomains::SubdomainEnumerator,
     pub(crate) http_timeout: Duration,
     pub(crate) deadline: Duration,
-    /// `[audit] skip` and `third_party` from the config file.
+    /// `[audit] skip`, `with` and `third_party` from the config file.
     skip: Vec<String>,
+    with: Vec<String>,
     third_party: bool,
 }
 
@@ -231,6 +243,7 @@ impl std::fmt::Debug for Auditor {
         f.debug_struct("Auditor")
             .field("deadline", &self.deadline)
             .field("skip", &self.skip)
+            .field("with", &self.with)
             .field("third_party", &self.third_party)
             .finish_non_exhaustive()
     }
@@ -258,9 +271,11 @@ impl Auditor {
             delegation: DelegationChecker::from_config(config),
             routing: RoutingChecker::from_config(config),
             smtp: crate::smtp::SmtpProber::from_config(config),
+            ct: crate::subdomains::SubdomainEnumerator::from_config(config),
             http_timeout: config.http_timeout(),
             deadline: config.audit_timeout(),
             skip: config.audit.skip.clone(),
+            with: config.audit.with.clone(),
             third_party: config.audit.third_party,
         }
     }
@@ -280,10 +295,13 @@ impl Auditor {
         let domain = normalize_domain(input)?;
         let host = normalize_host(input)?;
         let skip: Vec<String> = self.skip.iter().chain(&options.skip).cloned().collect();
+        let with: Vec<String> = self.with.iter().chain(&options.with).cloned().collect();
         let selection = checks::Selection {
             only: &options.only,
             skip: &skip,
+            with: &with,
             third_party: self.third_party && !options.no_third_party,
+            allow_active: options.allow_active,
         };
         selection.validate(checks::CHECKS)?;
         let output = {

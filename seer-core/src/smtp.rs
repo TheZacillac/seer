@@ -812,6 +812,7 @@ mod tests {
             intermediates: vec![],
             protocol: None,
             ocsp_stapled: false,
+            ocsp_response: None,
         };
         let sha256 = |bytes: &[u8]| -> String {
             Digest::new(bytes, DigestType::SHA256)

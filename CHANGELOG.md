@@ -12,6 +12,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **New audit checks.** `dns.dnssec.zone-walkable` (an NSEC chain anyone
+  can walk to list the zone's names, Low), `dns.wildcard` (a random name
+  resolves, Low), `registration.lock.registry` (no registry lock, Info),
+  `tls.protocol.no-tls13` (Low), and `web.content`: `http://` resources on
+  the HTTPS home page (`web.content.mixed`) and third-party scripts or
+  stylesheets with no integrity hash (`web.content.no-sri`), both Low.
+- **Certificate revocation in the audit.** `tls.revocation` asks whether
+  the live certificate has been revoked: the stapled OCSP response first,
+  then the CA's OCSP responder, then its CRL. Only an answer signed by the
+  issuer (or a responder it certified) and still current is believed. A
+  revoked certificate is `tls.cert.revoked` (Critical); a status nothing
+  could verify leaves the check incomplete. It is a third-party check, so
+  `--no-third-party` leaves it out.
+- **Opt-in audit checks.** `seer audit --with CHECK` (and `[audit] with` in
+  the config file, `with_checks=` in Python) runs checks that are off by
+  default; one not asked for is reported as not applicable (`opt-in`). The
+  first is `tls.ct-issuers`: certificates crt.sh logged in the last 30
+  days from a CA the domain's CAA policy does not allow
+  (`tls.ct.issuer-not-in-caa`, Low). The second is `web.exposure`: the
+  ports and CVEs Shodan's InternetDB (no key; free for non-commercial use
+  only) lists for the host's addresses. An exposed remote-desktop,
+  database or management port and banner-matched CVEs are Medium.
+- **Active audit probes, CLI only.** Four opt-in checks that send the host
+  requests a passive lookup would not: `web.cors` (an echoed `Origin`,
+  High with credentials), `web.exposed-files` (`.git`, `.env`,
+  `/server-status`, `.DS_Store`, content-verified), `web.ports` (TCP
+  connects to the risky-port list) and `dns.guess` (29 common internal
+  names). They run only from the `seer` CLI with `--with`; the Python
+  bindings, REST API, MCP server and `seer-server` never run them
+  (`AuditOptions::allow_active`).
 - **`delegation` works on networks that block direct DNS.** When no
   parent-zone server answers on port 53, it reads the delegation from the
   registry's RDAP record over HTTPS and the zone's NS set from your

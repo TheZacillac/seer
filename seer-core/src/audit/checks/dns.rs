@@ -3,7 +3,8 @@
 //! would use matches no DNSKEY — validating resolvers then fail the zone.
 //!
 //! A signed zone's `weaknesses` (deprecated algorithm, SHA-1-only DS,
-//! NSEC3 iterations, a DNSKEY signature expired or left to run down) are
+//! NSEC3 iterations, a walkable NSEC chain, a DNSKEY signature expired or
+//! left to run down) are
 //! findings of their own, beside the status one.
 //!
 //! Lame nameservers split on [`LameKind`]: one that answered wrongly
@@ -15,6 +16,9 @@
 //! (open recursion) is Medium; a zone no IPv6-only resolver can reach is
 //! Info, as most of the Internet still resolves over IPv4.
 //!
+//! A random name that resolves (`dns.wildcard`) means a `*` record
+//! answers for every name: Low.
+//!
 //! Two or more nameservers inside one routed network
 //! (`DelegationReport::shared_network`) are one point of failure with
 //! extra names: Low, since the zone still resolves today.
@@ -23,22 +27,38 @@ use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::dns::{DelegationReport, DelegationSource, DnssecReport, DnssecWeakness, LameKind};
+use crate::dns::{
+    DelegationReport, DelegationSource, DnsRecord, DnssecReport, DnssecWeakness, LameKind,
+    RecordType,
+};
 use crate::psl::registrable_domain;
 
 const D: Category = Category::Dns;
 const DNSSEC_CHECK: &str = "dns.dnssec";
 const DELEGATION_CHECK: &str = "dns.delegation";
+const WILDCARD_CHECK: &str = "dns.wildcard";
 
 pub(crate) const DNSSEC: CheckSpec = CheckSpec {
     checks: &[(DNSSEC_CHECK, D)],
     run: run_dnssec,
     third_party: false,
+    opt_in: false,
+    active: false,
 };
 pub(crate) const DELEGATION: CheckSpec = CheckSpec {
     checks: &[(DELEGATION_CHECK, D)],
     run: run_delegation,
     third_party: false,
+    opt_in: false,
+    active: false,
+};
+
+pub(crate) const WILDCARD: CheckSpec = CheckSpec {
+    checks: &[(WILDCARD_CHECK, D)],
+    run: run_wildcard,
+    third_party: false,
+    opt_in: false,
+    active: false,
 };
 
 #[cfg(test)]
@@ -49,6 +69,7 @@ pub(crate) const IDS: &[&str] = &[
     "dns.dnssec.weak-algorithm",
     "dns.dnssec.sha1-digest",
     "dns.dnssec.nsec3-iterations",
+    "dns.dnssec.zone-walkable",
     "dns.dnssec.signature-expired",
     "dns.dnssec.signature-expiring",
     "dns.delegation.lame",
@@ -59,7 +80,47 @@ pub(crate) const IDS: &[&str] = &[
     "dns.ns.open-transfer",
     "dns.ns.open-recursion",
     "dns.ns.no-ipv6",
+    "dns.wildcard.present",
 ];
+
+/// Asks for the A record of a random name under the domain: one that
+/// resolves came from a wildcard.
+fn run_wildcard<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
+    Box::pin(async move {
+        let mut out = CheckOutput::default();
+        let probe = format!("{}.{}", crate::dns::random_probe_label(), ctx.domain);
+        match ctx.auditor.dns.resolve(&probe, RecordType::A, None).await {
+            Ok(records) => out.ran(
+                WILDCARD_CHECK,
+                D,
+                assess_wildcard(ctx.domain, &probe, &records),
+            ),
+            Err(e) => out.failed(WILDCARD_CHECK, D, &e),
+        }
+        out
+    })
+}
+
+/// A random name that resolves means a wildcard answers for every name
+/// under the domain: Low, as it is often deliberate, but it turns any
+/// made-up name into a working phishing host and widens a dangling
+/// target's reach to every name. Pure.
+pub(crate) fn assess_wildcard(domain: &str, probe: &str, records: &[DnsRecord]) -> Vec<Finding> {
+    let mut values: Vec<String> = records.iter().map(|r| r.data.to_string()).collect();
+    if values.is_empty() {
+        return Vec::new();
+    }
+    values.truncate(3);
+    vec![Finding::new(
+        "dns.wildcard.present",
+        D,
+        Severity::Low,
+        domain,
+        "A wildcard DNS record answers for every name",
+    )
+    .evidence(format!("{probe} resolves to {}", values.join(", ")))
+    .fix("Remove the *. record unless it is needed, and publish the names in use instead; if it stays, make sure its target can never be claimed by someone else.")]
+}
 
 fn run_dnssec<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
@@ -171,6 +232,13 @@ fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) ->
             r.nsec3.map_or(0, |params| params.iterations)
         ))
         .fix("Set NSEC3 iterations to 0 with an empty salt (RFC 9276); resolvers treat zones above their limit as unsigned."),
+        DnssecWeakness::NsecWalkable => new(
+            "dns.dnssec.zone-walkable",
+            Severity::Low,
+            "DNSSEC denial lets anyone list every name in the zone",
+        )
+        .evidence("a random name was denied with an NSEC record linking two real names")
+        .fix("Sign with NSEC3 (0 iterations, no salt, RFC 9276), or use an online signer with compact denial (RFC 9824), so internal host names stay private."),
         DnssecWeakness::SignatureExpired => new(
             "dns.dnssec.signature-expired",
             Severity::High,
@@ -309,6 +377,29 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_random_name_that_resolves_is_a_wildcard() {
+        use crate::dns::RecordData;
+        let probe = "seer-probe-0123456789.example.com";
+        assert!(assess_wildcard("example.com", probe, &[]).is_empty());
+        let record = DnsRecord {
+            name: probe.into(),
+            record_type: RecordType::A,
+            ttl: 300,
+            data: RecordData::A {
+                address: "192.0.2.1".into(),
+            },
+        };
+        let f = assess_wildcard("example.com", probe, &[record]);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].id, "dns.wildcard.present");
+        assert_eq!(f[0].severity, Severity::Low);
+        assert_eq!(
+            f[0].evidence.as_deref(),
+            Some("seer-probe-0123456789.example.com resolves to 192.0.2.1")
+        );
+    }
     use crate::audit::finding::CheckStatus;
     use crate::dns::{AuthenticationTier, LameKind, LameNs, NsAddresses};
 

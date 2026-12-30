@@ -17,6 +17,8 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(NS_CHECK, Category::Dns), (MX_CHECK, Category::Email)],
     run,
     third_party: false,
+    opt_in: false,
+    active: false,
 };
 
 #[cfg(test)]

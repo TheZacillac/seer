@@ -154,6 +154,11 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-platform-verifier = { version = "0.7", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 x509-parser = "0.18"
+# Revocation checks (revocation.rs): rustls-webpki verifies a CRL against
+# the issuer, and aws-lc-rs hashes OCSP CertIDs. Both are already in the
+# tree under rustls, on the same aws-lc-rs provider (no ring).
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [profile.release]
 # Size-optimized: seer is network-bound, so "s" costs nothing noticeable
