@@ -829,6 +829,7 @@ mod copy_tests {
                 nameserver_addresses: vec![],
                 open_zone_transfer: vec![],
                 open_recursion: vec![],
+                source: Default::default(),
             },
         )));
         let (text, msg) = repl.render_copy(&["json"]).expect("copyable");

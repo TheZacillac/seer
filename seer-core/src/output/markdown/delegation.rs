@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::{code_list, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
-use crate::dns::DelegationReport;
+use crate::dns::{DelegationReport, DelegationSource};
 
 impl MarkdownFormatter {
     pub(super) fn format_delegation(&self, report: &DelegationReport) -> String {
@@ -21,6 +21,12 @@ impl MarkdownFormatter {
             code_list(&report.parent_server_queried)
         };
         out.push(format!("- **Parent servers queried**: {}", servers));
+        if report.source == DelegationSource::RegistryRdap {
+            out.push(
+                "- **Source**: registry RDAP record and resolver view (no server probed)"
+                    .to_string(),
+            );
+        }
         out.push(format!(
             "- **In sync**: {}",
             if report.in_sync { "yes" } else { "no" }

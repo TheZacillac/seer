@@ -2242,6 +2242,7 @@ mod exit_code_tests {
                 nameserver_addresses: vec![],
                 open_zone_transfer: vec![],
                 open_recursion: vec![],
+                source: Default::default(),
             }))
         };
         let lame = || {

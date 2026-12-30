@@ -135,6 +135,53 @@ const ROOT_SERVERS: [(&str, &str, &str); 13] = [
     ("m.root-servers.net.", "202.12.27.33", "2001:dc3::35"),
 ];
 
+/// The IPv4 addresses of the first `count` root servers, on port 53: the
+/// targets of `seer doctor`'s direct-DNS check.
+#[cfg(feature = "cli")]
+pub(crate) fn root_probe_targets(count: usize) -> Vec<std::net::SocketAddr> {
+    ROOT_SERVERS
+        .iter()
+        .take(count)
+        .map(|(_, v4, _)| {
+            let ip: IpAddr = v4.parse().expect("root hint addresses are valid");
+            std::net::SocketAddr::new(ip, 53)
+        })
+        .collect()
+}
+
+/// A root server's reply to one direct, non-recursive `. NS` query.
+#[cfg(feature = "cli")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DirectReply {
+    /// The AA bit: the root server itself answered, not something that
+    /// intercepted the query.
+    pub(crate) authoritative: bool,
+    /// The response code.
+    pub(crate) status: DnsStatus,
+}
+
+/// Sends one non-recursive `. NS` query over UDP to `target` and returns
+/// the reply, or why there was none. One send, under `timeout`: a health
+/// probe must not retry-mask a blocked port.
+#[cfg(feature = "cli")]
+pub(crate) async fn query_root_directly(
+    target: std::net::SocketAddr,
+    timeout: Duration,
+) -> std::result::Result<DirectReply, String> {
+    let transport = Transport::new(timeout);
+    let request = transport.request(Name::root(), HickoryRecordType::NS, false);
+    let mut udp = ConnectionConfig::udp();
+    udp.port = target.port();
+    let message = transport
+        .exchange(target.ip(), &udp, &request)
+        .await
+        .map_err(|e| transport_reason(&e))?;
+    Ok(DirectReply {
+        authoritative: message.metadata.authoritative,
+        status: DnsStatus::from(message.metadata.response_code),
+    })
+}
+
 /// One delegation level of a [`DnsTrace`]: the server that answered for
 /// `zone`, and what it said.
 ///

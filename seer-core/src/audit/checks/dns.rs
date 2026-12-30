@@ -23,7 +23,7 @@ use futures::future::BoxFuture;
 
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::dns::{DelegationReport, DnssecReport, DnssecWeakness, LameKind};
+use crate::dns::{DelegationReport, DelegationSource, DnssecReport, DnssecWeakness, LameKind};
 use crate::psl::registrable_domain;
 
 const D: Category = Category::Dns;
@@ -88,6 +88,16 @@ fn run_delegation<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 /// answered for the zone. A name inside its parent's zone has no delegation
 /// to check. Pure.
 fn delegation_output(out: &mut CheckOutput, domain: &str, r: &DelegationReport) {
+    // The registry's record and a resolver's view, with no server probed:
+    // too little to grade.
+    if r.source == DelegationSource::RegistryRdap {
+        out.incomplete(
+            DELEGATION_CHECK,
+            D,
+            "the parent zone's servers could not be reached directly, so no nameserver was probed",
+        );
+        return;
+    }
     let findings = assess_delegation(domain, r);
     if !findings.is_empty() || !r.zone_ns.is_empty() {
         out.ran(DELEGATION_CHECK, D, findings);
@@ -319,6 +329,21 @@ mod tests {
             weaknesses: vec![],
         }
     }
+    /// A delegation read from the registry probed no server, so it grades
+    /// nothing, even when the two sets agree.
+    #[test]
+    fn a_registry_fallback_delegation_is_incomplete() {
+        let mut r = delegation();
+        r.source = DelegationSource::RegistryRdap;
+        let mut out = CheckOutput::default();
+        delegation_output(&mut out, "example.com", &r);
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert!(matches!(
+            out.runs.remove(0).status,
+            CheckStatus::Incomplete { .. }
+        ));
+    }
+
     /// Regression: a check that probed nothing was recorded as a clean pass.
     #[test]
     fn a_delegation_that_read_nothing_is_not_clean() {
@@ -371,6 +396,7 @@ mod tests {
             ],
             open_zone_transfer: vec![],
             open_recursion: vec![],
+            source: Default::default(),
         }
     }
     fn ns_at(host: &str, ip: &str) -> NsAddresses {
