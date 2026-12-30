@@ -11,7 +11,7 @@ from fastapi import Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from ._env import rate_limit_storage_uri
+from ._env import env_bool, rate_limit_storage_uri
 
 log = logging.getLogger("seer_api")
 
@@ -87,12 +87,7 @@ def _parse_trusted_proxies(raw_value: str) -> frozenset[str]:
 
 
 def _proxy_trust_enabled() -> bool:
-    return os.environ.get("SEER_TRUST_PROXY", "").lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return env_bool("SEER_TRUST_PROXY")
 
 
 def get_client_ip(request: Request) -> str:
@@ -158,16 +153,11 @@ def get_client_ip(request: Request) -> str:
 # multi-worker deployments set SEER_RATE_LIMIT_STORAGE to a Redis URL:
 #   export SEER_RATE_LIMIT_STORAGE="redis://localhost:6379"
 _storage_uri = rate_limit_storage_uri()
-# SEER_RATE_LIMIT governs the raw POST /mcp route (enforced by main.py's
-# `_mcp_rate_ok`); it does NOT change any REST limit. Every REST route declares
-# its own `@limiter.limit(...)`, which overrides slowapi's `default_limits`,
-# and no SlowAPIMiddleware is installed to apply defaults to undecorated
-# routes. It is still passed here so that a future undecorated route served
-# through a SlowAPIMiddleware would inherit it rather than go unlimited.
-_default_rate_limit = os.environ.get("SEER_RATE_LIMIT", "30/minute")
+# No default limit: every REST route declares its own `@limiter.limit(...)`,
+# and SEER_RATE_LIMIT governs only the raw POST /mcp route (main.py's
+# `_mcp_rate_ok`).
 limiter = Limiter(
     key_func=get_client_ip,
-    default_limits=[_default_rate_limit],
     storage_uri=_storage_uri,
     # Bucket per (client, route), not slowapi's default per (client, concrete
     # URL). With key_style="url" every distinct path parameter got a fresh

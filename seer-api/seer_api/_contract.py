@@ -61,6 +61,19 @@ TLD_TOKEN_RE = re.compile(CONTRACT["tld_token_pattern"])
 DOMAIN_MAX_LENGTH: int = CONTRACT["domain_max_length"]
 NAMESERVER_MAX_LENGTH: int = CONTRACT["nameserver_max_length"]
 
+# Longest TLD token (an optional dot and a 63-octet label), and longest IP
+# literal (an IPv6 address with an embedded IPv4 one).
+TLD_MAX_LENGTH = 64
+IP_MAX_LENGTH = 45
+
+# An audit check selection (`only` / `skip`): at most this many names, each
+# at most this long (more than the audit has checks and categories
+# together). REST takes them as one comma-separated string of at most
+# AUDIT_CHECKS_MAX_LENGTH characters.
+AUDIT_CHECKS_MAX = 64
+AUDIT_CHECK_NAME_MAX_LENGTH = 64
+AUDIT_CHECKS_MAX_LENGTH = 1024
+
 # A domain path parameter.
 Domain = Annotated[str, Path(min_length=1, max_length=DOMAIN_MAX_LENGTH)]
 

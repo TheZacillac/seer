@@ -7,6 +7,10 @@ a common PaaS convention), instead of the deliberate, readable ``RuntimeError``
 the surrounding fail-closed checks use. ``env_int`` centralizes that parsing
 with a clear error message (issue #50).
 
+``env_bool`` is the one reader of the on/off switches (``SEER_DOCS_ENABLED``,
+``SEER_METRICS_ENABLED``, ``SEER_RELOAD``, ``SEER_TRUST_PROXY``), so each takes
+the same spellings.
+
 ``rate_limit_storage_uri`` is the one reader of ``SEER_RATE_LIMIT_STORAGE``, so
 the REST limiter, the MCP limiter and the multi-worker startup check can never
 disagree about which store is in force.
@@ -42,6 +46,12 @@ def env_int(
     if max_value is not None and value > max_value:
         value = max_value
     return value
+
+
+def env_bool(name: str) -> bool:
+    """Whether switch ``name`` is on: ``1``, ``true``, ``yes`` or ``on`` (any
+    case, surrounding spaces ignored). Unset, blank or anything else is off."""
+    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def rate_limit_storage_uri() -> str:

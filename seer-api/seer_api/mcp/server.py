@@ -45,15 +45,19 @@ import seer
 
 from .. import __version__
 from .._contract import (
+    AUDIT_CHECK_NAME_MAX_LENGTH,
+    AUDIT_CHECKS_MAX,
     BULK_LIMIT,
     DOMAIN_MAX_LENGTH,
     HEAVY_LIMIT,
+    IP_MAX_LENGTH,
     MAX_BULK_DOMAINS,
     MAX_CONCURRENCY,
     MODERATE_LIMIT,
     NAMESERVER_MAX_LENGTH,
     RECORD_TYPE_MAX_LENGTH,
     RECORD_TYPE_PATTERN,
+    TLD_MAX_LENGTH,
     TLD_TOKEN_RE,
 )
 from .._env import rate_limit_storage_uri
@@ -162,7 +166,7 @@ _RECORD_TYPE_DESC = (
 
 def _require_tld(arguments: dict[str, Any]) -> str:
     """Extract and validate a required TLD argument."""
-    tld = _require_str(arguments, "tld", max_length=64)
+    tld = _require_str(arguments, "tld", max_length=TLD_MAX_LENGTH)
     if not TLD_TOKEN_RE.fullmatch(tld):
         raise ValueError(
             "'tld' must be ASCII letters/digits/hyphens (punycode allowed), "
@@ -281,7 +285,7 @@ def _check_list(arguments: dict[str, Any], key: str) -> list[str]:
     value = arguments.get(key) or []
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ValueError(f"'{key}' must be a list of strings")
-    if len(value) > _MAX_AUDIT_CHECKS or any(len(v) > 64 for v in value):
+    if len(value) > AUDIT_CHECKS_MAX or any(len(v) > AUDIT_CHECK_NAME_MAX_LENGTH for v in value):
         raise ValueError(f"'{key}' is too long")
     return value
 
@@ -303,10 +307,6 @@ async def _audit(arguments: dict[str, Any]) -> Any:
         third_party,
         None if fmt == "json" else fmt,
     )
-
-
-# More names than the audit has checks and categories together.
-_MAX_AUDIT_CHECKS = 64
 
 
 def _typed(binding: str, dispatch: Callable[..., Awaitable[Any]] = run_seer) -> Handler:
@@ -452,9 +452,9 @@ def _concurrency(what: str = "Number of concurrent requests", default: int = 10)
 def _check_names(description: str) -> dict[str, Any]:
     return {
         "type": "array",
-        "items": {"type": "string", "maxLength": 64},
+        "items": {"type": "string", "maxLength": AUDIT_CHECK_NAME_MAX_LENGTH},
         "description": f"{description}: check names from the report's `runs` or categories",
-        "maxItems": _MAX_AUDIT_CHECKS,
+        "maxItems": AUDIT_CHECKS_MAX,
     }
 
 
@@ -702,7 +702,7 @@ _TOOLS: dict[str, _Tool] = {
         "information including the network range, country, and responsible organization.",
         _object("ip", ip=_string("IP address (IPv4 or IPv6) to look up")),
         # Rejects reserved IP literals as input validation.
-        _single("rdap_ip", "ip", guard=True, max_length=45),
+        _single("rdap_ip", "ip", guard=True, max_length=IP_MAX_LENGTH),
     ),
     "seer_rdap_asn": _Tool(
         "Look up RDAP information for an Autonomous System Number (ASN). Returns "

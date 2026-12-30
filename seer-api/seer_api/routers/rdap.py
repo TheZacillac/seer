@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Path, Request
 
 import seer
-from seer_api._contract import STANDARD_LIMIT, Domain
+from seer_api._contract import IP_MAX_LENGTH, STANDARD_LIMIT, Domain
 from seer_api._run import run_seer
 from seer_api.errors import as_http
 from seer_api.limiting import limiter
@@ -31,7 +31,7 @@ async def rdap_domain_lookup(request: Request, domain: Domain):
 @limiter.limit(STANDARD_LIMIT)
 async def rdap_ip_lookup(
     request: Request,
-    ip: str = Path(..., min_length=1, max_length=45),
+    ip: str = Path(..., min_length=1, max_length=IP_MAX_LENGTH),
 ):
     """
     Look up RDAP information for an IP address.

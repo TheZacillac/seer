@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from seer_api._env import env_int
+from seer_api._env import env_bool, env_int
 
 
 def test_env_int_uses_default_when_unset(monkeypatch):
@@ -45,3 +45,15 @@ def test_env_int_clamps_above_max_value(monkeypatch):
 def test_env_int_keeps_values_inside_both_bounds(monkeypatch):
     monkeypatch.setenv("SEER_TEST_INT", "42")
     assert env_int("SEER_TEST_INT", 7, min_value=0, max_value=300) == 42
+
+
+def test_env_bool_takes_one_set_of_spellings(monkeypatch):
+    """Regression: SEER_TRUST_PROXY took `on` but SEER_DOCS_ENABLED ignored it."""
+    for raw in ("1", "true", "YES", " on "):
+        monkeypatch.setenv("SEER_DOCS_ENABLED", raw)
+        assert env_bool("SEER_DOCS_ENABLED"), raw
+    for raw in ("", "0", "off", "false", "enabled"):
+        monkeypatch.setenv("SEER_DOCS_ENABLED", raw)
+        assert not env_bool("SEER_DOCS_ENABLED"), raw
+    monkeypatch.delenv("SEER_DOCS_ENABLED")
+    assert not env_bool("SEER_DOCS_ENABLED")
