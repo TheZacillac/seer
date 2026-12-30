@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`status` asks plain HTTP when HTTPS fails.** A site whose HTTPS
+  handshake fails (no certificate yet, a broken redirect service) used to
+  show only "Check failed". The check now also requests `http://` once and
+  reports its answer as a "Plain HTTP" row (`plain_http` in JSON, with the
+  redirect target when it is a 3xx, not followed): "301 (Moved
+  Permanently) to http://remax.com". `http_status` stays empty, since HTTPS
+  did not answer.
+
 ### Changed
 
 - REPL: the grey usage hint no longer disappears once you start typing a

@@ -25,6 +25,11 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
     ]);
 
     let mut rows = vec![("title", or_dash(s.title.as_deref()))];
+    if let Some(p) = &s.plain_http {
+        let to = p.location.as_deref().map(|l| format!(" to {l}"));
+        let text = format!("{} {}{}", p.status, p.status_text, to.unwrap_or_default());
+        rows.push(("plain http", sanitize_line(&text)));
+    }
     if let Some(c) = &s.certificate {
         rows.push(("ssl issuer", c.issuer.clone()));
         rows.push(("ssl valid", format!("{}d", c.days_until_expiry)));

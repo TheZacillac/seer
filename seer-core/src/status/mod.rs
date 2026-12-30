@@ -1,7 +1,8 @@
 //! Domain status checking module
 //!
 //! Provides functionality to check the health of a domain including:
-//! - HTTP status code and page title
+//! - HTTP status code and page title (and, when HTTPS fails, what plain
+//!   HTTP answers)
 //! - SSL certificate validity and expiration
 //! - Domain registration expiration
 //! - DNS resolution (A, AAAA, CNAME, NS)
@@ -13,4 +14,6 @@ mod client;
 mod types;
 
 pub use client::StatusClient;
-pub use types::{CertificateInfo, DnsResolution, DomainExpiration, StatusError, StatusResponse};
+pub use types::{
+    CertificateInfo, DnsResolution, DomainExpiration, PlainHttp, StatusError, StatusResponse,
+};
