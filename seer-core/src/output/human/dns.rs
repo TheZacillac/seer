@@ -49,7 +49,7 @@ impl HumanFormatter {
     pub(super) fn format_follow_iteration(&self, iteration: &FollowIteration) -> String {
         let mut output = Vec::new();
 
-        let time_str = iteration.timestamp.strftime("%H:%M:%S").to_string();
+        let time_str = iteration.timestamp.strftime("%H:%M:%S UTC").to_string();
         let iter_str = format!(
             "Iteration {}/{}",
             iteration.iteration, iteration.total_iterations
@@ -141,7 +141,7 @@ impl HumanFormatter {
         if !result.iterations.is_empty() {
             let mut details = rows.section("Iteration Details");
             for iteration in &result.iterations {
-                let time_str = iteration.timestamp.strftime("%H:%M:%S").to_string();
+                let time_str = iteration.timestamp.strftime("%H:%M:%S UTC").to_string();
                 let status = if iteration.error.is_some() {
                     self.error("ERROR")
                 } else if iteration.changed {

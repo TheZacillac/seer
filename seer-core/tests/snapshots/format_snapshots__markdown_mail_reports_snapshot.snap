@@ -24,6 +24,6 @@ expression: markdown ().format_mail_reports (& fixture_mail_reports())
 
 | File | Kind | Reporter | Result |
 | --- | --- | --- | --- |
-| `google.com!example.com!1700000000!1700086399.xml.gz` | DMARC | google.com | 57 messages, 17 failing |
+| `google.com!example.com!1700000000!1700086399.xml.gz` | DMARC | google.com about example.com | 57 messages, 17 failing |
 | `tls.json` | TLS | Example Mail | 105 sessions, 5 failed |
 | `notes.txt` | — | — | not a DMARC aggregate report (XML) or an SMTP TLS report (JSON) |

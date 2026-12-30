@@ -9,9 +9,9 @@ expression: markdown ().format_blocklists (& fixture_blocklists())
 
 ### Listings
 
-| Target | List | Codes |
-| --- | --- | --- |
-| `93.184.216.50` | SpamCop | 127.0.0.2 |
+| Target | Host | List | Codes |
+| --- | --- | --- | --- |
+| `93.184.216.50` | mx mail.example.com | SpamCop | 127.0.0.2 |
 
 ### Not answered
 

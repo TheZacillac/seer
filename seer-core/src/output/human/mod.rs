@@ -364,7 +364,6 @@ mod tests {
         assert!(f.format_expiry_status(when, 29).starts_with(red));
         assert!(f.format_expiry_status(when, 30).starts_with(yellow));
         assert!(f.format_expiry_status(when, 90).starts_with(green));
-        colored::control::unset_override();
     }
 
     #[test]

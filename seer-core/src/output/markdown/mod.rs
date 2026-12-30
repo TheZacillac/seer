@@ -73,7 +73,7 @@ enum Context {
 /// table row or start a heading), and backticks become apostrophes (so it
 /// cannot close a code span or open one).
 ///
-/// In [`Context::Text`], `\` `[` `]` `<` `>` `|` are backslash-escaped, so a
+/// In [`Context::Text`], `\` `[` `]` `<` `>` `|` `&` are backslash-escaped, so a
 /// value can't render as a live link, image, autolink or raw HTML (e.g. a
 /// registrar of `![x](https://attacker.example/p.png)`), can't add table
 /// columns, and can't smuggle in a backslash that would cancel the next
@@ -89,7 +89,8 @@ fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str, context: Context) -> fm
             '\x1b' => consume_escape(&mut iter),
             '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => f.write_str(" ")?,
             '`' => f.write_str("'")?,
-            '\\' | '[' | ']' | '<' | '>' | '|' if context == Context::Text => {
+            // `&` too: CommonMark decodes `&#x202E;` / `&rlm;` in running text.
+            '\\' | '[' | ']' | '<' | '>' | '|' | '&' if context == Context::Text => {
                 f.write_char('\\')?;
                 f.write_char(c)?;
             }
@@ -275,6 +276,21 @@ fn code_cells<S: AsRef<str>>(items: &[S]) -> String {
         .map(|item| format!("`{}`", MdCodeCell(item.as_ref())))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Remote text for a table cell, or `—` when absent.
+fn or_dash(value: Option<&str>) -> String {
+    value.map_or_else(|| "—".to_string(), |v| MdSafe(v).to_string())
+}
+
+/// Appends a `### title` section of one text bullet per remote item;
+/// nothing when there are none.
+fn bullet_section(out: &mut Vec<String>, title: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    out.extend([String::new(), format!("### {title}"), String::new()]);
+    out.extend(items.iter().map(|item| format!("- {}", MdSafe(item))));
 }
 
 /// Appends a `| Name | TTL | Type | Data |` table, one row per record, with
@@ -617,6 +633,9 @@ mod tests {
         assert_eq!(md(trojan), "abcdefg");
         assert_eq!(code(trojan), "abcdefg");
         assert_eq!(cell(trojan), "abcdefg");
+        // A character reference would decode back into the override.
+        assert_eq!(md("&#x202E;x &rlm;"), "\\&#x202E;x \\&rlm;");
+        assert_eq!(md("a\u{2060}b\u{E0041}"), "ab");
     }
 
     #[test]

@@ -35,7 +35,7 @@ impl MarkdownFormatter {
     }
 
     pub(super) fn format_follow_iteration(&self, iteration: &FollowIteration) -> String {
-        let time_str = iteration.timestamp.strftime("%H:%M:%S").to_string();
+        let time_str = iteration.timestamp.strftime("%H:%M:%S UTC").to_string();
 
         if let Some(ref error) = iteration.error {
             return format!(
@@ -134,7 +134,7 @@ impl MarkdownFormatter {
             output.push("| --- | --- | --- | --- |".to_string());
 
             for iteration in &result.iterations {
-                let time_str = iteration.timestamp.strftime("%H:%M:%S").to_string();
+                let time_str = iteration.timestamp.strftime("%H:%M:%S UTC").to_string();
                 let status = if iteration.error.is_some() {
                     "ERROR"
                 } else if iteration.changed {
