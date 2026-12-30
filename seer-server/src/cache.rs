@@ -16,7 +16,7 @@
 //! not kept, so what a caller's own zone or registry returns cannot set
 //! this server's memory use.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
@@ -40,44 +40,28 @@ const _: () = assert!(MAX_BODY * CAPACITY <= 256 * 1024 * 1024);
 /// A control character, so it cannot occur in a normalized name.
 const SEPARATOR: char = '\u{1f}';
 
-/// Serialized success bodies by request key.
+/// Serialized success bodies by request key, each with when it was stored.
 pub struct ResponseCache {
     /// `None` when the cache is disabled (a TTL of zero).
-    entries: Option<TtlCache<String, Bytes>>,
-    /// `Cache-Control` for an anonymous caller's success.
-    shared: HeaderValue,
-    /// `Cache-Control` for a keyed caller's success.
-    private: HeaderValue,
+    entries: Option<TtlCache<String, (Instant, Bytes)>>,
+    /// How long an entry lives.
+    ttl: Duration,
 }
 
 impl ResponseCache {
     /// A cache whose entries live for `ttl`; zero disables it.
     pub fn new(ttl: Duration) -> Self {
-        let no_store = || HeaderValue::from_static("no-store");
-        if ttl.is_zero() {
-            return Self {
-                entries: None,
-                shared: no_store(),
-                private: no_store(),
-            };
-        }
-        // The same lifetime as the entry, so whoever may reuse the
-        // response reuses it for as long as this server would. Digits
-        // always form a valid header value; the fallbacks exist only
-        // because library code may not `unwrap`.
-        let secs = ttl.as_secs();
         Self {
-            entries: Some(TtlCache::with_max_capacity(ttl, CAPACITY)),
-            shared: HeaderValue::from_str(&format!("max-age={secs}"))
-                .unwrap_or_else(|_| no_store()),
-            private: HeaderValue::from_str(&format!("private, max-age={secs}"))
-                .unwrap_or_else(|_| no_store()),
+            entries: (!ttl.is_zero()).then(|| TtlCache::with_max_capacity(ttl, CAPACITY)),
+            ttl,
         }
     }
 
-    /// The stored body for `key`, if there is one and it has not expired.
-    pub fn get(&self, key: &str) -> Option<Bytes> {
-        self.entries.as_ref()?.get(&key.to_string())
+    /// The stored body for `key` and how long ago it was stored, if there
+    /// is one and it has not expired.
+    pub fn get(&self, key: &str) -> Option<(Bytes, Duration)> {
+        let (stored, body) = self.entries.as_ref()?.get(&key.to_string())?;
+        Some((body, stored.elapsed()))
     }
 
     /// Stores a success body. Does nothing when the cache is disabled or
@@ -87,20 +71,33 @@ impl ResponseCache {
             return;
         }
         if let Some(entries) = &self.entries {
-            entries.insert(key, body);
+            entries.insert(key, (Instant::now(), body));
         }
     }
 
-    /// The `Cache-Control` value for a success sent to `caller`. An
-    /// anonymous caller's may be stored by a proxy or CDN in front
-    /// (`max-age=<ttl>`); a keyed caller's only by that caller
-    /// (`private, max-age=<ttl>`), because it may be an answer anonymous
-    /// callers are not allowed. `no-store` when the cache is disabled.
-    pub fn cache_control(&self, caller: Caller) -> HeaderValue {
-        match caller {
-            Caller::Anonymous => self.shared.clone(),
-            Caller::Keyed => self.private.clone(),
+    /// The `Cache-Control` value for a success sent to `caller`, `age`
+    /// after this server stored it (zero for a fresh answer). `max-age` is
+    /// what is left of the entry's lifetime, so whoever may reuse the
+    /// response reuses it no longer than this server would. An anonymous
+    /// caller's may be stored by a proxy or CDN in front; a keyed caller's
+    /// only by that caller (`private`), because it may be an answer
+    /// anonymous callers are not allowed. `no-store` when the cache is
+    /// disabled.
+    pub fn cache_control(&self, caller: Caller, age: Duration) -> HeaderValue {
+        let no_store = || HeaderValue::from_static("no-store");
+        if self.entries.is_none() {
+            return no_store();
         }
+        // Whole seconds, as `Age` counts them: a hit within the first
+        // second still says the full lifetime.
+        let secs = self.ttl.as_secs().saturating_sub(age.as_secs());
+        let value = match caller {
+            Caller::Anonymous => format!("max-age={secs}"),
+            Caller::Keyed => format!("private, max-age={secs}"),
+        };
+        // Digits always form a valid header value; the fallback exists
+        // only because library code may not `unwrap`.
+        HeaderValue::from_str(&value).unwrap_or_else(|_| no_store())
     }
 }
 
@@ -124,9 +121,15 @@ mod tests {
         let cache = ResponseCache::new(Duration::from_secs(60));
         assert_eq!(cache.get("k"), None);
         cache.put("k".to_string(), Bytes::from_static(b"{\"a\":1}"));
-        assert_eq!(cache.get("k"), Some(Bytes::from_static(b"{\"a\":1}")));
+        assert_eq!(
+            cache.get("k").map(|(body, _)| body),
+            Some(Bytes::from_static(b"{\"a\":1}"))
+        );
         assert_eq!(cache.get("other"), None);
-        assert_eq!(cache.cache_control(Caller::Anonymous), "max-age=60");
+        assert_eq!(
+            cache.cache_control(Caller::Anonymous, Duration::ZERO),
+            "max-age=60"
+        );
     }
 
     #[test]
@@ -134,17 +137,46 @@ mod tests {
         let cache = ResponseCache::new(Duration::ZERO);
         cache.put("k".to_string(), Bytes::from_static(b"1"));
         assert_eq!(cache.get("k"), None);
-        assert_eq!(cache.cache_control(Caller::Anonymous), "no-store");
+        assert_eq!(
+            cache.cache_control(Caller::Anonymous, Duration::ZERO),
+            "no-store"
+        );
     }
 
     #[test]
     fn a_keyed_callers_answer_is_private() {
         let cache = ResponseCache::new(Duration::from_secs(60));
-        assert_eq!(cache.cache_control(Caller::Anonymous), "max-age=60");
-        assert_eq!(cache.cache_control(Caller::Keyed), "private, max-age=60");
+        assert_eq!(
+            cache.cache_control(Caller::Anonymous, Duration::ZERO),
+            "max-age=60"
+        );
+        assert_eq!(
+            cache.cache_control(Caller::Keyed, Duration::ZERO),
+            "private, max-age=60"
+        );
         // Disabled: nobody stores anything.
         let off = ResponseCache::new(Duration::ZERO);
-        assert_eq!(off.cache_control(Caller::Keyed), "no-store");
+        assert_eq!(off.cache_control(Caller::Keyed, Duration::ZERO), "no-store");
+    }
+
+    #[test]
+    fn a_cached_answer_is_sent_with_what_is_left_of_its_lifetime() {
+        // Re-sending the full `max-age` would let a proxy in front keep a
+        // hit for up to twice the TTL.
+        let cache = ResponseCache::new(Duration::from_secs(60));
+        let aged = Duration::from_secs(45);
+        assert_eq!(cache.cache_control(Caller::Anonymous, aged), "max-age=15");
+        assert_eq!(
+            cache.cache_control(Caller::Keyed, aged),
+            "private, max-age=15"
+        );
+        // Past its lifetime (an entry about to expire): nothing to reuse.
+        let late = Duration::from_secs(61);
+        assert_eq!(cache.cache_control(Caller::Anonymous, late), "max-age=0");
+        // A stored entry reports its age.
+        cache.put("k".to_string(), Bytes::from_static(b"1"));
+        let (_, age) = cache.get("k").unwrap();
+        assert!(age < Duration::from_secs(5));
     }
 
     #[test]

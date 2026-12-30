@@ -99,6 +99,28 @@ pub fn concurrency(value: Option<usize>) -> Result<usize, ApiError> {
     }
 }
 
+/// Longest `only` / `skip` audit parameter, as seer-api takes it (its
+/// `AUDIT_CHECKS_MAX_LENGTH`): room for every check name several times
+/// over. Core validates the names themselves.
+pub const AUDIT_CHECKS_MAX_LENGTH: usize = 1024;
+
+/// An `only` / `skip` audit parameter: comma-separated check or category
+/// names, split and trimmed the way seer-api does; empty when absent.
+pub fn audit_checks(value: Option<&str>) -> Result<Vec<String>, ApiError> {
+    let value = value.unwrap_or_default();
+    if value.chars().count() > AUDIT_CHECKS_MAX_LENGTH {
+        return Err(ApiError::invalid(format!(
+            "only and skip must be at most {AUDIT_CHECKS_MAX_LENGTH} characters"
+        )));
+    }
+    Ok(value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect())
+}
+
 /// A TLD path parameter.
 pub fn tld(value: &str) -> Result<(), ApiError> {
     if contract::is_tld_token(value) {

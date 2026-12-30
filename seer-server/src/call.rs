@@ -86,20 +86,45 @@ impl FromRequestParts<AppState> for Call {
 impl Call {
     /// Answers with the cached response for this route and `parts` (the
     /// normalized values that select the answer), or runs `work` and caches
-    /// its success.
+    /// its success. The answer is JSON.
     pub async fn respond<T, F>(&self, parts: &[&str], work: F) -> Result<Response, ApiError>
     where
         T: Serialize,
         F: Future<Output = seer_core::Result<T>> + Send,
     {
+        self.respond_as(parts, JSON, work, to_json).await
+    }
+
+    /// [`Call::respond`] for an answer that is not JSON: `encode` turns the
+    /// result into the body, sent as `content_type` (fresh or cached, so
+    /// `parts` must tell such an answer from a JSON one).
+    pub async fn respond_as<T, F, E>(
+        &self,
+        parts: &[&str],
+        content_type: &'static str,
+        work: F,
+        encode: E,
+    ) -> Result<Response, ApiError>
+    where
+        F: Future<Output = seer_core::Result<T>> + Send,
+        E: FnOnce(T) -> Result<Bytes, ApiError>,
+    {
         let key = cache::key(&self.route, parts);
         let cache = &self.state.cache;
-        if let Some(body) = cache.get(&key) {
-            return Ok(json(body, cache.cache_control(self.caller)));
+        if let Some((body, age)) = cache.get(&key) {
+            return Ok(answer(
+                content_type,
+                body,
+                cache.cache_control(self.caller, age),
+            ));
         }
-        let body = self.run(work).await?;
+        let body = self.run(work, encode).await?;
         cache.put(key, body.clone());
-        Ok(json(body, cache.cache_control(self.caller)))
+        Ok(answer(
+            content_type,
+            body,
+            cache.cache_control(self.caller, Duration::ZERO),
+        ))
     }
 
     /// Runs `work` every time and marks the answer `no-store`. For answers
@@ -110,16 +135,16 @@ impl Call {
         T: Serialize,
         F: Future<Output = seer_core::Result<T>> + Send,
     {
-        let body = self.run(work).await?;
-        Ok(json(body, HeaderValue::from_static("no-store")))
+        let body = self.run(work, to_json).await?;
+        Ok(answer(JSON, body, HeaderValue::from_static("no-store")))
     }
 
-    /// Takes a slot, runs `work` and serializes its result, all within the
+    /// Takes a slot, runs `work` and encodes its result, all within the
     /// row's deadline.
-    async fn run<T, F>(&self, work: F) -> Result<Bytes, ApiError>
+    async fn run<T, F, E>(&self, work: F, encode: E) -> Result<Bytes, ApiError>
     where
-        T: Serialize,
         F: Future<Output = seer_core::Result<T>> + Send,
+        E: FnOnce(T) -> Result<Bytes, ApiError>,
     {
         // One client may have only so many lookups running. This is checked
         // first and never waits, so a client over its share costs nothing.
@@ -153,20 +178,24 @@ impl Call {
         let value = timeout_at(deadline, work)
             .await
             .map_err(|_| ApiError::timeout())??;
-        serde_json::to_vec(&value)
-            .map(Bytes::from)
-            .map_err(|_| ApiError::internal())
+        encode(value)
     }
 }
 
-/// A JSON success with the given `Cache-Control`.
-fn json(body: Bytes, cache_control: HeaderValue) -> Response {
+const JSON: &str = "application/json";
+
+/// A result as a JSON body.
+fn to_json<T: Serialize>(value: T) -> Result<Bytes, ApiError> {
+    serde_json::to_vec(&value)
+        .map(Bytes::from)
+        .map_err(|_| ApiError::internal())
+}
+
+/// A success of `content_type` with the given `Cache-Control`.
+fn answer(content_type: &'static str, body: Bytes, cache_control: HeaderValue) -> Response {
     (
         [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            ),
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
             (header::CACHE_CONTROL, cache_control),
         ],
         body,

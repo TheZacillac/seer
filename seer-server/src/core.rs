@@ -108,8 +108,8 @@ pub trait Core: Send + Sync {
     fn posture<'a>(&'a self, domain: &'a str) -> Work<'a, EmailPosture>;
     /// HTTP security headers.
     fn headers<'a>(&'a self, domain: &'a str) -> Work<'a, HeaderReport>;
-    /// The graded security audit, with default options.
-    fn audit<'a>(&'a self, domain: &'a str) -> Work<'a, AuditReport>;
+    /// The graded security audit. The route never sets `allow_active`.
+    fn audit<'a>(&'a self, domain: &'a str, options: AuditOptions) -> Work<'a, AuditReport>;
     /// Takeover exposure of the domain's subdomains, scanned `concurrency`
     /// at a time.
     fn takeover<'a>(&'a self, domain: &'a str, concurrency: usize) -> Work<'a, TakeoverReport>;
@@ -245,8 +245,8 @@ impl Core for Clients {
         Box::pin(seer_core::audit_headers(domain, self.http_timeout))
     }
 
-    fn audit<'a>(&'a self, domain: &'a str) -> Work<'a, AuditReport> {
-        Box::pin(self.auditor.audit(domain, AuditOptions::default()))
+    fn audit<'a>(&'a self, domain: &'a str, options: AuditOptions) -> Work<'a, AuditReport> {
+        Box::pin(self.auditor.audit(domain, options))
     }
 
     fn takeover<'a>(&'a self, domain: &'a str, concurrency: usize) -> Work<'a, TakeoverReport> {
@@ -432,8 +432,19 @@ pub(crate) mod recording {
             self.record(format!("headers {domain}"))
         }
 
-        fn audit<'a>(&'a self, domain: &'a str) -> Work<'a, AuditReport> {
-            self.record(format!("audit {domain}"))
+        fn audit<'a>(&'a self, domain: &'a str, options: AuditOptions) -> Work<'a, AuditReport> {
+            let AuditOptions {
+                only,
+                skip,
+                no_third_party,
+                with,
+                allow_active,
+                fail_under,
+            } = options;
+            self.record(format!(
+                "audit {domain} only={only:?} skip={skip:?} no_third_party={no_third_party} \
+                 with={with:?} allow_active={allow_active} fail_under={fail_under:?}"
+            ))
         }
 
         fn takeover<'a>(&'a self, domain: &'a str, concurrency: usize) -> Work<'a, TakeoverReport> {
