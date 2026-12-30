@@ -166,7 +166,8 @@ pub struct SslReport {
     ///
     /// CAA is consulted by CAs at *issuance time*, not by clients at
     /// *validation time*, so a mismatch here is informational — see the
-    /// `note` field on [`CaaPolicy`].
+    /// `note` field on [`CaaPolicy`]. `None` for an IP address, which CAA
+    /// does not cover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caa: Option<CaaPolicy>,
     /// Security-posture warnings derived from the leaf certificate: weak keys,
@@ -425,6 +426,7 @@ fn build_report(
     // attaching it to the report.
     // RFC 8659 §4.3: `issuewild` governs a wildcard certificate.
     let wildcard = crate::tls::cert_names_wildcard(&x509);
+    let caa_applies = caa::applies_to(&domain);
     caa_policy.issuer_match = Some(caa::classify_issuer(
         &leaf_detail.issuer,
         &caa_policy,
@@ -478,7 +480,7 @@ fn build_report(
         is_valid,
         hostname_verified,
         days_until_expiry,
-        caa: Some(caa_policy),
+        caa: caa_applies.then_some(caa_policy),
         warnings,
         legacy_tls,
         weak_cipher: WeakCipher::default(),
