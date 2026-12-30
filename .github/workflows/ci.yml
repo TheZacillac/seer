@@ -113,9 +113,11 @@ jobs:
       # Lint before the (slow) maturin build so style failures surface fast.
       # Both packages configure ruff in their own pyproject.toml; ruff's
       # per-file config discovery applies the right one to each tree.
+      # ruff and pip-audit are pinned like the actions: a new release must
+      # not turn an unchanged PR red. Raise them by hand.
       - name: Lint (ruff)
         run: |
-          pip install ruff
+          pip install ruff==0.17.8
           ruff check seer-py/python seer-py/tests seer-api
       # Dev profile: the release profile's fat LTO + codegen-units=1 roughly
       # triples this build, and the pytest suite doesn't need optimized code.
@@ -131,7 +133,7 @@ jobs:
       # seer-py and seer-api themselves are local builds and are skipped.
       - name: Audit Python dependencies (pip-audit)
         run: |
-          pip install pip-audit
+          pip install pip-audit==2.10.1
           pip-audit --skip-editable --progress-spinner off
       - name: Test seer-py
         run: python -m pytest seer-py/tests -q
