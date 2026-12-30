@@ -231,6 +231,13 @@ fn non_empty_text(s: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
+/// [`non_empty_text`], minus redaction placeholders ("REDACTED FOR PRIVACY",
+/// "Data Protected", …) under the same rule WHOIS values go through, so a
+/// name reads the same whichever protocol answered.
+fn real_text(s: &str) -> Option<String> {
+    non_empty_text(s).filter(|t| !crate::whois::is_placeholder_value(t))
+}
+
 /// Strips a leading (case-insensitive) `tel:` URI scheme from a phone value.
 fn strip_tel_scheme(s: &str) -> &str {
     let t = s.trim();
@@ -277,20 +284,18 @@ impl RdapEntity {
         self.handle.as_deref().and_then(non_empty_text)
     }
 
-    /// Display name (`fn`). A redacted, empty `fn` reads as absent.
+    /// Display name (`fn`). A redacted `fn` (empty or a placeholder) reads
+    /// as absent.
     pub fn get_name(&self) -> Option<String> {
         self.vcard_props("fn")
-            .find_map(|prop| prop[3].as_str().and_then(non_empty_text))
+            .find_map(|prop| prop[3].as_str().and_then(real_text))
     }
 
     pub fn get_organization(&self) -> Option<String> {
         self.vcard_props("org").find_map(|prop| match &prop[3] {
-            Value::String(s) => non_empty_text(s),
+            Value::String(s) => real_text(s),
             // org is often ["Company Name", "Department"]
-            Value::Array(parts) => parts
-                .first()
-                .and_then(Value::as_str)
-                .and_then(non_empty_text),
+            Value::Array(parts) => parts.first().and_then(Value::as_str).and_then(real_text),
             _ => None,
         })
     }
@@ -724,18 +729,10 @@ impl RdapResponse {
     }
 
     pub fn get_registrant_organization(&self) -> Option<String> {
-        for entity in &self.entities {
-            if entity.roles.iter().any(|r| r == "registrant") {
-                if let Some(org) = entity.get_organization() {
-                    // Filter out redacted values
-                    let org_lower = org.to_lowercase();
-                    if !org_lower.contains("redacted") && !org.is_empty() {
-                        return Some(org);
-                    }
-                }
-            }
-        }
-        None
+        self.entities
+            .iter()
+            .filter(|e| e.roles.iter().any(|r| r == "registrant"))
+            .find_map(RdapEntity::get_organization)
     }
 
     /// Date of the first event with the given RFC 9083 `eventAction`.
@@ -879,12 +876,7 @@ impl ContactInfo {
     /// field is trivially "not redacted", which would let a contact whose only
     /// populated field is redacted still report as having info.
     pub fn has_info(&self) -> bool {
-        let is_real = |s: &Option<String>| {
-            s.as_ref().is_some_and(|v| {
-                let lower = v.to_lowercase();
-                !v.is_empty() && !lower.contains("redacted") && !lower.contains("data protected")
-            })
-        };
+        let is_real = |s: &Option<String>| s.as_deref().and_then(real_text).is_some();
 
         is_real(&self.name)
             || is_real(&self.organization)
@@ -1334,6 +1326,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resp.get_registrar().as_deref(), Some("REG-1"));
+    }
+
+    /// A placeholder `fn`/`org` reads as absent, as the same text does in
+    /// WHOIS, so the WHOIS fill can run instead of printing the placeholder.
+    #[test]
+    fn placeholder_vcard_values_read_as_absent() {
+        let e = entity_with_vcard(
+            &["registrant"],
+            None,
+            serde_json::json!([
+                ["fn", {}, "text", "REDACTED FOR PRIVACY"],
+                ["org", {}, "text", "Data Protected"]
+            ]),
+        );
+        let resp = RdapResponse {
+            entities: vec![e],
+            ..Default::default()
+        };
+        assert_eq!(resp.get_registrant(), None);
+        assert_eq!(resp.get_registrant_organization(), None);
+        assert!(!resp
+            .get_contact_info("registrant")
+            .is_some_and(|c| c.has_info()));
     }
 
     #[test]

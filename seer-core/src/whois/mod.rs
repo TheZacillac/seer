@@ -15,6 +15,7 @@
 
 mod client;
 mod parser;
+pub(crate) use parser::is_placeholder_value;
 mod parsers;
 mod servers;
 

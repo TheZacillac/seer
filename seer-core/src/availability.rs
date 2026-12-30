@@ -328,23 +328,12 @@ fn refuse_unregistrable(result: AvailabilityResult) -> AvailabilityResult {
 /// RDAP lookup. Extracted from `check()` so the decision matrix can be
 /// table-tested without a network stack.
 fn decide_from_rdap(domain: &str, response: crate::rdap::RdapResponse) -> AvailabilityResult {
-    let statuses: Vec<String> = response.status.clone();
-    let is_redemption = statuses.iter().any(|s| {
-        // RDAP/EPP status tokens are a controlled vocabulary; match the
-        // standard redemption / pending-delete tokens exactly (case- and
-        // whitespace-insensitive) rather than by substring, so a verbose
-        // status such as "clientHold (no redemption requested)" is not
-        // misread as the redemption state, and a capitalized "Redemption
-        // Period" is still detected.
-        let norm: String = s
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_lowercase();
-        matches!(norm.as_str(), "redemptionperiod" | "pendingdelete")
-    });
-
-    if is_redemption {
+    // Whole-token match (not substring), so "clientHold (no redemption
+    // requested)" is not misread as the redemption state.
+    let statuses = &response.status;
+    if crate::domain_info::has_status_key(statuses, "redemptionperiod")
+        || crate::domain_info::has_status_key(statuses, "pendingdelete")
+    {
         return AvailabilityResult::new(domain, false, "medium", "rdap")
             .with_details("Domain is in redemption/pending delete period");
     }
@@ -687,12 +676,14 @@ mod tests {
     fn rdap_status_redemption_detected_case_insensitively() {
         // A capitalized standard token must still be detected (the old
         // case-sensitive `contains` missed "Redemption Period").
-        let rdap = rdap_with(&["Redemption Period"]);
-        let r = decide_from_rdap("example.test", rdap);
-        assert_eq!(
-            r.confidence, "medium",
-            "standard token detected regardless of case"
-        );
+        for status in [
+            "Redemption Period",
+            "redemption period (https://icann.org/epp#redemptionPeriod)",
+            "pending-delete",
+        ] {
+            let r = decide_from_rdap("example.test", rdap_with(&[status]));
+            assert_eq!(r.confidence, "medium", "{status}");
+        }
     }
 
     // --- WHOIS fallback branches -------------------------------------

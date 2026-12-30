@@ -149,11 +149,10 @@ fn derive_expiry_status(
     days_until_expiration: Option<i64>,
     status: &[String],
 ) -> Option<ExpiryStatus> {
-    let has = |needle: &str| status.iter().any(|s| normalize_status_key(s) == needle);
-    if has("pendingdelete") {
+    if has_status_key(status, "pendingdelete") {
         return Some(ExpiryStatus::PendingDelete);
     }
-    if has("redemptionperiod") {
+    if has_status_key(status, "redemptionperiod") {
         return Some(ExpiryStatus::Redemption);
     }
     let days = days_until_expiration?;

@@ -45,11 +45,17 @@ pub async fn lookup_tld(tld: &str) -> TldInfo {
     lookup_tld_with(tld, &RdapClient::new()).await
 }
 
+/// The lookup key for a user-typed TLD: `.com`, `com.` and ` COM ` are all
+/// `com`.
+fn tld_key(tld: &str) -> String {
+    tld.trim().trim_matches('.').to_lowercase()
+}
+
 /// Like [`lookup_tld`], resolving the RDAP endpoint through `rdap` (e.g.
 /// [`RdapClient::from_config`], so a bootstrap load honors the configured
 /// RDAP timeout and retry policy).
 pub async fn lookup_tld_with(tld: &str, rdap: &RdapClient) -> TldInfo {
-    let tld = tld.trim_start_matches('.').to_lowercase();
+    let tld = tld_key(tld);
 
     let whois_server = get_whois_server(&tld).map(|s| s.to_string());
     let registry_url = Some(get_registry_url(&tld));
@@ -261,6 +267,13 @@ mod tests {
             "xn--fiq228c5hs",
         ] {
             assert_eq!(classify_tld(tld), "generic", "{tld}");
+        }
+    }
+
+    #[test]
+    fn tld_key_drops_dots_and_whitespace() {
+        for input in ["com", ".com", "com.", " COM. ", "..com.."] {
+            assert_eq!(tld_key(input), "com", "{input:?}");
         }
     }
 

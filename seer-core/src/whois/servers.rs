@@ -423,7 +423,8 @@ pub fn get_tld(domain: &str) -> &str {
 }
 
 /// Returns a suggested registry website URL for a TLD.
-/// Derives the URL from the WHOIS server hostname when possible. A Unicode
+/// A gTLD served by `whois.nic.<tld>` gets `https://nic.<tld>`; every other
+/// TLD (all ccTLDs included) gets its IANA root-db page. A Unicode
 /// IDN TLD is converted to its A-label so derived URLs and the IANA fallback
 /// page use the canonical punycode form (IANA's root-db URLs are A-label
 /// keyed: `.../db/xn--p1ai.html`, not `.../db/рф.html`).
@@ -447,24 +448,19 @@ pub fn get_registry_url(tld: &str) -> String {
         _ => {}
     }
 
-    // Try to derive URL from WHOIS server
-    if let Some(whois_server) = get_whois_server(&tld_lower) {
-        // Pattern: whois.nic.XX -> https://nic.XX, but ONLY when the trailing
-        // label actually equals the queried TLD. Many brand TLDs share a single
-        // registry host (e.g. datsun/nissan/jcb -> whois.nic.gmo), so blindly
-        // stripping the prefix would point users at an unrelated registry
-        // (https://nic.gmo). When it doesn't match, fall through to the IANA
-        // page, which is always correct for the requested TLD.
-        if let Some(suffix) = whois_server.strip_prefix("whois.nic.") {
+    // Pattern: whois.nic.<tld> -> https://nic.<tld>, gTLDs only: ICANN
+    // requires a nic.<tld> site for gTLDs, nothing does for ccTLDs (nic.jp
+    // and nic.uk don't resolve, nic.ru is a registrar). And ONLY when the
+    // trailing label equals the queried TLD: many brand TLDs share one host
+    // (datsun/nissan/jcb -> whois.nic.gmo), and https://nic.gmo would be an
+    // unrelated registry. Everything else gets the IANA page, which is always
+    // right and links the registry.
+    if !crate::tld::is_cctld(&tld_lower) {
+        if let Some(suffix) =
+            get_whois_server(&tld_lower).and_then(|s| s.strip_prefix("whois.nic."))
+        {
             if suffix == tld_lower {
                 return format!("https://nic.{}", suffix);
-            }
-        }
-        // Pattern: whois.XX -> https://www.nic.XX or https://XX registry
-        if whois_server.starts_with("whois.") {
-            // For ccTLDs, try the nic.TLD pattern
-            if tld_lower.len() == 2 {
-                return format!("https://nic.{}", tld_lower);
             }
         }
     }
@@ -897,6 +893,18 @@ mod all_tlds_tests {
         );
         // But when the trailing label really is the TLD, the derivation is kept.
         assert_eq!(get_registry_url("gmo"), "https://nic.gmo");
+    }
+
+    /// No nic.<cc> guess for ccTLDs: nic.jp and nic.uk don't exist and nic.ru
+    /// is a registrar, so every ccTLD gets its IANA page.
+    #[test]
+    fn get_registry_url_uses_iana_for_cctlds() {
+        for tld in ["jp", "uk", "ru"] {
+            assert_eq!(
+                get_registry_url(tld),
+                format!("https://www.iana.org/domains/root/db/{tld}.html")
+            );
+        }
     }
 
     /// TLDs whose WHOIS hostnames are dead and whose IANA records no longer

@@ -971,7 +971,7 @@ const PLACEHOLDER_PHRASES: &[&str] = &[
 /// rather than real data ("REDACTED FOR PRIVACY", "Not disclosed", DNS
 /// Belgium's "Not shown, please visit www.dnsbelgium.be for webbased whois.",
 /// [`PLACEHOLDER_PHRASES`], "N/A").
-fn is_placeholder_value(value: &str) -> bool {
+pub(crate) fn is_placeholder_value(value: &str) -> bool {
     let lower = value.to_lowercase();
     lower.contains("redacted")
         || lower.contains("data protected")
