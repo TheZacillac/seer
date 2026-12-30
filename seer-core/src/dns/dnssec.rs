@@ -737,7 +737,7 @@ impl DnssecChecker {
                     key_tag,
                     algorithm,
                     digest_type,
-                    digest: ds.digest().iter().map(|b| format!("{:02X}", b)).collect(),
+                    digest: super::rdata::hex_upper(ds.digest()),
                     algorithm_name: algorithm_name(algorithm),
                     digest_type_name: digest_type_name(digest_type),
                     matched_key,
@@ -1053,11 +1053,7 @@ fn normalize_owner(name: &Name) -> String {
 /// True when `owner` is `name` itself or one of its ancestors (label-wise).
 /// Both are lowercase ASCII without a trailing dot.
 fn is_self_or_ancestor(owner: &str, name: &str) -> bool {
-    !owner.is_empty()
-        && (owner == name
-            || name
-                .strip_suffix(owner)
-                .is_some_and(|prefix| prefix.ends_with('.')))
+    !owner.is_empty() && super::in_zone(name, owner)
 }
 
 /// What one SOA response says about the walk's `candidate`.

@@ -210,13 +210,12 @@ async fn fetch_paginated(
 /// `*.dev.example.com` reveals `dev.example.com`), drop the apex itself, and
 /// reject anything that isn't a syntactically valid hostname.
 fn build_result(domain: &str, raw_names: Vec<String>, source: &str) -> SubdomainResult {
-    let suffix = format!(".{}", domain);
     let mut subdomains = BTreeSet::new();
 
     for name in raw_names {
         let name = name.trim().to_lowercase();
         let name = name.strip_prefix("*.").unwrap_or(&name);
-        if (name.ends_with(&suffix) || name == domain) && !name.contains('*') {
+        if crate::dns::in_zone(name, domain) && !name.contains('*') {
             subdomains.insert(name.to_string());
         }
     }

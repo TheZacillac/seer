@@ -38,14 +38,25 @@ use crate::validation::normalize_query_name;
 ///
 /// The result is a [`PreparedName`], not a `String`, because preparing is
 /// not idempotent: a name must go through here exactly once.
+pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<PreparedName> {
+    prepare_query_with(domain, record_type, normalize_query_name)
+}
+
 /// A DNS name as a comparison key: ASCII-lowercased, trailing root dot
 /// dropped. The one form hosts read from records are compared and matched in.
 pub(crate) fn dns_name_key(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
-pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<PreparedName> {
-    prepare_query_with(domain, record_type, normalize_query_name)
+/// True when `name` is `zone` or under it, label-wise (`notexample.com` is
+/// not under `example.com`). Both in [`dns_name_key`] form; the root zone is
+/// `""` and holds every name.
+pub(crate) fn in_zone(name: &str, zone: &str) -> bool {
+    zone.is_empty()
+        || name == zone
+        || name
+            .strip_suffix(zone)
+            .is_some_and(|rest| rest.ends_with('.'))
 }
 
 /// A query name that has been through [`prepare_query`] — the form results
@@ -216,4 +227,18 @@ pub(super) fn is_valid_srv_label(label: &str) -> bool {
         && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         && !label.starts_with('-')
         && !label.ends_with('-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_zone_matches_whole_labels_only() {
+        assert!(in_zone("example.com", "example.com"));
+        assert!(in_zone("api.example.com", "example.com"));
+        assert!(!in_zone("notexample.com", "example.com"));
+        assert!(!in_zone("example.com", "api.example.com"));
+        assert!(in_zone("example.com", ""), "the root zone holds every name");
+    }
 }

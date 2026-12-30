@@ -36,7 +36,8 @@ use tokio::time::Instant;
 
 use crate::config::SeerConfig;
 use crate::dns::{
-    to_dns_record, DnsQueryResult, DnsRecord, DnsResolver, DnsStatus, RecordData, RecordType,
+    in_zone, to_dns_record, DnsQueryResult, DnsRecord, DnsResolver, DnsStatus, RecordData,
+    RecordType,
 };
 use crate::error::{Result, SeerError};
 
@@ -224,14 +225,6 @@ fn target_of(record: &ZoneRecord) -> Option<String> {
         _ => None,
     }?;
     Some(crate::dns::dns_name_key(token))
-}
-
-/// True when `name` is `zone` or under it.
-fn in_zone(name: &str, zone: &str) -> bool {
-    name == zone
-        || name
-            .strip_suffix(zone)
-            .is_some_and(|rest| rest.ends_with('.'))
 }
 
 /// Structural problems in a zone that need no network to see. Pure.
