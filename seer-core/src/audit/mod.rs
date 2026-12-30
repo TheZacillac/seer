@@ -3,7 +3,7 @@
 //! Seer's single-purpose checks (email posture, HTTP headers, TLS, DNSSEC,
 //! delegation, takeover, registration, plus DKIM, security.txt, the
 //! HTTP→HTTPS upgrade, the HTTPS DNS record, the home page's resources, a
-//! wildcard probe, DNS blocklists and RPKI validity of the nameservers'
+//! wildcard probe, certificate revocation, DNS blocklists and RPKI validity of the nameservers'
 //! routes) each report in their own shape; opt-in checks (CT issuers) run
 //! only when named in `with`. This module runs them
 //! together and normalises their results into [`Finding`]s — one model the
@@ -65,8 +65,8 @@ pub struct AuditOptions {
     /// Leave these checks out (same names as `only`), in addition to the
     /// config file's `[audit] skip`.
     pub skip: Vec<String>,
-    /// Leave out the checks that ask a reputation or routing service about
-    /// the domain's addresses (DNS blocklists, RPKI), whatever the config
+    /// Leave out the checks that ask an outside service about the domain
+    /// (DNS blocklists, RPKI, revocation, CT), whatever the config
     /// file's `[audit] third_party` says.
     pub no_third_party: bool,
     /// Also run these opt-in checks (check names), in addition to the

@@ -429,7 +429,8 @@ that matches nothing is an error that lists the known ones. A check left
 out is reported as not applicable (`skipped`) and does not count against
 the grade. `--no-third-party` leaves out the checks that ask outside
 services about the domain's addresses (DNS blocklists, Team Cymru,
-RIPEstat, and crt.sh for `tls.ct-issuers`). Opt-in checks run only when
+RIPEstat, the CA's OCSP responder or CRL for `tls.revocation`, and crt.sh
+for `tls.ct-issuers`). Opt-in checks run only when
 `--with` (or `--only`) names them; otherwise they are reported as not
 applicable (`opt-in`). All of these can be made permanent:
 
@@ -473,6 +474,13 @@ depends on and what its mail hosts answer:
   `http://` resources on the page (`web.content.mixed`) and scripts or
   stylesheets from another site with no `integrity` hash
   (`web.content.no-sri`) are Low.
+- **Revocation** (`tls.revocation`, third-party): whether the live
+  certificate is revoked, from the OCSP response the server staples, else
+  the CA's OCSP responder, else its CRL (some CAs, Let's Encrypt among
+  them, publish only CRLs). An answer counts only if it verifies against
+  the issuer (or a responder the issuer certified) and is current; a
+  revoked certificate is Critical (`tls.cert.revoked`), and a status
+  nothing could verify leaves the check incomplete, never clean.
 - **Certificates from an unlisted CA** (`tls.ct-issuers`, opt-in,
   third-party): certificates crt.sh logged in the last 30 days whose
   issuer the domain's CAA policy does not allow

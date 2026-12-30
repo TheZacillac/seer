@@ -47,7 +47,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{GeneralName, X509Certificate};
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use crate::error::{Result, SeerError};
 use crate::net::{connect_any, ConnectError};
@@ -64,6 +64,8 @@ pub(crate) struct PresentedChain {
     /// Whether the server stapled an OCSP response to its certificate
     /// (rustls always asks for one).
     pub ocsp_stapled: bool,
+    /// The stapled OCSP response itself (DER), when there was one.
+    pub ocsp_response: Option<Vec<u8>>,
 }
 
 /// Handshakes with `host` (the SNI name) and returns what it presented.
@@ -100,7 +102,7 @@ pub(crate) async fn inspect_stream(
 ) -> Result<PresentedChain> {
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|e| err(format!("invalid TLS server name '{host}': {e}")))?;
-    let stapled = Arc::new(AtomicBool::new(false));
+    let stapled = Arc::new(Mutex::new(None));
     let config =
         inspect_config(stapled.clone()).map_err(|e| err(format!("TLS setup failed: {e}")))?;
 
@@ -126,7 +128,8 @@ pub(crate) async fn inspect_stream(
         leaf,
         intermediates: certs.collect(),
         protocol: conn.protocol_version().map(protocol_name),
-        ocsp_stapled: stapled.load(Ordering::Relaxed),
+        ocsp_stapled: stapled.lock().is_ok_and(|s| s.is_some()),
+        ocsp_response: stapled.lock().ok().and_then(|mut s| s.take()),
     })
 }
 
@@ -141,8 +144,8 @@ fn protocol_name(version: ProtocolVersion) -> String {
 /// A fresh config per probe, so there is no session resumption and every
 /// inspection sees the chain the server presents now.
 ///
-/// `stapled` is set when the server staples an OCSP response.
-fn inspect_config(stapled: Arc<AtomicBool>) -> std::result::Result<ClientConfig, rustls::Error> {
+/// `stapled` receives the OCSP response the server staples, if any.
+fn inspect_config(stapled: Arc<Stapled>) -> std::result::Result<ClientConfig, rustls::Error> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     Ok(ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?
@@ -165,7 +168,10 @@ const EXTRA_SCHEMES: [SignatureScheme; 3] = [
 /// not prove it holds the leaf's key, because nothing seer reports depends
 /// on that proof (see the module docs).
 #[derive(Debug)]
-struct InspectOnly(Arc<CryptoProvider>, Arc<AtomicBool>);
+struct InspectOnly(Arc<CryptoProvider>, Arc<Stapled>);
+
+/// Where the verifier leaves the stapled OCSP response.
+type Stapled = Mutex<Option<Vec<u8>>>;
 
 impl ServerCertVerifier for InspectOnly {
     fn verify_server_cert(
@@ -176,9 +182,12 @@ impl ServerCertVerifier for InspectOnly {
         ocsp_response: &[u8],
         _now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        // The one thing read here: whether a response was stapled at all.
+        // The one thing read here: the stapled response, if any, kept for
+        // the revocation check (nothing here trusts it).
         if !ocsp_response.is_empty() {
-            self.1.store(true, Ordering::Relaxed);
+            if let Ok(mut stapled) = self.1.lock() {
+                *stapled = Some(ocsp_response.to_vec());
+            }
         }
         Ok(ServerCertVerified::assertion())
     }

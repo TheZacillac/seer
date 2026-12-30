@@ -461,8 +461,8 @@ enum Commands {
         /// `skip` under `[audit]` in the config file
         #[arg(long, value_name = "CHECK", value_delimiter = ',')]
         skip: Vec<String>,
-        /// Leave out the checks that ask outside reputation and routing
-        /// services about the domain's addresses (DNS blocklists, RPKI).
+        /// Leave out the checks that ask outside services about the domain
+        /// (DNS blocklists, RPKI, the CA for revocation, crt.sh).
         /// `third_party = false` under `[audit]` does the same
         #[arg(long)]
         no_third_party: bool,

@@ -15,6 +15,7 @@ mod dns;
 mod email;
 mod registration;
 mod reputation;
+mod revocation;
 mod smtp;
 mod takeover;
 mod tls;
@@ -154,9 +155,10 @@ pub(crate) type Runner = for<'a> fn(&'a AuditContext<'a>) -> BoxFuture<'a, Check
 pub(crate) struct CheckSpec {
     pub checks: &'static [(&'static str, Category)],
     pub run: Runner,
-    /// True when the check asks a reputation or routing service about the
-    /// domain's addresses (not the domain's own hosts, its DNS or its
-    /// registry), so `third_party = false` can leave it out.
+    /// True when the check asks an outside service about the domain (a
+    /// reputation or routing service, a CA's OCSP responder or CRL, a CT
+    /// log), not the domain's own hosts, its DNS or its registry, so
+    /// `third_party = false` can leave it out.
     pub third_party: bool,
     /// True when the check runs only if a caller names it in `with` (or in
     /// `only`, by its check name): a slow outside source, or a probe that
@@ -248,6 +250,7 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     content::SPEC,
     tls::SPEC,
     ct::SPEC,
+    revocation::SPEC,
     dns::DNSSEC,
     dns::DELEGATION,
     dns::WILDCARD,
@@ -272,6 +275,7 @@ pub(crate) fn all_ids() -> Vec<&'static str> {
         content::IDS,
         tls::IDS,
         ct::IDS,
+        revocation::IDS,
         dns::IDS,
         takeover::IDS,
     ];
@@ -606,13 +610,21 @@ mod tests {
     }
 
     #[test]
-    fn only_the_reputation_and_ct_checks_are_third_party() {
+    fn only_the_reputation_ct_and_revocation_checks_are_third_party() {
         let third: Vec<&str> = CHECKS
             .iter()
             .filter(|s| s.third_party)
             .flat_map(|s| s.checks.iter().map(|(c, _)| *c))
             .collect();
-        assert_eq!(third, ["tls.ct-issuers", "email.blocklist", "dns.rpki"]);
+        assert_eq!(
+            third,
+            [
+                "tls.ct-issuers",
+                "tls.revocation",
+                "email.blocklist",
+                "dns.rpki"
+            ]
+        );
     }
 
     #[test]

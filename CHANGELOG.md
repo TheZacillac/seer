@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tls.protocol.no-tls13` (Low), and `web.content`: `http://` resources on
   the HTTPS home page (`web.content.mixed`) and third-party scripts or
   stylesheets with no integrity hash (`web.content.no-sri`), both Low.
+- **Certificate revocation in the audit.** `tls.revocation` asks whether
+  the live certificate has been revoked: the stapled OCSP response first,
+  then the CA's OCSP responder, then its CRL. Only an answer signed by the
+  issuer (or a responder it certified) and still current is believed. A
+  revoked certificate is `tls.cert.revoked` (Critical); a status nothing
+  could verify leaves the check incomplete. It is a third-party check, so
+  `--no-third-party` leaves it out.
 - **Opt-in audit checks.** `seer audit --with CHECK` (and `[audit] with` in
   the config file, `with_checks=` in Python) runs checks that are off by
   default; one not asked for is reported as not applicable (`opt-in`). The
