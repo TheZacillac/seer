@@ -86,7 +86,7 @@ pub struct StatusDescription {
 /// the same key here so [`describe_epp_status`] and `derive_expiry_status`
 /// handle either source. Any trailing ` (URL)` an RDAP server appends is
 /// dropped because only alphanumerics survive the filter.
-fn normalize_status_key(code: &str) -> String {
+pub(crate) fn normalize_status_key(code: &str) -> String {
     code.chars()
         .take_while(|c| *c != '(')
         .filter(|c| c.is_ascii_alphanumeric())
@@ -108,6 +108,19 @@ pub(crate) fn has_lock_vocabulary(statuses: &[String]) -> bool {
     statuses
         .iter()
         .any(|s| normalize_status_key(s).ends_with("prohibited"))
+}
+
+/// DNSSEC as a registry words it (`signedDelegation`, `unsigned`, `yes`,
+/// `true`, `inactive`, …): signed, unsigned, or `None` when unrecognized.
+pub(crate) fn dnssec_signed(value: &str) -> Option<bool> {
+    let v = value.trim().to_ascii_lowercase();
+    if v.starts_with("unsigned") || v == "no" || v == "false" || v == "inactive" {
+        Some(false)
+    } else if v.starts_with("signed") || v == "yes" || v == "true" || v == "active" {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// Decodes a domain status code (EPP or RDAP form) into a plain-English

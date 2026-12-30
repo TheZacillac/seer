@@ -104,19 +104,6 @@ pub struct AbuseReport {
     pub notes: Vec<String>,
 }
 
-impl AbuseReport {
-    /// Every distinct abuse address, in report order.
-    pub fn emails(&self) -> Vec<&str> {
-        let mut seen: Vec<&str> = Vec::new();
-        for email in self.contacts.iter().filter_map(|c| c.email.as_deref()) {
-            if !seen.iter().any(|s| s.eq_ignore_ascii_case(email)) {
-                seen.push(email);
-            }
-        }
-        seen
-    }
-}
-
 /// Finds the abuse contacts for a domain, host or URL.
 #[derive(Debug, Clone)]
 pub struct AbuseLookup {
@@ -466,16 +453,6 @@ mod tests {
             2
         );
         assert_eq!(contacts[1].roles, vec![AbuseRole::Hosting, AbuseRole::Mail]);
-        let report = AbuseReport {
-            domain: "example.com".into(),
-            registrable_domain: "example.com".into(),
-            contacts,
-            notes: vec![],
-        };
-        assert_eq!(
-            report.emails(),
-            vec!["abuse@net.example", "abuse@dns.example"]
-        );
     }
 
     #[test]

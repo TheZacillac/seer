@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain_info::DomainInfo;
+use crate::domain_info::{dnssec_signed, normalize_status_key, DomainInfo};
 use crate::lookup::LookupResult;
 
 /// A single field that differs between two snapshots of a domain.
@@ -134,8 +134,8 @@ impl DriftReport {
         );
         push(
             "status",
-            joined_keys(&old.status, status_key),
-            joined_keys(&new.status, status_key),
+            joined_keys(&old.status, normalize_status_key),
+            joined_keys(&new.status, normalize_status_key),
         );
         push(
             "expiration_date",
@@ -144,7 +144,10 @@ impl DriftReport {
         );
         // Only a definite signed/unsigned on BOTH sides is comparable: one
         // side simply not reporting DNSSEC (thin WHOIS) is not a toggle.
-        if let (Some(o), Some(n)) = (dnssec_state(old), dnssec_state(new)) {
+        if let (Some(o), Some(n)) = (
+            old.dnssec.as_deref().and_then(dnssec_signed),
+            new.dnssec.as_deref().and_then(dnssec_signed),
+        ) {
             if o != n {
                 push("dnssec", old.dnssec.clone(), new.dnssec.clone());
             }
@@ -176,17 +179,6 @@ fn has_registration_data(info: &DomainInfo) -> bool {
         || info.expiration_date.is_some()
 }
 
-/// Canonical EPP status key, independent of RDAP (`client transfer
-/// prohibited`) vs WHOIS (`clientTransferProhibited`) spelling. Mirrors
-/// `domain_info`'s status normalization (a trailing ` (URL)` is dropped).
-fn status_key(code: &str) -> String {
-    code.chars()
-        .take_while(|c| *c != '(')
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
 /// A contact value (registrar, organization, registrant) in comparable form:
 /// case and whitespace runs are spelling, not a change.
 fn contact_key(value: &str) -> String {
@@ -195,19 +187,6 @@ fn contact_key(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
-}
-
-/// DNSSEC state reduced to signed (`true`) / unsigned (`false`), or `None`
-/// when the value is absent or unrecognized.
-fn dnssec_state(info: &DomainInfo) -> Option<bool> {
-    let v = info.dnssec.as_deref()?.trim().to_ascii_lowercase();
-    if v.starts_with("unsigned") || v == "no" || v == "false" || v == "inactive" {
-        Some(false)
-    } else if v.starts_with("signed") || v == "yes" || v == "true" || v == "active" {
-        Some(true)
-    } else {
-        None
-    }
 }
 
 /// Normalizes a list field (nameservers/status) to a case-insensitive, sorted,

@@ -19,7 +19,7 @@ use futures::stream::{self, StreamExt};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::domain_info::DomainInfo;
+use crate::domain_info::{dnssec_signed, has_lock_vocabulary, has_status_key, DomainInfo};
 use crate::error::{Result, SeerError};
 use crate::lookup::{LookupResult, SmartLookup};
 use crate::psl::registrable_domain;
@@ -193,40 +193,13 @@ where
     })
 }
 
-/// An EPP status reduced to its key: lowercase letters only
-/// (`client transfer prohibited` and `clientTransferProhibited` are one).
-fn status_key(status: &str) -> String {
-    // Registries append the ICANN URL or a note in parentheses.
-    let end = status
-        .find("http")
-        .or_else(|| status.find('('))
-        .unwrap_or(status.len());
-    status[..end]
-        .chars()
-        .filter(char::is_ascii_alphabetic)
-        .collect::<String>()
-        .to_ascii_lowercase()
-}
-
 /// Whether the statuses show a transfer lock: `None` when the registry
 /// publishes no `*Prohibited` status at all.
 fn transfer_locked(statuses: &[String]) -> Option<bool> {
-    let keys: Vec<String> = statuses.iter().map(|s| status_key(s)).collect();
-    keys.iter()
-        .any(|k| k.contains("prohibited"))
-        .then(|| keys.iter().any(|k| k.contains("transferprohibited")))
-}
-
-/// DNSSEC as the registry words it.
-fn signed(dnssec: Option<&str>) -> Option<bool> {
-    let value = dnssec?.trim().to_ascii_lowercase();
-    if value.starts_with("signed") || value == "yes" || value == "active" {
-        Some(true)
-    } else if value.starts_with("unsigned") || value == "no" || value == "inactive" {
-        Some(false)
-    } else {
-        None
-    }
+    has_lock_vocabulary(statuses).then(|| {
+        has_status_key(statuses, "clienttransferprohibited")
+            || has_status_key(statuses, "servertransferprohibited")
+    })
 }
 
 /// One domain's row from its lookup. Pure.
@@ -255,7 +228,7 @@ fn row(domain: String, result: Result<LookupResult>, now: Timestamp) -> Portfoli
             row.expires = info.expiration_date;
             row.days_left = info
                 .expiration_date
-                .map(|at| at.duration_since(now).as_hours().div_euclid(24));
+                .map(|at| crate::dates::days_until(at, now));
             for ns in &info.nameservers {
                 let ns = crate::dns::dns_name_key(ns);
                 let provider = registrable_domain(&ns).unwrap_or(&ns).to_string();
@@ -265,7 +238,7 @@ fn row(domain: String, result: Result<LookupResult>, now: Timestamp) -> Portfoli
             }
             row.dns_providers.sort();
             row.locked = transfer_locked(&info.status);
-            row.dnssec = signed(info.dnssec.as_deref());
+            row.dnssec = info.dnssec.as_deref().and_then(dnssec_signed);
         }
         Err(e) => row.error = Some(e.sanitized_message()),
     }
@@ -419,9 +392,7 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            transfer_locked(&s(&[
-                "clientTransferProhibited https://icann.org/epp#clientTransferProhibited"
-            ])),
+            transfer_locked(&s(&["server transfer prohibited (https://icann.org/epp)"])),
             Some(true)
         );
         assert_eq!(
@@ -429,10 +400,32 @@ mod tests {
             Some(false)
         );
         assert_eq!(transfer_locked(&s(&["ok", "active"])), None);
-        assert_eq!(signed(Some("signedDelegation")), Some(true));
-        assert_eq!(signed(Some("Unsigned")), Some(false));
-        assert_eq!(signed(Some("maybe")), None);
-        assert_eq!(signed(None), None);
+        let signed = dnssec_signed;
+        assert_eq!(signed("signedDelegation"), Some(true));
+        assert_eq!(signed("Unsigned"), Some(false));
+        // Regression: portfolio read `true`/`false` as unknown; drift did not.
+        assert_eq!(signed("true"), Some(true));
+        assert_eq!(signed("false"), Some(false));
+        assert_eq!(signed("maybe"), None);
+    }
+
+    /// Regression: an expiry 30 hours past read as two days gone; the rest
+    /// of Seer (`dates::days_until`) says one.
+    #[test]
+    fn days_left_rounds_like_the_rest_of_seer() {
+        let result = LookupResult::Whois {
+            data: crate::whois::WhoisResponse::parse(
+                "example.com",
+                "whois.example.com",
+                "Domain Name: example.com\nRegistry Expiry Date: 2026-01-01T00:00:00Z\n",
+            ),
+            rdap_error: None,
+            rdap_fallback: None,
+            dns_nameservers: None,
+        };
+        let now: Timestamp = "2026-01-02T06:00:00Z".parse().unwrap();
+        let r = row("example.com".into(), Ok(result), now);
+        assert_eq!(r.days_left, Some(-1));
     }
 
     #[tokio::test]
