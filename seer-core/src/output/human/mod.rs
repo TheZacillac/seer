@@ -16,7 +16,7 @@ pub(super) use super::grouping::render_grouped;
 pub(super) use super::{
     check_failed, day_count, days_until, dnssec_depth, expiry_emphasis, expiry_phrase,
     format_duration, propagation_detail, propagation_difference, sanitize_line, status_check_error,
-    Emphasis, DNSSEC_NOTE, GEO_NOTE,
+    status_meaning, Emphasis, DNSSEC_NOTE, GEO_NOTE,
 };
 pub(super) use crate::caa::{CaaPolicy, IssuerCaaMatch};
 pub(super) use crate::colors::CatppuccinExt;

@@ -8,14 +8,30 @@ impl MarkdownFormatter {
         ];
         let mut b = Bullets(&mut output);
 
+        // A 4xx/5xx gets its meaning: the server answered (see `status_meaning`).
+        let meaning = |code| {
+            status_meaning(code)
+                .map(|m| format!(" — {m}"))
+                .unwrap_or_default()
+        };
         if let Some(status) = response.http_status {
             let status_text = response.http_status_text.as_deref().unwrap_or("Unknown");
+            let at = response
+                .final_url
+                .as_deref()
+                .map(|u| format!(" at `{}`", MdCode(u)))
+                .unwrap_or_default();
             b.raw(
-                "HTTP Status",
-                format!("`{}` ({})", status, MdSafe(status_text)),
+                "HTTPS",
+                format!(
+                    "`{}` ({}){at}{}",
+                    status,
+                    MdSafe(status_text),
+                    meaning(status)
+                ),
             );
         } else if let Some(cause) = status_check_error(response, "http") {
-            b.raw("HTTP Status", check_failed(Some(MdSafe(cause))));
+            b.raw("HTTPS", check_failed(Some(MdSafe(cause))));
         }
         if let Some(ref plain) = response.plain_http {
             let target = plain
@@ -24,11 +40,12 @@ impl MarkdownFormatter {
                 .map(|l| format!(" to `{}`", MdCode(l)))
                 .unwrap_or_default();
             b.raw(
-                "Plain HTTP",
+                "HTTP",
                 format!(
-                    "`{}` ({}){target}",
+                    "`{}` ({}){target}{}",
                     plain.status,
-                    MdSafe(&plain.status_text)
+                    MdSafe(&plain.status_text),
+                    meaning(plain.status)
                 ),
             );
         }

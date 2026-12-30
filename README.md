@@ -56,7 +56,7 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 <td>
 
 **🛡️ Security & Health**
-- **Domain Status** — HTTP status, title, SSL, and expiration
+- **Domain Status** — HTTPS and HTTP status, title, SSL, and expiration
 - **SSL Chain Inspection** — full chain, SANs, key details, validity, legacy TLS 1.0/1.1 support
 - **CAA Policy** — who may issue certs, vs. actual issuer
 - **Email Posture** — SPF, DMARC, MTA-STS, TLS-RPT, BIMI, and DANE checks

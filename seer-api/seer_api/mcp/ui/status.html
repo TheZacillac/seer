@@ -59,11 +59,16 @@ function domainGauge(d) {
       el("div", { class: "summary" }, line(d.registrar))));
 }
 
-// HTTPS failed but plain HTTP answered (its redirect is not followed).
+// A 4xx/5xx still means the server answered (seer-core's `status_meaning`).
+function meaning(code) {
+  return code >= 500 ? " — reachable, server error" : code >= 400 ? " — reachable, request refused" : "";
+}
+
+// What plain HTTP answered (its redirect is not followed).
 function plainHttp(h) {
   if (!isObject(h) || typeof h.status !== "number") return null;
   const to = h.location ? ` to ${line(h.location)}` : "";
-  return el("div", { class: "summary" }, `Plain HTTP: ${h.status} ${line(h.status_text)}${to}`);
+  return el("div", { class: "summary" }, `HTTP: ${h.status} ${line(h.status_text)}${to}${meaning(h.status)}`);
 }
 
 function draw(p) {
@@ -76,11 +81,12 @@ function draw(p) {
     el("header", { class: "head" },
       el("h1", {}, line(p.domain)),
       code === null && isObject(p.plain_http) ? chip("HTTPS failed", "warning") :
-      chip(up ? "Up" : code !== null ? "Answering with an error" : "Down", up ? "success" : code !== null ? "warning" : "danger")),
+      chip(up ? "Up" : code !== null ? "Reachable, answering with an error" : "Down", up ? "success" : code !== null ? "warning" : "danger")),
     el("div", { class: `top ${httpTone(code)}` },
       el("div", { class: "code" }, code === null ? "—" : String(code)),
       el("div", {},
-        el("div", {}, code === null ? "No HTTP answer" : line(p.http_status_text) || "HTTP status"),
+        el("div", {}, code === null ? "No HTTPS answer" : `HTTPS: ${line(p.http_status_text) || "status"}${meaning(code)}`),
+        p.final_url ? el("div", { class: "summary" }, `at ${line(p.final_url)}`) : null,
         p.title ? el("div", { class: "summary" }, line(p.title)) : null,
         plainHttp(p.plain_http))),
     el("section", { class: "section gauges" }, certGauge(p.certificate), domainGauge(p.domain_expiration)),

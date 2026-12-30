@@ -4,7 +4,7 @@ expression: markdown ().format_status (& fixture_status_full())
 ---
 ## Status: example.com
 
-- **HTTP Status**: `200` (OK)
+- **HTTPS**: `200` (OK)
 - **Site Title**: Example Domain
 
 ### SSL Certificate

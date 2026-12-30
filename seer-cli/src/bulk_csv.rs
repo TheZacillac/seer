@@ -1074,6 +1074,7 @@ mod tests {
                 http_status: Some(200),
                 http_status_text: Some("OK".to_string()),
                 title: Some("Example, Inc.".to_string()),
+                final_url: None,
                 plain_http: None,
                 certificate: Some(seer_core::status::CertificateInfo {
                     issuer: "DigiCert Inc".to_string(),

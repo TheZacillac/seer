@@ -4,8 +4,8 @@ expression: markdown ().format_status (& fixture_status_errors())
 ---
 ## Status: down.example
 
-- **HTTP Status**: Check failed: Operation timed out
-- **Plain HTTP**: `301` (Moved Permanently) to `http://elsewhere.example/'**x**`
+- **HTTPS**: Check failed: Operation timed out
+- **HTTP**: `301` (Moved Permanently) to `http://elsewhere.example/'**x**`
 
 ### SSL Certificate
 

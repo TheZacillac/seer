@@ -183,6 +183,7 @@ fn fixture_status() -> StatusResponse {
         http_status: Some(200),
         http_status_text: Some("OK".into()),
         title: Some("Example Domain".into()),
+        final_url: None,
         plain_http: None,
         certificate: None,
         domain_expiration: Some(DomainExpiration {
@@ -204,6 +205,7 @@ fn fixture_status_expired() -> StatusResponse {
         http_status: Some(200),
         http_status_text: Some("OK".into()),
         title: None,
+        final_url: None,
         plain_http: None,
         certificate: None,
         domain_expiration: Some(DomainExpiration {
@@ -234,6 +236,23 @@ fn fixture_status_hostname_mismatch() -> StatusResponse {
     }
 }
 
+/// adobe.com: HTTPS redirects to www, whose edge refuses automated clients,
+/// and plain HTTP upgrades to HTTPS. The 403 must not read as "down".
+fn fixture_status_refused() -> StatusResponse {
+    StatusResponse {
+        http_status: Some(403),
+        http_status_text: Some("Forbidden".into()),
+        title: None,
+        final_url: Some("https://www.example.com/".into()),
+        plain_http: Some(PlainHttp {
+            status: 301,
+            status_text: "Moved Permanently".into(),
+            location: Some("https://example.com/".into()),
+        }),
+        ..fixture_status()
+    }
+}
+
 /// Every probe failed, each with its recorded cause. The "ssl" message
 /// carries terminal and Markdown injection to pin the sanitizers.
 fn fixture_status_errors() -> StatusResponse {
@@ -247,6 +266,7 @@ fn fixture_status_errors() -> StatusResponse {
         http_status_text: None,
         title: None,
         // HTTPS failed and plain HTTP redirected; the target is hostile too.
+        final_url: None,
         plain_http: Some(PlainHttp {
             status: 301,
             status_text: "Moved Permanently".into(),
@@ -279,7 +299,7 @@ fn status_reports_the_recorded_cause_of_each_failed_check() {
             "{out}"
         );
         assert!(out.contains("Check failed: DNS resolution failed"), "{out}");
-        assert!(out.contains("Plain HTTP"), "{out}");
+        assert!(out.contains("HTTP"), "{out}");
         assert!(out.contains("Moved Permanently"), "{out}");
         assert!(!out.contains("may not be configured"), "{out}");
         // The hostile message cannot start a row of its own or color one.
@@ -295,7 +315,12 @@ fn status_reports_the_recorded_cause_of_each_failed_check() {
             out.contains("Not available (HTTPS may not be configured)"),
             "{out}"
         );
-        assert!(!out.contains("HTTP Status"), "{out}");
+        // No HTTPS row: the only mention is the certificate's guess.
+        assert!(
+            !out.lines()
+                .any(|l| l.contains("HTTPS") && !l.contains("may not be configured")),
+            "{out}"
+        );
         assert!(!out.contains("Check failed:"), "{out}");
     }
 }
@@ -387,6 +412,8 @@ snapshot_tests! {
     // One expiry wording in both formats: "expired N days ago" (never a
     // negative count) and a red "expires in N days" inside 30 days.
     human_status_errors_snapshot => human.format_status(fixture_status_errors());
+    human_status_refused_snapshot => human.format_status(fixture_status_refused());
+    markdown_status_refused_snapshot => markdown.format_status(fixture_status_refused());
     markdown_status_errors_snapshot => markdown.format_status(fixture_status_errors());
     human_status_expired_snapshot => human.format_status(fixture_status_expired());
     markdown_status_expired_snapshot => markdown.format_status(fixture_status_expired());

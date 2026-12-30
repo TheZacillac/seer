@@ -8,15 +8,19 @@ use crate::caa::CaaPolicy;
 pub struct StatusResponse {
     /// The domain that was checked
     pub domain: String,
-    /// HTTP status code (e.g., 200, 301, 404)
+    /// Status code of `https://{domain}/` after its redirects (e.g., 200,
+    /// 404). The name predates the plain-HTTP probe; it is the HTTPS answer.
     pub http_status: Option<u16>,
     /// HTTP status text (e.g., "OK", "Not Found")
     pub http_status_text: Option<String>,
     /// Page title extracted from HTML
     pub title: Option<String>,
-    /// What plain `http://{domain}/` answered, probed only when the HTTPS
-    /// request failed: the site may still be up without a working
-    /// certificate. `http_status` stays empty, since HTTPS did not answer.
+    /// The URL that gave `http_status`, when HTTPS redirected: the status
+    /// may be another host's (adobe.com answers from www.adobe.com).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    /// What plain `http://{domain}/` answered, asked every time beside
+    /// HTTPS so the two can be told apart. Empty when HTTP gave no answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_http: Option<PlainHttp>,
     /// SSL certificate information
@@ -36,7 +40,7 @@ pub struct StatusResponse {
     pub errors: Vec<StatusError>,
 }
 
-/// The answer of plain `http://{domain}/` when HTTPS failed. A redirect is
+/// The answer of plain `http://{domain}/`. A redirect is
 /// not followed, so the status is the domain's own, with its target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlainHttp {
@@ -122,6 +126,7 @@ impl StatusResponse {
             http_status: None,
             http_status_text: None,
             title: None,
+            final_url: None,
             plain_http: None,
             certificate: None,
             domain_expiration: None,
@@ -153,6 +158,7 @@ mod tests {
             http_status: Some(200),
             http_status_text: Some("OK".to_string()),
             title: Some("Example".to_string()),
+            final_url: None,
             plain_http: None,
             certificate: None,
             domain_expiration: None,
