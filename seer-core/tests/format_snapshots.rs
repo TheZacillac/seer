@@ -26,9 +26,9 @@ use seer_core::caa::{CaaPolicy, CaaRecord, ISSUANCE_TIME_NOTE};
 use seer_core::confusables::{ConfusableReport, RegisteredLookalike};
 use seer_core::diff::{DnsDiff, DomainDiff, RegistrationDiff, SslDiff};
 use seer_core::dns::{
-    DelegationReport, DnsComparison, DnsNameservers, DnsQueryResult, DnsRecord, DnsStatus,
-    DnsTrace, DnssecReport, FollowIteration, FollowResult, LameKind, LameNs, PropagationResult,
-    RecordData, RecordType, ServerResult, SvcParam, TraceHop, WildcardProbe,
+    DelegationReport, DelegationSource, DnsComparison, DnsNameservers, DnsQueryResult, DnsRecord,
+    DnsStatus, DnsTrace, DnssecReport, FollowIteration, FollowResult, LameKind, LameNs,
+    PropagationResult, RecordData, RecordType, ServerResult, SvcParam, TraceHop, WildcardProbe,
 };
 use seer_core::dnsbl::{
     BlocklistListing, BlocklistReport, BlocklistTarget, TargetRole, UnavailableBlocklist,
@@ -722,6 +722,7 @@ fn fixture_delegation_healthy() -> DelegationReport {
         nameserver_addresses: Vec::new(),
         open_zone_transfer: vec![],
         open_recursion: vec![],
+        source: Default::default(),
     }
 }
 
@@ -746,10 +747,25 @@ fn fixture_delegation_broken() -> DelegationReport {
         nameserver_addresses: Vec::new(),
         open_zone_transfer: vec![],
         open_recursion: vec![],
+        source: Default::default(),
+    }
+}
+
+/// No parent server answered: the registry's RDAP record and the resolver's
+/// view, with no server probed.
+fn fixture_delegation_registry() -> DelegationReport {
+    DelegationReport {
+        parent_server_queried: vec![],
+        warnings: vec!["no parent-zone (com) nameserver answered".into()],
+        source: DelegationSource::RegistryRdap,
+        ..fixture_delegation_healthy()
     }
 }
 
 snapshot_tests! {
+    human_delegation_registry_snapshot => human.format_delegation(fixture_delegation_registry());
+    markdown_delegation_registry_snapshot =>
+        markdown.format_delegation(fixture_delegation_registry());
     human_delegation_healthy_snapshot => human.format_delegation(fixture_delegation_healthy());
     markdown_delegation_healthy_snapshot =>
         markdown.format_delegation(fixture_delegation_healthy());

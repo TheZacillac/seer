@@ -41,7 +41,8 @@ mod transport;
 
 pub use compare::{DnsComparator, DnsComparison, ServerResult};
 pub use delegation::{
-    DelegationChecker, DelegationReport, DnsNameservers, LameKind, LameNs, NsAddresses,
+    DelegationChecker, DelegationReport, DelegationSource, DnsNameservers, LameKind, LameNs,
+    NsAddresses,
 };
 pub use dnssec::{
     AuthenticationTier, DnskeyInfo, DnssecChecker, DnssecReport, DnssecWeakness, DsInfo,
@@ -64,6 +65,8 @@ pub(crate) use transport::is_local_no_route;
 pub(crate) use query::random_probe_label;
 pub use records::{DnsRecord, RecordData, RecordType, SvcParam};
 pub use resolver::{DnsPresence, DnsResolver};
+#[cfg(feature = "cli")]
+pub(crate) use trace::{query_root_directly, root_probe_targets};
 pub use trace::{DnsTrace, DnsTracer, TraceHop};
 // Crate-internal: shared with `net.rs` so the SSRF fallback resolver and the
 // main resolver cannot drift apart on option settings.

@@ -1,0 +1,19 @@
+---
+source: seer-core/tests/format_snapshots.rs
+expression: markdown ().format_delegation (& fixture_delegation_registry())
+---
+## Delegation: example.com
+
+- **Parent zone**: `com`
+- **Parent servers queried**: none
+- **Source**: registry RDAP record and resolver view (no server probed)
+- **In sync**: yes
+
+| Nameserver | Parent | Zone |
+| --- | --- | --- |
+| `ns1.example.com` | yes | yes |
+| `ns2.example.com` | yes | yes |
+
+### Warnings
+
+- no parent-zone (com) nameserver answered

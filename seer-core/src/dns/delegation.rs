@@ -32,6 +32,14 @@
 //! the zone's contents are never kept. A probe with no usable answer says
 //! nothing either way.
 //!
+//! **Registry fallback:** when no parent-zone server answers at all — most
+//! often a network that blocks or redirects direct DNS on port 53 — `check`
+//! reads the delegation from the registry's RDAP record over HTTPS instead
+//! and takes the zone's NS set from the recursive resolver. The report says
+//! so ([`DelegationReport::source`] is [`DelegationSource::RegistryRdap`]),
+//! and no nameserver is probed: on such a network every probe would time
+//! out, which would read as lameness that is not there.
+//!
 //! [`DelegationChecker::delegated_ns`] runs steps 1–2 only, on a shorter
 //! deadline: [`crate::SmartLookup`] uses it to cross-check a WHOIS-only
 //! result's nameservers ([`DnsNameservers`]), since some registries' WHOIS
@@ -91,6 +99,7 @@ use super::seams::Seams;
 use super::transport::{is_local_no_route, partition_reserved, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
+use crate::rdap::RdapClient;
 use crate::validation::normalize_domain;
 
 /// The whole check's deadline, in per-query timeouts. An address lookup is
@@ -121,6 +130,33 @@ const MAX_PARENT_SERVERS_TRIED: usize = 4;
 
 /// Stop querying parent servers once this many have answered.
 const PARENT_SERVERS_WANTED: usize = 2;
+
+/// Deadline of the registry fallback (the RDAP read and the recursive NS and
+/// address lookups after it), in per-query timeouts. It starts after the
+/// parent phase has failed, so a blocked network still gets an answer.
+const REGISTRY_FALLBACK_TIMEOUTS: u32 = 4;
+
+/// Where [`DelegationReport::delegated_ns`] and
+/// [`DelegationReport::zone_ns`] came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DelegationSource {
+    /// The parent zone's servers, asked directly, and the delegated
+    /// nameservers themselves: the live delegation, with lameness probes.
+    #[default]
+    ParentZone,
+    /// No parent-zone server answered, so the delegation is the registry's
+    /// RDAP record and the zone's NS set is the recursive resolver's view.
+    /// No nameserver was probed.
+    RegistryRdap,
+}
+
+impl DelegationSource {
+    /// True for the default, live source (skips the field in JSON).
+    pub fn is_parent_zone(&self) -> bool {
+        *self == Self::ParentZone
+    }
+}
 
 /// Why a delegated nameserver is lame, for consumers that act on the cause
 /// without parsing [`LameNs::reason`] (the security audit grades a server
@@ -168,7 +204,8 @@ pub struct DelegationReport {
     /// The parent zone the delegation was read from (domain minus its
     /// leftmost label — see the module docs for this simplification).
     pub parent_zone: String,
-    /// Parent-zone servers that answered the delegation query.
+    /// Parent-zone servers that answered the delegation query (empty when
+    /// [`source`](Self::source) is the registry).
     pub parent_server_queried: Vec<String>,
     /// The parent's view: NS names in the delegation (referral) for the domain.
     pub delegated_ns: Vec<String>,
@@ -203,6 +240,10 @@ pub struct DelegationReport {
     /// could not be asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_recursion: Vec<String>,
+    /// Where the two NS sets came from. Omitted from JSON for the live
+    /// parent zone.
+    #[serde(default, skip_serializing_if = "DelegationSource::is_parent_zone")]
+    pub source: DelegationSource,
 }
 
 /// One delegated nameserver and the addresses it resolved to.
@@ -361,6 +402,14 @@ struct ParentDelegation {
     warnings: Vec<String>,
 }
 
+/// Steps 1–2 once the parent zone's NS set is known.
+enum ParentOutcome {
+    /// At least one parent server answered.
+    Answered(ParentDelegation),
+    /// None did; the message says why, server by server.
+    Unanswered(String),
+}
+
 /// Classified result of a single non-recursive NS query against one server.
 ///
 /// hickory folds a referral for an NS query (empty ANSWER, matching NS
@@ -447,6 +496,11 @@ pub struct DelegationChecker {
     /// Sends the exposure probes (AXFR, a recursive query) and returns each
     /// server's response as sent.
     transport: Transport,
+    /// Reads the registry's nameserver list when no parent server answers.
+    rdap: RdapClient,
+    /// Test-only: the registry's nameservers, in place of an RDAP read.
+    #[cfg(test)]
+    registry_ns: Option<std::result::Result<Vec<String>, String>>,
     /// The `#[cfg(test)]` hooks for direct queries (see [`Seams`]).
     seams: Seams,
     /// Test-only: the whole check's deadline, instead of
@@ -477,7 +531,12 @@ impl DelegationChecker {
             timeout: DEFAULT_DNS_TIMEOUT,
             recursive: build_recursive_resolver(DEFAULT_DNS_TIMEOUT, None),
             transport: Transport::new(DEFAULT_DNS_TIMEOUT),
+            rdap: RdapClient::new(),
             seams: Seams::default(),
+            // Hermetic by default: a test that reaches the fallback sets
+            // its own registry answer.
+            #[cfg(test)]
+            registry_ns: Some(Err("no RDAP in tests".to_string())),
             #[cfg(test)]
             budget: None,
         }
@@ -486,10 +545,13 @@ impl DelegationChecker {
     /// Builds a checker honoring `~/.seer/config.toml` settings.
     ///
     /// Reads `timeouts.dns_secs` (already clamped to 1–60s by
-    /// [`crate::config::SeerConfig::load`]). Sugar over
-    /// [`DelegationChecker::with_timeout`].
+    /// [`crate::config::SeerConfig::load`]) through
+    /// [`DelegationChecker::with_timeout`], and `timeouts.rdap_secs` for the
+    /// registry fallback.
     pub fn from_config(config: &crate::config::SeerConfig) -> Self {
-        Self::new().with_timeout(config.dns_timeout())
+        let mut checker = Self::new().with_timeout(config.dns_timeout());
+        checker.rdap = RdapClient::from_config(config);
+        checker
     }
 
     /// Sets the per-query timeout (applies to recursive lookups, parent
@@ -533,6 +595,17 @@ impl DelegationChecker {
         self
     }
 
+    /// Test-only: the registry's nameservers (or the RDAP failure) the
+    /// fallback reads, instead of a live RDAP lookup.
+    #[cfg(test)]
+    fn with_registry_ns(mut self, ns: std::result::Result<&[&str], &str>) -> Self {
+        self.registry_ns = Some(
+            ns.map(|ns| ns.iter().map(|n| n.to_string()).collect())
+                .map_err(str::to_string),
+        );
+        self
+    }
+
     /// Test-only: hold the whole check to `budget`.
     #[cfg(test)]
     fn with_budget(mut self, budget: Duration) -> Self {
@@ -545,15 +618,15 @@ impl DelegationChecker {
     /// servers. A server counts only when it answers for the parent zone
     /// (see [`parent_answer`]); a lame one is a warning and the next is
     /// asked, up to [`MAX_PARENT_SERVERS_TRIED`] within the deadline. Errors
-    /// when the parent has no NS set or no parent server answers; an empty
-    /// delegation is a warning.
+    /// when the parent's NS set cannot be read; no parent server answering
+    /// is [`ParentOutcome::Unanswered`]; an empty delegation is a warning.
     async fn parent_delegation(
         &self,
         domain: &str,
         parent_zone: &str,
         deadline: tokio::time::Instant,
         budget: Duration,
-    ) -> Result<ParentDelegation> {
+    ) -> Result<ParentOutcome> {
         let mut warnings = Vec::new();
         let out_of_time = || {
             SeerError::DnsError(format!(
@@ -619,9 +692,13 @@ impl DelegationChecker {
         }
 
         if parent_server_queried.is_empty() {
-            return Err(SeerError::DnsError(format!(
-                "no parent-zone ({}) nameserver answered the delegation query for {}",
-                parent_zone, domain
+            // The warnings hold each server's reason; without them the
+            // error cannot tell a blocked network from a timeout.
+            return Ok(ParentOutcome::Unanswered(format!(
+                "no parent-zone ({}) nameserver answered the delegation query for {}: {}",
+                parent_zone,
+                domain,
+                warnings.join("; ")
             )));
         }
         if delegated.is_empty() {
@@ -631,11 +708,11 @@ impl DelegationChecker {
             ));
         }
 
-        Ok(ParentDelegation {
+        Ok(ParentOutcome::Answered(ParentDelegation {
             servers_queried: parent_server_queried,
             delegated,
             warnings,
-        })
+        }))
     }
 
     /// The NS set the parent zone delegates for `domain` (normalized:
@@ -649,10 +726,13 @@ impl DelegationChecker {
         let parent_zone = parent_zone_of(&domain);
         let budget = self.timeout.saturating_mul(DELEGATED_NS_BUDGET_TIMEOUTS);
         let deadline = tokio::time::Instant::now() + budget;
-        let delegation = self
+        match self
             .parent_delegation(&domain, &parent_zone, deadline, budget)
-            .await?;
-        Ok(delegation.delegated.into_iter().collect())
+            .await?
+        {
+            ParentOutcome::Answered(delegation) => Ok(delegation.delegated.into_iter().collect()),
+            ParentOutcome::Unanswered(reason) => Err(SeerError::DnsError(reason)),
+        }
     }
 
     #[cfg(not(test))]
@@ -674,8 +754,9 @@ impl DelegationChecker {
     /// # Returns
     /// * `Ok(DelegationReport)` - the comparison + lameness report
     /// * `Err(SeerError)` - when the input is invalid, the parent zone's NS
-    ///   set cannot be resolved, or no parent server answers the delegation
-    ///   query (without parent data there is nothing to compare)
+    ///   set cannot be resolved, or no parent server answers and the
+    ///   registry's RDAP record cannot be read either (without parent data
+    ///   there is nothing to compare)
     #[instrument(skip(self), fields(domain = %domain))]
     pub async fn check(&self, domain: &str) -> Result<DelegationReport> {
         let domain = normalize_domain(domain)?;
@@ -683,14 +764,21 @@ impl DelegationChecker {
         let budget = self.budget();
         let deadline = tokio::time::Instant::now() + budget;
 
-        // 1–2. The parent zone's delegation.
+        // 1–2. The parent zone's delegation, or the registry's record when
+        //      no parent server answers.
         let ParentDelegation {
             servers_queried: parent_server_queried,
             delegated,
             mut warnings,
-        } = self
+        } = match self
             .parent_delegation(&domain, &parent_zone, deadline, budget)
-            .await?;
+            .await?
+        {
+            ParentOutcome::Answered(delegation) => delegation,
+            ParentOutcome::Unanswered(reason) => {
+                return self.registry_fallback(domain, parent_zone, reason).await;
+            }
+        };
 
         // 3. Probe the delegated servers (bounded, concurrent) for lameness.
         let probe_hosts: Vec<String> = delegated.iter().take(MAX_NS_PROBED).cloned().collect();
@@ -815,7 +903,123 @@ impl DelegationChecker {
             nameserver_addresses,
             open_zone_transfer,
             open_recursion,
+            source: DelegationSource::ParentZone,
         })
+    }
+
+    /// The report when no parent-zone server answered (`unanswered` says
+    /// why): the delegation from the registry's RDAP record, the zone's NS
+    /// set from the recursive resolver, and no nameserver probed. Errors
+    /// with both reasons when the registry gives no nameservers either.
+    async fn registry_fallback(
+        &self,
+        domain: String,
+        parent_zone: String,
+        unanswered: String,
+    ) -> Result<DelegationReport> {
+        let deadline =
+            tokio::time::Instant::now() + self.timeout.saturating_mul(REGISTRY_FALLBACK_TIMEOUTS);
+        let registry = tokio::time::timeout_at(deadline, self.registry_nameservers(&domain))
+            .await
+            .unwrap_or_else(|_| Err("timed out".to_string()));
+        let delegated: BTreeSet<String> = match registry {
+            Ok(ns) if !ns.is_empty() => ns.iter().map(|n| normalize_ns_name(n)).collect(),
+            Ok(_) => {
+                return Err(SeerError::DnsError(format!(
+                    "{unanswered}; the registry's RDAP record lists no nameservers either"
+                )))
+            }
+            Err(reason) => {
+                return Err(SeerError::DnsError(format!(
+                    "{unanswered}; the registry's RDAP record could not be read either: {reason}"
+                )))
+            }
+        };
+
+        let mut warnings = vec![
+            unanswered,
+            "the parent zone's servers could not be reached directly (a network that blocks \
+             DNS on port 53 does this), so the delegation is the registry's RDAP record and \
+             the zone's NS set is the recursive resolver's view; no nameserver was probed for \
+             lameness, zone transfers or open recursion"
+                .to_string(),
+        ];
+
+        let zone_ns: BTreeSet<String> =
+            match tokio::time::timeout_at(deadline, self.recursive_ns_set(&domain)).await {
+                Ok(Ok(ns)) => ns.into_iter().collect(),
+                Ok(Err(e)) => {
+                    warnings.push(format!("the zone's NS set could not be read: {e}"));
+                    BTreeSet::new()
+                }
+                Err(_) => {
+                    warnings.push("the zone's NS set could not be read: timed out".to_string());
+                    BTreeSet::new()
+                }
+            };
+
+        // Addresses come through the recursive resolver too, so the network
+        // checks on the report (IPv6, one shared network) still work.
+        let hosts: Vec<&String> = delegated.iter().take(MAX_NS_PROBED).collect();
+        let resolved = futures::future::join_all(hosts.iter().map(|host| async {
+            tokio::time::timeout_at(deadline, self.resolve_host_ips(host))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+        }))
+        .await;
+        let nameserver_addresses = hosts
+            .into_iter()
+            .zip(resolved)
+            .filter_map(|(host, ips)| {
+                ips.map(|addresses| NsAddresses {
+                    host: host.clone(),
+                    addresses,
+                })
+            })
+            .collect();
+
+        let (missing_from_zone, missing_from_parent): (Vec<String>, Vec<String>) =
+            if zone_ns.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    delegated.difference(&zone_ns).cloned().collect(),
+                    zone_ns.difference(&delegated).cloned().collect(),
+                )
+            };
+        let in_sync =
+            !zone_ns.is_empty() && missing_from_zone.is_empty() && missing_from_parent.is_empty();
+
+        Ok(DelegationReport {
+            domain,
+            parent_zone,
+            parent_server_queried: Vec::new(),
+            delegated_ns: delegated.into_iter().collect(),
+            zone_ns: zone_ns.into_iter().collect(),
+            in_sync,
+            missing_from_zone,
+            missing_from_parent,
+            lame: Vec::new(),
+            warnings,
+            nameserver_addresses,
+            open_zone_transfer: Vec::new(),
+            open_recursion: Vec::new(),
+            source: DelegationSource::RegistryRdap,
+        })
+    }
+
+    /// The nameservers the registry's RDAP record lists for `domain`.
+    async fn registry_nameservers(&self, domain: &str) -> std::result::Result<Vec<String>, String> {
+        #[cfg(test)]
+        if let Some(ns) = &self.registry_ns {
+            return ns.clone();
+        }
+        self.rdap
+            .lookup_domain(domain)
+            .await
+            .map(|r| r.nameserver_names())
+            .map_err(|e| e.to_string())
     }
 
     /// Asks the server at `host` for a zone transfer and for a recursive
@@ -1649,6 +1853,7 @@ mod tests {
                 .collect(),
             open_zone_transfer: vec![],
             open_recursion: vec![],
+            source: Default::default(),
         };
         let shared = |servers: &[(&str, &[&str])]| report(servers).shared_network();
 
@@ -1925,7 +2130,78 @@ mod tests {
             matches!(err, SeerError::DnsError(_)),
             "expected DnsError, got: {err:?}"
         );
-        assert!(err.to_string().contains("parent"), "got: {err}");
+        // Regression: the reason each server was skipped was dropped.
+        let message = err.to_string();
+        assert!(
+            message.contains("parent server a.parent.test did not respond"),
+            "got: {message}"
+        );
+        assert!(
+            message.contains("RDAP record could not be read"),
+            "got: {message}"
+        );
+    }
+
+    /// No parent server answers (as on a network that blocks port 53): the
+    /// registry's RDAP record stands in for the delegation, the recursive
+    /// resolver gives the zone's NS set, and no nameserver is probed — so
+    /// none can be reported lame.
+    #[tokio::test]
+    async fn unanswered_parent_falls_back_to_the_registry() {
+        let recursive = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("test", HickoryRecordType::NS) => MockReply::Answer(vec![ns_rdata("a.parent.test.")]),
+            ("seer.test", HickoryRecordType::NS) => {
+                MockReply::Answer(vec![ns_rdata("ns1.seer.test.")])
+            }
+            (_, HickoryRecordType::A) => MockReply::Answer(vec![loopback_a()]),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let parent = spawn_mock_dns(MockMode::Ignore).await;
+        // ns1 never answers: probing it would make it lame.
+        let ns1 = spawn_mock_dns(MockMode::Ignore).await;
+        let ports = HashMap::from([
+            ("a.parent.test".to_string(), parent),
+            ("ns1.seer.test".to_string(), ns1),
+        ]);
+
+        let report = checker(recursive, ports)
+            .with_registry_ns(Ok(&["NS1.seer.test."]))
+            .check("seer.test")
+            .await
+            .expect("the registry fallback must answer");
+        assert_eq!(report.source, DelegationSource::RegistryRdap);
+        assert!(report.parent_server_queried.is_empty());
+        assert_eq!(report.delegated_ns, vec!["ns1.seer.test"]);
+        assert_eq!(report.zone_ns, vec!["ns1.seer.test"]);
+        assert!(report.in_sync, "{report:?}");
+        assert!(report.lame.is_empty(), "{:?}", report.lame);
+        assert_eq!(report.nameserver_addresses.len(), 1);
+        assert!(
+            report.warnings[0].contains("parent server a.parent.test did not respond"),
+            "{:?}",
+            report.warnings
+        );
+        let json = serde_json::to_value(&report).expect("serializes");
+        assert_eq!(json["source"], "registry-rdap");
+    }
+
+    #[tokio::test]
+    async fn registry_without_nameservers_keeps_the_error() {
+        let recursive = spawn_recursive_mock(&[]).await;
+        let parent = spawn_mock_dns(MockMode::Ignore).await;
+        let err = checker(
+            recursive,
+            HashMap::from([("a.parent.test".to_string(), parent)]),
+        )
+        .with_registry_ns(Ok(&[]))
+        .check("seer.test")
+        .await
+        .expect_err("no nameservers anywhere must be an error");
+        assert!(
+            err.to_string().contains("lists no nameservers"),
+            "got: {err}"
+        );
     }
 
     /// Regression: each server was probed on one address only, so a server
@@ -2121,11 +2397,11 @@ mod tests {
         assert_eq!(delegated, vec!["ns1.seer.test"]);
         assert!(asked.load(Ordering::SeqCst) >= 1);
 
-        let ParentDelegation {
+        let Ok(ParentOutcome::Answered(ParentDelegation {
             servers_queried,
             warnings,
             ..
-        } = checker
+        })) = checker
             .parent_delegation(
                 "seer.test",
                 "test",
@@ -2133,7 +2409,9 @@ mod tests {
                 Duration::from_secs(10),
             )
             .await
-            .expect("c answers");
+        else {
+            panic!("c answers");
+        };
         assert_eq!(servers_queried, vec!["c.parent.test"]);
         for lame in ["a.parent.test", "b.parent.test"] {
             assert!(

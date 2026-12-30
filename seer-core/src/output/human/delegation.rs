@@ -2,7 +2,7 @@
 
 use super::sanitize_line;
 use super::HumanFormatter;
-use crate::dns::DelegationReport;
+use crate::dns::{DelegationReport, DelegationSource};
 
 impl HumanFormatter {
     pub(super) fn format_delegation(&self, report: &DelegationReport) -> String {
@@ -27,6 +27,12 @@ impl HumanFormatter {
         let mut rows = self.rows(&mut out, "  ");
         rows.text("Parent zone", &report.parent_zone);
         rows.kv("Parent servers queried", servers);
+        if report.source == DelegationSource::RegistryRdap {
+            rows.kv(
+                "Source",
+                self.warning("registry RDAP record and resolver view (no server probed)"),
+            );
+        }
         rows.kv("Delegation", verdict);
 
         // Marks derive from the report's own diff fields so the lists always

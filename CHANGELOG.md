@@ -12,7 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-
+- **`delegation` works on networks that block direct DNS.** When no
+  parent-zone server answers on port 53, it reads the delegation from the
+  registry's RDAP record over HTTPS and the zone's NS set from your
+  resolver, says so (`"source": "registry-rdap"` in JSON), and probes no
+  nameserver, so none is reported lame by mistake. The audit marks its
+  delegation check incomplete in that case.
+- **`doctor` checks direct DNS.** A new `direct-dns` check asks three root
+  servers on port 53 and warns when the network blocks or answers for them,
+  naming the commands that need direct DNS (`trace`, `dig @server`,
+  `compare`, `follow`, propagation's nameserver lookups).
 - **`status` asks plain HTTP when HTTPS fails.** A site whose HTTPS
   handshake fails (no certificate yet, a broken redirect service) used to
   show only "Check failed". The check now also requests `http://` once and
@@ -29,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [--changes-only]`), reading words by shape and in any order the way `dig`
   and `follow` take them. → no longer pastes a usage hint into the line; it
   still finishes a word.
+
+### Fixed
+- **`delegation` says why no parent server answered.** When every parent-zone
+  server failed, the error now lists each one's reason (no reply, REFUSED, a
+  blocked address), so a network that blocks direct DNS is told apart from a
+  timeout.
 
 ## [0.69.0] - 2026-12-29
 

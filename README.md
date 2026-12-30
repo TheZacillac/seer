@@ -77,7 +77,7 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 - **Field Extraction** — `--fields` (implies `--quiet`) for scriptable output
 - **4 Output Formats** — human, JSON, YAML, markdown
 - **Interactive REPL** — with tab completion and history
-- **Environment Doctor** — one-shot config/DNS/WHOIS/RDAP diagnosis
+- **Environment Doctor** — one-shot config/DNS/direct-DNS/WHOIS/RDAP diagnosis
 - **Semantic Exit Codes** — for CI/CD scripting
 - **Shell Completions** — bash, zsh, fish, PowerShell (plus man pages)
 
@@ -235,6 +235,7 @@ seer follow example.com AAAA @1.1.1.1
 seer dnssec example.com
 seer compare example.com MX @8.8.8.8 @1.1.1.1  # any order; type defaults to A
 seer delegation example.com      # Parent delegation vs. zone NS + lame-server probe
+                                 # (registry RDAP record when port 53 is blocked)
 
 # Domain health & SSL
 seer status example.com
@@ -318,7 +319,7 @@ seer bulk blocklist domains.txt          # also: routing
 seer bulk audit domains.txt              # grade, gate, counts and finding ids per domain
 cat domains.txt | seer bulk avail -      # Read the list from stdin
 
-# Environment diagnosis (config, DNS, WHOIS port 43, RDAP bootstrap HTTPS)
+# Environment diagnosis (config, DNS, direct DNS to the root servers, WHOIS port 43, RDAP bootstrap HTTPS)
 seer doctor
 
 # Scriptable field extraction

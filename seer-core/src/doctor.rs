@@ -1,8 +1,9 @@
 //! Environment self-diagnosis for `seer doctor`: config file health, DNS
-//! resolution, WHOIS port-43 reachability, and RDAP bootstrap (outbound
+//! resolution, direct DNS to the root servers (port 53 without a resolver
+//! in between), WHOIS port-43 reachability, and RDAP bootstrap (outbound
 //! HTTPS) reachability.
 //!
-//! [`Doctor::run`] executes all four checks concurrently (`tokio::join!`);
+//! [`Doctor::run`] executes all five checks concurrently (`tokio::join!`);
 //! each probe is individually timeout-bounded, and one failing probe never
 //! aborts the others. Results fold into a [`DoctorReport`] whose `overall`
 //! status is the worst individual result. A malformed config file is a
@@ -25,7 +26,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::config::SeerConfig;
-use crate::dns::{DnsResolver, RecordType};
+use crate::dns::{query_root_directly, root_probe_targets, DnsResolver, DnsStatus, RecordType};
 use crate::http::{read_body_capped, BodyReadError, Overflow};
 use crate::rdap::{IANA_BOOTSTRAP_DNS, MAX_BOOTSTRAP_SIZE};
 
@@ -46,6 +47,16 @@ const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Check names as they appear in [`DoctorCheck::name`].
 const CHECK_CONFIG: &str = "config";
 const CHECK_DNS: &str = "dns";
+const CHECK_DIRECT_DNS: &str = "direct-dns";
+
+/// Root servers the direct-DNS check asks, at once: enough that one
+/// unreachable server is not mistaken for a blocked network.
+const DIRECT_DNS_TARGETS: usize = 3;
+
+/// What stops working when direct DNS does not, for the check's detail.
+const DIRECT_DNS_AFFECTS: &str = "trace, dig @server, compare, follow, propagation's \
+     nameserver lookups and delegation's nameserver probes need it (delegation falls back to \
+     the registry's RDAP record)";
 const CHECK_WHOIS: &str = "whois";
 const CHECK_RDAP_BOOTSTRAP: &str = "rdap-bootstrap";
 
@@ -77,8 +88,8 @@ impl std::fmt::Display for CheckStatus {
 /// A single named diagnostic result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorCheck {
-    /// Stable check identifier: `"config"`, `"dns"`, `"whois"`, or
-    /// `"rdap-bootstrap"`.
+    /// Stable check identifier: `"config"`, `"dns"`, `"direct-dns"`,
+    /// `"whois"`, or `"rdap-bootstrap"`.
     pub name: String,
     /// Outcome severity.
     pub status: CheckStatus,
@@ -107,8 +118,8 @@ impl DoctorCheck {
 /// Aggregated result of a [`Doctor::run`] diagnosis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
-    /// Individual check results, in the fixed order config, dns, whois,
-    /// rdap-bootstrap.
+    /// Individual check results, in the fixed order config, dns,
+    /// direct-dns, whois, rdap-bootstrap.
     pub checks: Vec<DoctorCheck>,
     /// Worst status across `checks` ([`CheckStatus::Pass`] when empty).
     pub overall: CheckStatus,
@@ -143,6 +154,8 @@ pub struct Doctor {
     resolver: DnsResolver,
     /// Name resolved by the DNS probe and queried over WHOIS.
     probe_domain: String,
+    /// Servers the direct-DNS check asks (root servers, port 53).
+    direct_dns_targets: Vec<SocketAddr>,
     /// `host:port` target of the WHOIS TCP probe.
     whois_addr: String,
     /// URL fetched by the RDAP bootstrap probe.
@@ -165,6 +178,7 @@ impl Doctor {
             config_path: SeerConfig::config_path(),
             resolver: DnsResolver::from_config(config),
             probe_domain: DEFAULT_PROBE_DOMAIN.to_string(),
+            direct_dns_targets: root_probe_targets(DIRECT_DNS_TARGETS),
             whois_addr: DEFAULT_WHOIS_ADDR.to_string(),
             bootstrap_url: IANA_BOOTSTRAP_DNS.to_string(),
             probe_timeout: DEFAULT_PROBE_TIMEOUT,
@@ -196,6 +210,13 @@ impl Doctor {
     #[cfg(test)]
     pub(crate) fn with_probe_domain(mut self, domain: &str) -> Self {
         self.probe_domain = domain.to_string();
+        self
+    }
+
+    /// Test-only: point the direct-DNS check at loopback mock servers.
+    #[cfg(test)]
+    pub(crate) fn with_direct_dns_targets(mut self, targets: Vec<SocketAddr>) -> Self {
+        self.direct_dns_targets = targets;
         self
     }
 
@@ -247,13 +268,14 @@ impl Doctor {
     /// # }
     /// ```
     pub async fn run(&self) -> DoctorReport {
-        let (config, dns, whois, rdap) = tokio::join!(
+        let (config, dns, direct_dns, whois, rdap) = tokio::join!(
             self.check_config(),
             self.check_dns(),
+            self.check_direct_dns(),
             self.check_whois(),
             self.check_rdap_bootstrap(),
         );
-        DoctorReport::from_checks(vec![config, dns, whois, rdap])
+        DoctorReport::from_checks(vec![config, dns, direct_dns, whois, rdap])
     }
 
     /// Reports whether `~/.seer/config.toml` is absent (defaults apply),
@@ -379,6 +401,70 @@ impl Doctor {
                 latency,
             ),
         }
+    }
+
+    /// Asks a few root servers for `. NS` directly (recursion off, one UDP
+    /// send each, all at once). A root server's own answer passes. A
+    /// non-authoritative reply means something on the network answered in
+    /// its place, and no reply at all means direct DNS is blocked: both are
+    /// a Warn, since every command that goes through a resolver still works.
+    async fn check_direct_dns(&self) -> DoctorCheck {
+        let start = Instant::now();
+        let replies =
+            futures::future::join_all(self.direct_dns_targets.iter().map(|&target| async move {
+                let reply = timeout(
+                    self.probe_timeout,
+                    query_root_directly(target, self.probe_timeout),
+                )
+                .await
+                .unwrap_or_else(|_| Err("timed out".to_string()));
+                (target, reply)
+            }))
+            .await;
+        let latency = Some(latency_since(start));
+
+        if let Some((target, _)) = replies.iter().find(
+            |(_, r)| matches!(r, Ok(reply) if reply.authoritative && reply.status == DnsStatus::NoError),
+        ) {
+            return DoctorCheck::new(
+                CHECK_DIRECT_DNS,
+                CheckStatus::Pass,
+                format!("root server {} answered directly on port 53", target.ip()),
+                latency,
+            );
+        }
+        if let Some((target, Ok(reply))) = replies.iter().find(|(_, r)| r.is_ok()) {
+            return DoctorCheck::new(
+                CHECK_DIRECT_DNS,
+                CheckStatus::Warn,
+                format!(
+                    "a query to root server {} came back {} without the server's authority — \
+                     something on this network answers direct DNS in its place; {}",
+                    target.ip(),
+                    reply.status,
+                    DIRECT_DNS_AFFECTS
+                ),
+                latency,
+            );
+        }
+        let reasons: Vec<String> = replies
+            .iter()
+            .map(|(target, r)| match r {
+                Err(reason) => format!("{}: {}", target.ip(), reason),
+                Ok(_) => format!("{}: answered", target.ip()),
+            })
+            .collect();
+        DoctorCheck::new(
+            CHECK_DIRECT_DNS,
+            CheckStatus::Warn,
+            format!(
+                "no root server answered directly on port 53 ({}) — this network blocks \
+                 direct DNS; {}",
+                one_line(&reasons.join("; ")),
+                DIRECT_DNS_AFFECTS
+            ),
+            latency,
+        )
     }
 
     /// Resolves the WHOIS server with the production connection strategy,
@@ -594,7 +680,11 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use crate::dns::test_support::{mock_dns_resolver, spawn_mock_dns, MockMode};
+    use hickory_resolver::proto::rr::{rdata, Name, RData, RecordType as HickoryRecordType};
+
+    use crate::dns::test_support::{
+        mock_dns_resolver, spawn_mock_dns, spawn_mock_dns_fn, MockMode, MockReply,
+    };
 
     // --- fixtures ------------------------------------------------------
 
@@ -677,6 +767,70 @@ mod tests {
         base_doctor(&config)
             .with_resolver(mock_dns_resolver(port))
             .with_probe_domain("seer.test")
+            .with_direct_dns_targets(vec![root_mock(true).await])
+    }
+
+    /// A loopback "root server" answering `. NS`, with the AA bit or without.
+    async fn root_mock(authoritative: bool) -> SocketAddr {
+        let port = spawn_mock_dns_fn(move |_, qtype| {
+            let ns = || {
+                let name = Name::from_ascii("a.root.test.").expect("valid name");
+                vec![RData::NS(rdata::NS(name))]
+            };
+            match (qtype, authoritative) {
+                (HickoryRecordType::NS, true) => MockReply::AuthoritativeAnswer(ns()),
+                (HickoryRecordType::NS, false) => MockReply::Answer(ns()),
+                _ => MockReply::NoData,
+            }
+        })
+        .await;
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    #[tokio::test]
+    async fn direct_dns_passes_on_a_root_servers_own_answer() {
+        let doctor = dns_doctor(MockMode::Zone).await;
+        let check = doctor.check_direct_dns().await;
+        assert_eq!(check.status, CheckStatus::Pass, "got: {}", check.detail);
+    }
+
+    #[tokio::test]
+    async fn direct_dns_warns_when_something_answers_in_the_roots_place() {
+        let doctor = dns_doctor(MockMode::Zone)
+            .await
+            .with_direct_dns_targets(vec![root_mock(false).await]);
+        let check = doctor.check_direct_dns().await;
+        assert_eq!(check.status, CheckStatus::Warn, "got: {}", check.detail);
+        assert!(
+            check.detail.contains("in its place"),
+            "got: {}",
+            check.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_dns_warns_when_blocked_and_names_what_it_affects() {
+        let silent = spawn_mock_dns(MockMode::Ignore).await;
+        let doctor = dns_doctor(MockMode::Zone)
+            .await
+            .with_probe_timeout(Duration::from_millis(300))
+            .with_direct_dns_targets(vec![SocketAddr::from(([127, 0, 0, 1], silent))]);
+        let check = doctor.check_direct_dns().await;
+        assert_eq!(check.status, CheckStatus::Warn, "got: {}", check.detail);
+        assert!(
+            check.detail.contains("blocks direct DNS"),
+            "got: {}",
+            check.detail
+        );
+        assert!(check.detail.contains("trace"), "got: {}", check.detail);
+    }
+
+    #[test]
+    fn direct_dns_targets_are_root_servers_on_port_53() {
+        let targets = root_probe_targets(DIRECT_DNS_TARGETS);
+        assert_eq!(targets.len(), DIRECT_DNS_TARGETS);
+        assert!(targets.iter().all(|t| t.port() == 53 && t.is_ipv4()));
+        assert_eq!(targets[0].ip().to_string(), "198.41.0.4");
     }
 
     // --- aggregation -----------------------------------------------------
@@ -1016,7 +1170,7 @@ mod tests {
     // --- full run ------------------------------------------------------------
 
     #[tokio::test]
-    async fn run_reports_all_four_checks_in_order_and_passes() {
+    async fn run_reports_all_five_checks_in_order_and_passes() {
         let config_file = TmpFile::with_content("run-valid", "output_format = \"yaml\"\n");
         let whois_port = spawn_whois_responder(b"% ok\r\n").await;
         let rdap = MockServer::start().await;
@@ -1033,7 +1187,10 @@ mod tests {
 
         let report = doctor.run().await;
         let names: Vec<&str> = report.checks.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["config", "dns", "whois", "rdap-bootstrap"]);
+        assert_eq!(
+            names,
+            ["config", "dns", "direct-dns", "whois", "rdap-bootstrap"]
+        );
         for check in &report.checks {
             assert_eq!(
                 check.status,
