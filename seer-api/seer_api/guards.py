@@ -120,19 +120,18 @@ def _header_host(value: str) -> str:
     return (hostname or "").lower()
 
 
-def _origin_allowed(origin: str, allowed: list[str]) -> bool:
-    """Whether ``origin`` matches an ``allowed`` entry.
+def _allowed(value: str, allowed: list[str]) -> bool:
+    """Whether an ``Origin`` or ``Host`` value matches an ``allowed`` entry.
 
-    Same matching rules as the MCP SDK's DNS-rebinding check, so an
-    ``SEER_MCP_ALLOWED_ORIGINS`` value means the same thing whichever layer
-    enforces it: an exact match, or a ``scheme://host:*`` entry matching any
-    port on that origin.
+    The MCP SDK's DNS-rebinding matching, so ``SEER_CORS_ORIGINS``,
+    ``SEER_MCP_ALLOWED_ORIGINS``, ``SEER_ALLOWED_HOSTS`` and
+    ``SEER_MCP_ALLOWED_HOSTS`` mean the same thing whichever layer enforces
+    them: an exact match, or an ``entry:*`` entry matching any port.
     """
-    if origin in allowed:
+    if value in allowed:
         return True
     return any(
-        entry.endswith(":*") and origin.startswith(entry[:-2] + ":")
-        for entry in allowed
+        entry.endswith(":*") and value.startswith(entry[:-2] + ":") for entry in allowed
     )
 
 
@@ -153,7 +152,7 @@ def _origin_blocked(origin: str, allowed: list[str]) -> bool:
     if not origin:
         return False
     if allowed:
-        return not _origin_allowed(origin, allowed)
+        return not _allowed(origin, allowed)
     if _api_key():
         return False
     return not _is_loopback_host(_header_host(origin))
@@ -186,20 +185,6 @@ def _mcp_origin_blocked(origin: str) -> bool:
     return _origin_blocked(origin, _csv_env("SEER_MCP_ALLOWED_ORIGINS"))
 
 
-def _host_allowed(host: str, allowed: list[str]) -> bool:
-    """Whether a ``Host`` header value matches an ``allowed`` entry.
-
-    The MCP SDK's DNS-rebinding matching, so ``SEER_ALLOWED_HOSTS`` and
-    ``SEER_MCP_ALLOWED_HOSTS`` mean the same thing: an exact match, or a
-    ``host:*`` entry matching any port on that host.
-    """
-    if host in allowed:
-        return True
-    return any(
-        entry.endswith(":*") and host.startswith(entry[:-2] + ":") for entry in allowed
-    )
-
-
 def _host_blocked(route_path: str, host: str) -> bool:
     """Whether the DNS-rebinding guard refuses a request with ``Host: host``.
 
@@ -217,7 +202,7 @@ def _host_blocked(route_path: str, host: str) -> bool:
         return False
     if _is_loopback_host(_header_host(host)):
         return False
-    return not _host_allowed(host, _csv_env("SEER_ALLOWED_HOSTS"))
+    return not _allowed(host, _csv_env("SEER_ALLOWED_HOSTS"))
 
 
 def _served_on_loopback(scope: dict) -> bool:

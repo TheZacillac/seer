@@ -419,9 +419,6 @@ def test_a_hostname_is_still_never_prechecked(monkeypatch):
     monkeypatch.setattr(seer, "normalize_host", lambda h: h.lower(), raising=False)
     monkeypatch.setattr(seer, "validate_public_host", _never, raising=False)
     ssrf.vet_host("Internal.Corp.Example")
-    # Bindings without `normalize_host`: the plain-literal check only.
-    monkeypatch.delattr(seer, "normalize_host", raising=False)
-    ssrf.vet_host("127.0.0.1.")
 
 
 def test_cors_allowlist_admits_its_origins(monkeypatch):

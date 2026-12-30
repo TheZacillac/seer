@@ -23,6 +23,8 @@ HEAVY_SLOTS: int = CONTRACT["heavy_slots"]
 # The widest fan-out a caller may ask for: seer-core's ceiling, shared with
 # seer-server and the bindings.
 MAX_CONCURRENCY: int = CONTRACT["concurrency_max"]
+# Days left below which a certificate or registration is "expiring soon".
+EXPIRING_SOON_DAYS: int = CONTRACT["expiring_soon_days"]
 
 # Per-route limits by cost class. The numbers are seer-core's
 # (`contract::CostClass`), shared with seer-server.

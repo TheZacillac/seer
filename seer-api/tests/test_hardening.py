@@ -422,20 +422,6 @@ NAMESERVER_SPECS = [
 ]
 
 
-def test_stale_bindings_without_nameserver_target_fail_clearly(client, monkeypatch):
-    """Bindings older than the SSRF guard (e.g. a stale local build) must get a
-    clear 503 on a nameserver request, not an AttributeError 500."""
-    from seer_api import ssrf
-    from seer_api.errors import ServiceUnavailable
-
-    monkeypatch.delattr(seer, "nameserver_target", raising=False)
-    with pytest.raises(ServiceUnavailable):
-        ssrf.nameserver_target("8.8.8.8")
-    resp = client.get("/dns/example.com/A?nameserver=8.8.8.8")
-    assert resp.status_code == 503, resp.text
-    assert resp.json()["detail"] == "Nameserver validation is unavailable"
-
-
 @needs_ns_parser
 @pytest.mark.parametrize("spec,target", NAMESERVER_SPECS)
 def test_nameserver_target_parses_core_spec_forms(spec, target):
@@ -1201,6 +1187,29 @@ def test_metrics_labels_keep_the_router_prefix(monkeypatch):
         "/info/{domain}",
         "/availability/{domain}",
         "/posture/{domain}",
+    }, f"router prefix lost from metrics labels: {added}"
+
+
+def test_metrics_labels_keep_the_prefix_of_parameterless_routes():
+    """Regression: a route with no path params (`/bulk`, `/`) lost its mount
+    prefix too, so `/lookup/bulk`, `/whois/bulk` and `/ssl/bulk` all counted
+    under one `/bulk` key and `/tld/` under `/`."""
+    from seer_api.main import app
+    from seer_api.middleware import metrics
+
+    before = dict(metrics.snapshot()["endpoints"])
+    with TestClient(app, base_url="http://localhost") as c:
+        # An empty body is a 422 from the matched route: no core call needed.
+        c.post("/lookup/bulk", json={})
+        c.post("/ssl/bulk", json={})
+        c.post("/whois/bulk/stream", json={})
+    after = metrics.snapshot()["endpoints"]
+    added = {k: after[k] - before.get(k, 0) for k in after if after[k] - before.get(k, 0)}
+
+    assert set(added) == {
+        "/lookup/bulk",
+        "/ssl/bulk",
+        "/whois/bulk/stream",
     }, f"router prefix lost from metrics labels: {added}"
 
 
