@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- REPL: the grey usage hint no longer disappears once you start typing a
+  command's arguments. After each word it shows the arguments still to give
+  (`follow example.com 20 ` hints `[interval_minutes] [type] [@server]
+  [--changes-only]`), reading words by shape and in any order the way `dig`
+  and `follow` take them.
+
 ## [0.69.0] - 2026-12-29
 
 **Coming from 0.67.0?** 0.68.0 reached crates.io only: its GitHub release
