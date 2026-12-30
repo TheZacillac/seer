@@ -47,6 +47,7 @@ def test_contract_carries_cores_limits():
         "bulk_domains_max": 100,
         "heavy_slots": 8,
         "expiring_soon_days": 30,
+        "audit_checks_max_length": 1024,
         "rate_limits": {"light": 60, "standard": 30, "moderate": 20, "heavy": 5},
     }
 

@@ -74,7 +74,7 @@ IP_MAX_LENGTH = 45
 # AUDIT_CHECKS_MAX_LENGTH characters.
 AUDIT_CHECKS_MAX = 64
 AUDIT_CHECK_NAME_MAX_LENGTH = 64
-AUDIT_CHECKS_MAX_LENGTH = 1024
+AUDIT_CHECKS_MAX_LENGTH: int = CONTRACT["audit_checks_max_length"]
 
 # A domain path parameter.
 Domain = Annotated[str, Path(min_length=1, max_length=DOMAIN_MAX_LENGTH)]

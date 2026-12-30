@@ -42,6 +42,7 @@ _CONTRACT_KEYS = (
     "bulk_domains_max",
     "heavy_slots",
     "expiring_soon_days",
+    "audit_checks_max_length",
     "rate_limits",
 )
 

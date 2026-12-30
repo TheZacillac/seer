@@ -398,6 +398,7 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dict.set_item("bulk_domains_max", shared::BULK_DOMAINS_MAX)?;
     dict.set_item("heavy_slots", shared::HEAVY_SLOTS)?;
     dict.set_item("expiring_soon_days", shared::EXPIRING_SOON_DAYS)?;
+    dict.set_item("audit_checks_max_length", shared::AUDIT_CHECKS_MAX_LENGTH)?;
     dict.set_item("rate_limits", rate_limits)?;
     Ok(dict)
 }

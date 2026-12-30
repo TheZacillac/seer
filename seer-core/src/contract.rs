@@ -48,6 +48,11 @@ pub const EXPIRING_SOON_DAYS: i64 = 30;
 /// ordinary ones.
 pub const HEAVY_SLOTS: usize = 8;
 
+/// Longest audit check selection (`only` / `skip`) a network-facing surface
+/// takes as one comma-separated string: room for every check name several
+/// times over. Core validates the names themselves.
+pub const AUDIT_CHECKS_MAX_LENGTH: usize = 1024;
+
 /// Whether `token` is a plausible DNS record-type name: 1 to
 /// [`RECORD_TYPE_MAX_LENGTH`] ASCII uppercase letters or digits. An edge
 /// check only — parsing the name is `RecordType`'s job.

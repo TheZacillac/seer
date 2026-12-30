@@ -176,6 +176,8 @@ non-passing job never got a hosted runner; a real failure stays red.
   `#[cfg(test)]`-only seams (`allowing_private_hosts`, `with_port`,
   `with_root_hints`, `with_unroutable`, …). Thread a test flag through one of
   these — never weaken the production path to reach a fixture.
+  `http`'s `allowing_private_hosts` lets through loopback IP
+  literals only; every other reserved address is still refused.
 - **Snapshots — regenerate after an intentional change:**
   - Formatters: `seer-core/tests/format_snapshots.rs` (`insta`, one
     `snapshot_tests!` row per snapshot). Run, inspect the `.snap.new`

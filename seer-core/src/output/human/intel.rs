@@ -421,8 +421,13 @@ impl HumanFormatter {
                     self.warning(&sanitize_line(error.as_deref().unwrap_or("not read")))
                 }
             };
+            // A repeat of an earlier report keeps its numbers and says so.
+            let note = match (&file.report, &file.error) {
+                (Some(_), Some(error)) => format!("  {}", self.warning(&sanitize_line(error))),
+                _ => String::new(),
+            };
             out.push(format!(
-                "  {}  {detail}",
+                "  {}  {detail}{note}",
                 self.dim(&sanitize_line(&file.file))
             ));
         }

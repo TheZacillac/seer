@@ -362,7 +362,7 @@ impl MarkdownFormatter {
         out.extend([String::new(), "### Files".to_string(), String::new()]);
         table_header(&mut out, &["File", "Kind", "Reporter", "Result"]);
         for f in &summary.files {
-            let (kind, reporter, result) = match (&f.report, &f.error) {
+            let (kind, reporter, mut result) = match (&f.report, &f.error) {
                 (Some(MailReport::Dmarc(r)), _) => (
                     "DMARC",
                     format!("{} about {}", MdSafe(&r.org), MdSafe(&r.domain)),
@@ -379,6 +379,10 @@ impl MarkdownFormatter {
                     MdSafe(error.as_deref().unwrap_or("not read")).to_string(),
                 ),
             };
+            // A repeat of an earlier report keeps its numbers and says so.
+            if let (Some(_), Some(error)) = (&f.report, &f.error) {
+                result = format!("{result} ({})", MdSafe(error));
+            }
             out.push(format!(
                 "| `{}` | {kind} | {reporter} | {result} |",
                 MdCodeCell(&f.file)
