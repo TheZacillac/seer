@@ -4,6 +4,7 @@
 use seer_core::RecordType;
 
 use crate::dig_args::{self, DigFlags};
+use crate::dns_args;
 use crate::tui::lenses;
 use crate::tui::options::OptId;
 use crate::tui::theme::Theme;
@@ -109,24 +110,23 @@ pub fn parse(raw: &str) -> CmdOutcome {
         };
     }
     if head == "compare" {
-        // Two servers, with or without the CLI's `@`. Anything more (a
-        // record type, a third server) is refused rather than dropped: the
-        // lens would silently compare A records.
-        let server = |s: &str| s.strip_prefix('@').unwrap_or(s).to_string();
-        let plain = |s: &str| !s.starts_with('@');
-        return match parts[1..] {
-            [d, a, b] if plain(d) && (plain(a) == plain(b)) => CmdOutcome::Compare {
-                domain: d.to_string(),
-                a: server(a),
-                b: server(b),
-            },
-            // Bare `compare` opens the lens on the session target.
-            [] => CmdOutcome::Lens {
+        // Bare `compare` opens the lens on the session target.
+        if parts.len() == 1 {
+            return CmdOutcome::Lens {
                 lens: head,
                 target: None,
+            };
+        }
+        // The CLI and REPL grammar. A type other than A is refused rather
+        // than dropped: the lens compares A records only.
+        return match dns_args::parse_compare(&parts[1..]) {
+            Ok(args) if args.record_type == RecordType::A => CmdOutcome::Compare {
+                domain: args.domain,
+                a: args.server_a,
+                b: args.server_b,
             },
-            [_, _, _, ..] => CmdOutcome::Invalid(compare_usage()),
-            _ => CmdOutcome::Unknown(line.to_string()),
+            Ok(_) => CmdOutcome::Invalid(compare_usage()),
+            Err(message) => CmdOutcome::Invalid(message),
         };
     }
     if head == "dig" || head == "dns" {
@@ -553,6 +553,24 @@ mod tests {
             }
         );
         assert!(matches!(parse("prop example.com"), CmdOutcome::Lens { .. }));
+    }
+
+    /// Regression: the TUI had its own compare grammar and refused a mix of
+    /// `@server` and bare server, which `seer compare` accepts.
+    #[test]
+    fn compare_takes_the_cli_grammar() {
+        assert_eq!(
+            parse("compare example.com @8.8.8.8 1.1.1.1"),
+            CmdOutcome::Compare {
+                domain: "example.com".into(),
+                a: "8.8.8.8".into(),
+                b: "1.1.1.1".into(),
+            }
+        );
+        assert!(matches!(
+            parse("compare example.com 8.8.8.8"),
+            CmdOutcome::Invalid(_)
+        ));
     }
 
     /// Regression: the usage messages sent the user to Options (3) for a

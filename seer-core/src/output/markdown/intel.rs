@@ -17,7 +17,7 @@ use crate::sweep::SweepReport;
 use crate::zone::ZoneCheckReport;
 
 fn day(at: Option<Timestamp>) -> String {
-    at.map_or_else(|| "—".to_string(), |d| d.strftime("%Y-%m-%d").to_string())
+    at.map_or_else(|| "—".to_string(), crate::dates::ymd)
 }
 
 /// Remote text for a table cell, or `—` when absent.

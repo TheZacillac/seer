@@ -24,14 +24,14 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::config::SeerConfig;
-use crate::dns::{DnsRecord, DnsResolver, RecordData, RecordType};
+use crate::dns::{DnsRecord, DnsResolver, RecordType};
 use crate::error::{Result, SeerError};
 use crate::lookup::{LookupResult, SmartLookup};
 use crate::psl::registrable_domain;
 
 use crate::rdap::{RdapClient, RdapEntity, RdapResponse};
 use crate::routing::role_hosts;
-use crate::validation::{describe_reserved_ip, normalize_host};
+use crate::validation::normalize_host;
 
 /// RIR lookups per run: one per role at most.
 const MAX_NETWORK_LOOKUPS: usize = 3;
@@ -257,11 +257,8 @@ fn host_of(target: &str) -> Result<String> {
 fn public_addresses(records: &[DnsRecord]) -> Vec<IpAddr> {
     records
         .iter()
-        .filter_map(|record| match &record.data {
-            RecordData::A { address } | RecordData::AAAA { address } => address.parse().ok(),
-            _ => None,
-        })
-        .filter(|ip| describe_reserved_ip(ip).is_none())
+        .filter_map(|record| record.data.ip())
+        .filter(|ip| !crate::net::is_reserved_ip(*ip))
         .collect()
 }
 
@@ -518,7 +515,7 @@ mod tests {
             name: "x.test".into(),
             record_type: RecordType::A,
             ttl: 60,
-            data: RecordData::A {
+            data: crate::dns::RecordData::A {
                 address: address.into(),
             },
         };

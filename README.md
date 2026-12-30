@@ -1141,7 +1141,7 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `SEER_API_KEY` | Bearer token. seer-api: required for all non-`/health` requests. seer-server: the keyed tier's key (at least 16 characters), and required to start unless `[server] public = true` | — |
 | `SEER_ALLOWED_HOSTS` | Comma-separated `Host:` values (`host:*` matches any port) the API also answers without `SEER_API_KEY`. Without a key only a loopback `Host` (`localhost`, `127.0.0.0/8`, `[::1]`) is served otherwise — any other gets a 421, which stops DNS-rebinding pages. Ignored with a key; `/mcp` uses `SEER_MCP_ALLOWED_HOSTS` instead when that is set | — |
 | `SEER_CORS_ORIGINS` | Comma-separated CORS origins for the REST API. Unset: no CORS headers, and without `SEER_API_KEY` a request from a non-loopback `Origin` is refused (403) | — |
-| `SEER_DOCS_ENABLED` | Expose `/docs`, `/redoc`, `/openapi.json` | `false` |
+| `SEER_DOCS_ENABLED` | Expose `/docs`, `/redoc`, `/openapi.json`. This and the other on/off switches below take `1`, `true`, `yes` or `on` | `false` |
 | `SEER_METRICS_ENABLED` | Expose `/metrics` to non-loopback clients | `false` |
 | `SEER_RATE_LIMIT` | Per-client limit for the MCP endpoint (`POST /mcp`) as `<count>/<period>`; `;`-separated limits are all enforced. REST routes keep their own fixed limits | `30/minute` |
 | `SEER_RATE_LIMIT_STORAGE` | Rate-limit storage URI (e.g. `redis://host:6379`); blank counts as unset | `memory://` |

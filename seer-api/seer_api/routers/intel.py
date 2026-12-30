@@ -21,6 +21,7 @@ from fastapi import APIRouter, Query, Request, Response
 
 import seer
 from seer_api._contract import (
+    AUDIT_CHECKS_MAX_LENGTH,
     BULK_LIMIT,
     HEAVY_LIMIT,
     LIGHT_LIMIT,
@@ -266,7 +267,6 @@ async def headers(request: Request, domain: Domain):
 
 # Room for every check name several times over; the names themselves are
 # validated by seer-core.
-AUDIT_CHECKS_MAX_LENGTH = 1024
 
 
 def _check_names(value: str | None) -> list[str]:

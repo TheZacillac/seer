@@ -139,6 +139,20 @@ pub enum Tone {
     Muted,
 }
 
+/// Core's emphasis bands (grades, severities, expiry) in TUI tones, so the
+/// TUI colors them the way the human output does.
+impl From<seer_core::output::Emphasis> for Tone {
+    fn from(emphasis: seer_core::output::Emphasis) -> Self {
+        use seer_core::output::Emphasis;
+        match emphasis {
+            Emphasis::Good => Tone::Ok,
+            Emphasis::Neutral => Tone::Info,
+            Emphasis::Caution => Tone::Warn,
+            Emphasis::Bad => Tone::Fail,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

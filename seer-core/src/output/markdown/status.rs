@@ -147,7 +147,7 @@ impl MarkdownFormatter {
                     i,
                     MdSafe(&cert.subject),
                     MdSafe(&cert.issuer),
-                    cert.valid_until.strftime("%Y-%m-%d"),
+                    crate::dates::ymd(cert.valid_until),
                     key_info
                 ));
             }

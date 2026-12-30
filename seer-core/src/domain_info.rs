@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::contract::EXPIRING_SOON_DAYS;
 use crate::dates::days_until;
 use crate::lookup::LookupResult;
 use crate::rdap::RdapResponse;
@@ -38,12 +39,6 @@ impl std::fmt::Display for DomainInfoSource {
     }
 }
 
-/// Number of days before expiration at which a domain is flagged as
-/// "expiring soon" by [`ExpiryStatus`]. Mirrors common registrar grace
-/// windows and the watchlist's near-expiry alerting. The public docs of
-/// [`ExpiryStatus::ExpiringSoon`] state the value; keep them in step.
-const EXPIRING_SOON_DAYS: i64 = 30;
-
 /// A coarse lifecycle band for a domain's registration, derived from its
 /// expiration date and EPP status codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +46,8 @@ const EXPIRING_SOON_DAYS: i64 = 30;
 pub enum ExpiryStatus {
     /// Registered and not near expiry.
     Active,
-    /// Within 30 days of the expiration date.
+    /// Fewer than [`crate::contract::EXPIRING_SOON_DAYS`] (30) days before
+    /// the expiration date.
     ExpiringSoon,
     /// Past the expiration date (may still be recoverable — see `Redemption`).
     Expired,
@@ -163,7 +159,7 @@ fn derive_expiry_status(
     let days = days_until_expiration?;
     Some(if days < 0 {
         ExpiryStatus::Expired
-    } else if days <= EXPIRING_SOON_DAYS {
+    } else if days < EXPIRING_SOON_DAYS {
         ExpiryStatus::ExpiringSoon
     } else {
         ExpiryStatus::Active
@@ -868,8 +864,13 @@ mod tests {
             Some(ExpiryStatus::Active)
         );
         assert_eq!(
-            derive_expiry_status(Some(30), &[]),
+            derive_expiry_status(Some(29), &[]),
             Some(ExpiryStatus::ExpiringSoon)
+        );
+        assert_eq!(
+            derive_expiry_status(Some(30), &[]),
+            Some(ExpiryStatus::Active),
+            "30 days left is past the shared expiring-soon edge"
         );
         assert_eq!(
             derive_expiry_status(Some(0), &[]),

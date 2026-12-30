@@ -32,7 +32,7 @@ use std::net::Ipv4Addr;
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
-use crate::dns::{DnsResolver, RecordData, RecordType};
+use crate::dns::{DnsResolver, RecordType};
 use crate::error::Result;
 use crate::validation::normalize_domain;
 
@@ -259,9 +259,9 @@ fn query_name(list: &Blocklist, target: &BlocklistTarget) -> Option<String> {
 fn ipv4_addresses(records: &[crate::dns::DnsRecord]) -> Vec<Ipv4Addr> {
     records
         .iter()
-        .filter_map(|record| match &record.data {
-            RecordData::A { address } => address.parse().ok(),
-            _ => None,
+        .filter_map(|record| match record.data.ip()? {
+            std::net::IpAddr::V4(ip) => Some(ip),
+            std::net::IpAddr::V6(_) => None,
         })
         .collect()
 }
@@ -312,23 +312,8 @@ async fn collect_targets(
     }
     match mx {
         Ok(records) => {
-            let mut hosts: Vec<(u16, String)> = records
-                .iter()
-                .filter_map(|record| match &record.data {
-                    RecordData::MX {
-                        preference,
-                        exchange,
-                    } => Some((
-                        *preference,
-                        exchange.trim_end_matches('.').to_ascii_lowercase(),
-                    )),
-                    _ => None,
-                })
-                .filter(|(_, host)| !host.is_empty())
-                .collect();
-            hosts.sort();
-            hosts.dedup_by(|a, b| a.1 == b.1);
-            let lookups = hosts.iter().take(MAX_MX_HOSTS).map(|(_, host)| async move {
+            let hosts = crate::routing::role_hosts(&records);
+            let lookups = hosts.iter().take(MAX_MX_HOSTS).map(|host| async move {
                 (
                     host,
                     resolver.resolve(host, RecordType::A, nameserver).await,

@@ -1,9 +1,9 @@
 //! What the home page loads (`web.content`): scripts from another site
 //! with no Subresource Integrity hash, and `http://` resources on the
-//! HTTPS page (mixed content). One GET of `https://<host>/`, body capped
-//! by the fetcher; the markup is scanned with patterns, not parsed, so
-//! the check reads only `<script src>`, `<link href>` and the embedding
-//! tags' `src`.
+//! HTTPS page (mixed content). It reads the one GET of `https://<host>/`
+//! it shares with `web.headers` (body capped by the fetcher); the markup
+//! is scanned with patterns, not parsed, so the check reads only
+//! `<script src>`, `<link href>` and the embedding tags' `src`.
 //!
 //! A failed connection is the `web.headers` check's finding, so here it is
 //! not applicable; any other failure is incomplete. A page that is not
@@ -12,9 +12,9 @@
 use futures::future::BoxFuture;
 use reqwest::Url;
 
-use super::{AuditContext, CheckOutput, CheckSpec};
+use super::{listed, AuditContext, CheckOutput, CheckSpec, HomePage};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::http::{FetchedResponse, SendError};
+use crate::http::SendError;
 use crate::psl::registrable_domain;
 
 const W: Category = Category::Web;
@@ -42,35 +42,27 @@ static_regex! {
 }
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
-    Box::pin(async move {
-        let fetched = ctx
-            .auditor
-            .fetcher()
-            .get_traced(&format!("https://{}/", ctx.host))
-            .await
-            .result;
-        output(ctx.domain, ctx.host, fetched)
-    })
+    Box::pin(async move { output(ctx.domain, ctx.host, ctx.home_page().await) })
 }
 
 /// Maps the fetch's outcome to the run. Pure.
-fn output(domain: &str, host: &str, fetched: Result<FetchedResponse, SendError>) -> CheckOutput {
+fn output(domain: &str, host: &str, fetched: &HomePage) -> CheckOutput {
     let mut out = CheckOutput::default();
     match fetched {
-        Ok(page) => {
-            let html = page
-                .head
+        Ok((head, body)) => {
+            let html = head
                 .header("content-type")
                 .is_some_and(|t| t.to_ascii_lowercase().contains("html"));
-            match Url::parse(&page.head.final_url) {
-                Ok(url) if html && url.scheme() == "https" => {
-                    out.ran(CHECK, W, assess(domain, host, &url, &page.body));
+            match (Url::parse(&head.final_url), body) {
+                (Ok(url), Ok(body)) if html && url.scheme() == "https" => {
+                    out.ran(CHECK, W, assess(domain, host, &url, body));
                 }
+                (Ok(url), Err(e)) if html && url.scheme() == "https" => out.failed(CHECK, W, e),
                 _ => out.not_applicable(CHECK, W, "the home page is not an HTML page over HTTPS"),
             }
         }
         Err(SendError::Connect(_)) => out.not_applicable(CHECK, W, "no HTTPS listener"),
-        Err(SendError::Other(e)) => out.failed(CHECK, W, &e),
+        Err(SendError::Other(e)) => out.failed(CHECK, W, e),
     }
     out
 }
@@ -123,20 +115,6 @@ fn resources(body: &str) -> Vec<Resource> {
         .collect()
 }
 
-/// `first, second, third, +N more`.
-fn listed(urls: &[String]) -> String {
-    let mut out = urls
-        .iter()
-        .take(MAX_LISTED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if urls.len() > MAX_LISTED {
-        out.push_str(&format!(", +{} more", urls.len() - MAX_LISTED));
-    }
-    out
-}
-
 /// Mixed content and third-party scripts without SRI. Both Low: browsers
 /// block or upgrade most mixed content today, and SRI only helps for files
 /// that do not change, but each is a way for someone else to change what
@@ -174,7 +152,7 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
                 "web.content.mixed",
                 "HTTPS page loads resources over plain HTTP",
             )
-            .evidence(listed(&mixed))
+            .evidence(listed(&mixed, MAX_LISTED, ", "))
             .fix("Load every resource over https:// (or add CSP upgrade-insecure-requests)."),
         );
     }
@@ -184,7 +162,7 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
                 "web.content.no-sri",
                 "Scripts or stylesheets from another site have no integrity hash",
             )
-            .evidence(listed(&unpinned))
+            .evidence(listed(&unpinned, MAX_LISTED, ", "))
             .fix("Add integrity=\"sha384-…\" and crossorigin to fixed third-party files, or host them yourself; whoever controls that site controls this page."),
         );
     }
@@ -246,21 +224,21 @@ mod tests {
     #[test]
     fn only_an_html_page_over_https_is_graded() {
         let fetched = |url: &str, content_type: &str| {
-            Ok(FetchedResponse {
-                head: ResponseHead {
+            Ok((
+                ResponseHead {
                     final_url: url.to_string(),
                     status: 200,
                     headers: vec![("content-type".into(), content_type.into())],
                     redirects: 0,
                 },
-                body: r#"<img src="http://x.test/a.png">"#.to_string(),
-            })
+                Ok(r#"<img src="http://x.test/a.png">"#.to_string()),
+            ))
         };
         let status = |out: CheckOutput| out.runs[0].status.clone();
         let out = output(
             "example.com",
             "example.com",
-            fetched("https://example.com/", "text/html; charset=utf-8"),
+            &fetched("https://example.com/", "text/html; charset=utf-8"),
         );
         assert_eq!(out.runs[0].status, CheckStatus::Ran);
         assert_eq!(ids(&out.findings), ["web.content.mixed"]);
@@ -272,7 +250,7 @@ mod tests {
                 status(output(
                     "example.com",
                     "example.com",
-                    fetched(url, content_type)
+                    &fetched(url, content_type)
                 )),
                 CheckStatus::NotApplicable { .. }
             ));

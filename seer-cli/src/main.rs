@@ -19,6 +19,7 @@ use clap_complete::{generate, Shell};
 use payload::Payload;
 use query::Query;
 use seer_core::colors::CatppuccinExt;
+use seer_core::contract::EXPIRING_SOON_DAYS;
 use seer_core::output::OutputFormat;
 use utils::machine_error;
 
@@ -1252,10 +1253,10 @@ fn exit_code(payload: &Payload) -> i32 {
             s.http_status.is_none_or(|code| !(200..300).contains(&code))
                 || s.certificate
                     .as_ref()
-                    .is_some_and(|c| !c.is_valid || c.days_until_expiry < 30)
+                    .is_some_and(|c| !c.is_valid || c.days_until_expiry < EXPIRING_SOON_DAYS)
                 || s.domain_expiration
                     .as_ref()
-                    .is_some_and(|d| d.days_until_expiry < 30)
+                    .is_some_and(|d| d.days_until_expiry < EXPIRING_SOON_DAYS)
         }
         Payload::Avail(a) => !a.available,
         // Core's vocabulary is signed | unsigned | partial | misconfigured —

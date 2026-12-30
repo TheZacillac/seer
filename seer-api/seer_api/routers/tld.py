@@ -12,7 +12,7 @@ a clear 400 instead of returning an all-``None`` payload.
 from fastapi import APIRouter, HTTPException, Path, Request
 
 import seer
-from seer_api._contract import LIGHT_LIMIT, STANDARD_LIMIT, TLD_TOKEN_RE
+from seer_api._contract import LIGHT_LIMIT, STANDARD_LIMIT, TLD_MAX_LENGTH, TLD_TOKEN_RE
 from seer_api._run import run_seer
 from seer_api.errors import as_http
 from seer_api.limiting import limiter
@@ -32,7 +32,7 @@ async def tld_list(request: Request):
 @limiter.limit(LIGHT_LIMIT)
 async def tld_info(
     request: Request,
-    tld: str = Path(..., min_length=1, max_length=64),
+    tld: str = Path(..., min_length=1, max_length=TLD_MAX_LENGTH),
 ):
     """Look up WHOIS server, RDAP endpoint, registry URL, and type for a TLD."""
     if not TLD_TOKEN_RE.fullmatch(tld):

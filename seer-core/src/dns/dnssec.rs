@@ -1047,7 +1047,7 @@ fn nsec_is_walkable(qname: &Name, authority: &[Record]) -> bool {
 /// The ASCII owner name of a DNS record: lowercase, no trailing root dot.
 /// `to_ascii`, not `to_string` — `Display` decodes `xn--` labels to Unicode.
 fn normalize_owner(name: &Name) -> String {
-    name.to_ascii().trim_end_matches('.').to_ascii_lowercase()
+    crate::dns::dns_name_key(&name.to_ascii())
 }
 
 /// True when `owner` is `name` itself or one of its ancestors (label-wise).

@@ -15,7 +15,7 @@ from slowapi.errors import RateLimitExceeded
 from starlette.routing import Route
 
 from . import __version__
-from ._env import env_int, rate_limit_storage_uri
+from ._env import env_bool, env_int, rate_limit_storage_uri
 from .guards import _api_key, _csv_env, _is_loopback_host, auth_middleware
 from .limiting import limiter
 from .mcp.server import mcp as mcp_server
@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 # can't change at runtime. `SEER_API_KEY`, by contrast, is consulted on
 # every request via `auth_middleware` so tests and rotating-secret deploys
 # don't need an import reload to pick up changes.
-DOCS_ENABLED = os.environ.get("SEER_DOCS_ENABLED", "").lower() in ("1", "true", "yes")
+DOCS_ENABLED = env_bool("SEER_DOCS_ENABLED")
 _AUTH_EXEMPT_PATHS: frozenset[str] = (
     frozenset({"/health", "/docs", "/openapi.json", "/redoc"})
     if DOCS_ENABLED
@@ -446,8 +446,7 @@ async def get_metrics(request: Request):
     TCP peer. Rate-limited independently of the auth gate to prevent
     trivial stats-scraping amplification (H12, M9).
     """
-    metrics_enabled = os.environ.get("SEER_METRICS_ENABLED", "").lower() in ("1", "true", "yes")
-    if not metrics_enabled:
+    if not env_bool("SEER_METRICS_ENABLED"):
         peer = request.client.host if request.client else ""
         if peer not in ("127.0.0.1", "::1"):
             from fastapi import HTTPException
@@ -470,7 +469,7 @@ def run():
     # readable RuntimeError the other tunables do (issue #50), not an opaque
     # ValueError traceback out of the entry point.
     port = env_int("SEER_PORT", 8000, min_value=1)
-    reload = os.environ.get("SEER_RELOAD", "false").lower() in ("true", "1", "yes")
+    reload = env_bool("SEER_RELOAD")
 
     uvicorn.run(
         "seer_api.main:app",

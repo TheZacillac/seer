@@ -97,7 +97,7 @@ use tracing::{debug, instrument};
 use super::resolver::{apply_standard_opts, build_recursive_resolver, fqdn, single_server_config};
 use super::seams::Seams;
 use super::transport::{is_local_no_route, partition_reserved, Transport};
-use super::DEFAULT_DNS_TIMEOUT;
+use super::{dns_name_key, DEFAULT_DNS_TIMEOUT};
 use crate::error::{Result, SeerError};
 use crate::rdap::RdapClient;
 use crate::validation::normalize_domain;
@@ -367,7 +367,7 @@ impl DnsNameservers {
     /// Compares `whois` (any case, trailing dots allowed) with the
     /// `delegated` set.
     pub fn compare(whois: &[String], delegated: Vec<String>) -> Self {
-        let norm = |n: &String| n.trim_end_matches('.').to_ascii_lowercase();
+        let norm = |n: &String| dns_name_key(n);
         let whois: BTreeSet<String> = whois.iter().map(norm).collect();
         let delegated: BTreeSet<String> = delegated.iter().map(norm).collect();
         let missing_from_whois: Vec<String> = delegated.difference(&whois).cloned().collect();
@@ -923,7 +923,7 @@ impl DelegationChecker {
             .await
             .unwrap_or_else(|_| Err("timed out".to_string()));
         let delegated: BTreeSet<String> = match registry {
-            Ok(ns) if !ns.is_empty() => ns.iter().map(|n| normalize_ns_name(n)).collect(),
+            Ok(ns) if !ns.is_empty() => ns.iter().map(|n| dns_name_key(n)).collect(),
             Ok(_) => {
                 return Err(SeerError::DnsError(format!(
                     "{unanswered}; the registry's RDAP record lists no nameservers either"
@@ -1290,7 +1290,7 @@ fn classify_net_error(err: NetError, domain: &str) -> DirectNs {
                 soa_zone: no_records
                     .soa
                     .as_ref()
-                    .map(|soa| normalize_ns_name(&soa.name.to_ascii()))
+                    .map(|soa| dns_name_key(&soa.name.to_ascii()))
                     .or_else(|| soa_zone_in(authorities)),
             }
         }
@@ -1329,12 +1329,6 @@ fn parent_zone_of(domain: &str) -> String {
         .unwrap_or_else(|| domain.to_string())
 }
 
-/// Normalizes an NS host name for set comparison: lowercase, trailing dot
-/// stripped.
-fn normalize_ns_name(name: &str) -> String {
-    name.trim_end_matches('.').to_ascii_lowercase()
-}
-
 /// Extracts the normalized NS target names owned by `owner` from a record
 /// slice (answer or authority section). Records for other owners — e.g. the
 /// parent zone's own SOA in a NODATA response — are ignored.
@@ -1346,15 +1340,15 @@ fn normalize_ns_name(name: &str) -> String {
 /// an empty delegation ("not delegated"), and IDN TLDs hard-errored on an
 /// empty parent NS set.
 fn ns_targets_for(records: &[Record], owner: &str) -> Vec<String> {
-    let owner = normalize_ns_name(owner);
+    let owner = dns_name_key(owner);
     records
         .iter()
         .filter_map(|record| {
-            if normalize_ns_name(&record.name.to_ascii()) != owner {
+            if dns_name_key(&record.name.to_ascii()) != owner {
                 return None;
             }
             match &record.data {
-                HickoryRData::NS(ns) => Some(normalize_ns_name(&ns.0.to_ascii())),
+                HickoryRData::NS(ns) => Some(dns_name_key(&ns.0.to_ascii())),
                 _ => None,
             }
         })
@@ -1367,7 +1361,7 @@ fn soa_zone_in(records: &[Record]) -> Option<String> {
     records
         .iter()
         .find(|record| matches!(record.data, HickoryRData::SOA(_)))
-        .map(|record| normalize_ns_name(&record.name.to_ascii()))
+        .map(|record| dns_name_key(&record.name.to_ascii()))
 }
 
 /// What one parent-zone server's reply says about `domain`'s delegation.
@@ -1512,8 +1506,8 @@ mod tests {
 
     #[test]
     fn ns_name_normalization_is_case_and_dot_insensitive() {
-        assert_eq!(normalize_ns_name("NS1.Example.COM."), "ns1.example.com");
-        assert_eq!(normalize_ns_name("ns1.example.com"), "ns1.example.com");
+        assert_eq!(dns_name_key("NS1.Example.COM."), "ns1.example.com");
+        assert_eq!(dns_name_key("ns1.example.com"), "ns1.example.com");
     }
 
     #[test]

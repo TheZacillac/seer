@@ -109,7 +109,7 @@ impl MarkdownFormatter {
                     diff.new.len(),
                     diff.resolved.len(),
                     diff.unchanged,
-                    diff.recorded_at.strftime("%Y-%m-%d")
+                    crate::dates::ymd(diff.recorded_at)
                 ),
             );
             for (label, keys) in [("New", &diff.new), ("Resolved", &diff.resolved)] {

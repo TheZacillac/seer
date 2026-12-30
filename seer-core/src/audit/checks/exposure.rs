@@ -17,9 +17,9 @@ use std::net::IpAddr;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 
-use super::{AuditContext, CheckOutput, CheckSpec};
+use super::{listed, AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::dns::{RecordData, RecordType};
+use crate::dns::RecordType;
 use crate::error::SeerError;
 use crate::net::is_reserved_ip;
 
@@ -86,12 +86,7 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
         let mut addresses = Vec::new();
         for record_type in [RecordType::A, RecordType::AAAA] {
             match ctx.auditor.dns.resolve(ctx.host, record_type, None).await {
-                Ok(records) => addresses.extend(records.into_iter().filter_map(|r| match r.data {
-                    RecordData::A { address } | RecordData::AAAA { address } => {
-                        address.parse::<IpAddr>().ok()
-                    }
-                    _ => None,
-                })),
+                Ok(records) => addresses.extend(records.iter().filter_map(|r| r.data.ip())),
                 Err(e) => {
                     out.failed(CHECK, W, &e);
                     return out;
@@ -149,20 +144,6 @@ fn is_cve_id(id: &str) -> bool {
         && parts.next().is_none()
 }
 
-/// `a, b, c, +N more`.
-fn listed(items: &[String]) -> String {
-    let mut out = items
-        .iter()
-        .take(MAX_LISTED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if items.len() > MAX_LISTED {
-        out.push_str(&format!(", +{} more", items.len() - MAX_LISTED));
-    }
-    out
-}
-
 /// Maps the addresses' records to findings. Pure.
 pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Finding> {
     let mut risky = Vec::new();
@@ -188,7 +169,10 @@ pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Findin
                 Severity::Medium,
                 "A remote-access, database or management port is open to the Internet",
             )
-            .evidence(format!("{} (Shodan InternetDB)", listed(&risky)))
+            .evidence(format!(
+                "{} (Shodan InternetDB)",
+                listed(&risky, MAX_LISTED, ", ")
+            ))
             .fix("Close the port at the firewall, or allow only known addresses or a VPN."),
         );
     }
@@ -200,7 +184,7 @@ pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Findin
                 Severity::Medium,
                 "Shodan lists known vulnerabilities for this host's software (unverified)",
             )
-            .evidence(format!("{} (from version banners)", listed(&cves)))
+            .evidence(format!("{} (from version banners)", listed(&cves, MAX_LISTED, ", ")))
             .fix("Check the versions running and patch; banners can be stale or wrong, so confirm before acting."),
         );
     }
@@ -211,7 +195,10 @@ pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Findin
                 Severity::Info,
                 "Other ports are open besides 80 and 443",
             )
-            .evidence(format!("{} (Shodan InternetDB)", listed(&other))),
+            .evidence(format!(
+                "{} (Shodan InternetDB)",
+                listed(&other, MAX_LISTED, ", ")
+            )),
         );
     }
     out

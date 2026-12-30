@@ -7,7 +7,7 @@
 
 use futures::future::BoxFuture;
 
-use super::{AuditContext, CheckOutput, CheckSpec};
+use super::{listed, AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::caa::IssuerCaaMatch;
 use crate::ssl::{CertWarningKind, SslReport};
@@ -65,20 +65,6 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 /// SANs listed in name-mismatch evidence before the rest are counted.
 const MAX_LISTED_SANS: usize = 5;
 
-/// The first [`MAX_LISTED_SANS`] SANs, then `+N more`.
-fn san_summary(sans: &[String]) -> String {
-    let mut out = sans
-        .iter()
-        .take(MAX_LISTED_SANS)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    if sans.len() > MAX_LISTED_SANS {
-        out.push_str(&format!(", +{} more", sans.len() - MAX_LISTED_SANS));
-    }
-    out
-}
-
 /// Maps an SSL report to the certificate and CAA runs. Pure.
 pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
     let mut out = CheckOutput::default();
@@ -104,7 +90,7 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
                 Severity::Critical,
                 "Certificate does not match the host name",
             )
-            .evidence(san_summary(&r.san_names))
+            .evidence(listed(&r.san_names, MAX_LISTED_SANS, ", "))
             .fix("Issue a certificate whose SANs include this host."),
             CertWarningKind::SelfSigned => new(
                 "tls.cert.self-signed",
@@ -163,7 +149,7 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
             .evidence(format!("{} day(s) left", r.days_until_expiry))
             .fix("Renew now and check that automated renewal works."),
         );
-    } else if (14..30).contains(&r.days_until_expiry) {
+    } else if (14..crate::contract::EXPIRING_SOON_DAYS).contains(&r.days_until_expiry) {
         cert.push(
             new(
                 "tls.cert.expiring-30d",

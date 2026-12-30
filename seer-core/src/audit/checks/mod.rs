@@ -29,7 +29,9 @@ use futures::future::BoxFuture;
 
 use super::finding::{Category, CheckRun, CheckStatus, Finding};
 use super::Auditor;
+use crate::dns::{DnsRecord, RecordType};
 use crate::error::{Result, SeerError};
+use crate::http::{ResponseHead, SendError};
 use crate::posture::{lookup_email_posture, EmailPosture};
 use tokio::sync::OnceCell;
 
@@ -44,7 +46,16 @@ pub(crate) struct AuditContext<'a> {
     /// reads it (email, SMTP). Filled by the first caller; the others wait
     /// for that lookup rather than sending their own.
     posture: OnceCell<Result<EmailPosture>>,
+    /// `https://<host>/`, fetched once for `web.headers` (the head) and
+    /// `web.content` (the page), the same way as `posture`.
+    home: OnceCell<HomePage>,
+    /// A random name under the domain and its A lookup, asked once for
+    /// `dns.wildcard` and `dns.guess`.
+    wildcard: OnceCell<(String, Result<Vec<DnsRecord>>)>,
 }
+
+/// The home page fetch: its head, with the body read's own outcome.
+pub(crate) type HomePage = std::result::Result<(ResponseHead, Result<String>), SendError>;
 
 impl<'a> AuditContext<'a> {
     pub fn new(auditor: &'a Auditor, domain: &'a str, host: &'a str) -> Self {
@@ -53,6 +64,8 @@ impl<'a> AuditContext<'a> {
             domain,
             host,
             posture: OnceCell::new(),
+            home: OnceCell::new(),
+            wildcard: OnceCell::new(),
         }
     }
 
@@ -64,6 +77,46 @@ impl<'a> AuditContext<'a> {
             .get_or_init(|| lookup_email_posture(&self.auditor.dns, self.domain, None))
             .await
     }
+
+    /// The A lookup of a random name under the domain, with that name, asked
+    /// on first use (see `posture`): a non-empty answer is a wildcard.
+    pub async fn wildcard_probe(&self) -> &(String, Result<Vec<DnsRecord>>) {
+        self.wildcard
+            .get_or_init(|| async {
+                let probe = format!("{}.{}", crate::dns::random_probe_label(), self.domain);
+                let records = self.auditor.dns.resolve(&probe, RecordType::A, None).await;
+                (probe, records)
+            })
+            .await
+    }
+
+    /// `https://<host>/`, fetched on first use (see `posture`).
+    pub async fn home_page(&self) -> &HomePage {
+        self.home
+            .get_or_init(|| async {
+                self.auditor
+                    .fetcher()
+                    .get_page_traced(&format!("https://{}/", self.host))
+                    .await
+                    .result
+            })
+            .await
+    }
+}
+
+/// The first `max` of `items` joined by `sep`, then `+N more` for the rest:
+/// a long list in a finding's evidence.
+pub(super) fn listed(items: &[String], max: usize, sep: &str) -> String {
+    let mut out = items
+        .iter()
+        .take(max)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(sep);
+    if items.len() > max {
+        out.push_str(&format!("{sep}+{} more", items.len() - max));
+    }
+    out
 }
 
 /// Runs and findings produced by one adapter.
@@ -370,6 +423,13 @@ pub(crate) async fn run_specs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_counts_what_it_leaves_out() {
+        let items: Vec<String> = ["a", "b", "c"].map(String::from).into();
+        assert_eq!(listed(&items, 3, ", "), "a, b, c");
+        assert_eq!(listed(&items, 2, "; "), "a; b; +1 more");
+    }
 
     fn instant<'a>(_: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
         Box::pin(async {

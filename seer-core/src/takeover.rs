@@ -405,7 +405,7 @@ impl TakeoverReport {
 
 /// Returns the provider whose CNAME suffix matches `cname`, or `None`.
 pub(crate) fn match_provider(cname: &str) -> Option<&'static ProviderFingerprint> {
-    let c = cname.trim_end_matches('.').to_ascii_lowercase();
+    let c = crate::dns::dns_name_key(cname);
     PROVIDERS.iter().find(|p| {
         p.cname_suffixes.iter().any(|suffix| c.ends_with(suffix))
             || p.cname_infixes
@@ -605,7 +605,7 @@ fn finding_from_probe(
         .ok()
         .as_ref()
         .and_then(crate::net::url_host)
-        .map(|h| h.trim_end_matches('.').to_ascii_lowercase());
+        .map(|h| crate::dns::dns_name_key(&h));
     let same_host = final_host.as_deref() == Some(host.trim_end_matches('.'));
     if !same_host {
         return TakeoverFinding {

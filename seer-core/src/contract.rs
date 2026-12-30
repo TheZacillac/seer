@@ -38,6 +38,11 @@ const _: () = assert!(CONCURRENCY_DEFAULT >= 1 && CONCURRENCY_DEFAULT <= CONCURR
 /// files and has a higher limit of its own.
 pub const BULK_DOMAINS_MAX: usize = 100;
 
+/// A certificate or registration with fewer than this many days left is
+/// "expiring soon": the one edge `ssl`, `info`, `status`, `portfolio`, the
+/// watchlist, the audit and every renderer use.
+pub const EXPIRING_SOON_DAYS: i64 = 30;
+
 /// Heavy lookups (an audit, a trace, a Certificate Transparency search) one
 /// server process runs at once, so they cannot take every slot from
 /// ordinary ones.

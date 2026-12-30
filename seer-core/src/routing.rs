@@ -394,8 +394,8 @@ impl RoutingChecker {
                 ));
             }
             for records in [a, aaaa].into_iter().flatten() {
-                for ip in record_addresses(&records) {
-                    if crate::validation::describe_reserved_ip(&ip).is_none() {
+                for ip in records.iter().filter_map(|r| r.data.ip()) {
+                    if !crate::net::is_reserved_ip(ip) {
                         out.push((ip, host.clone()));
                     }
                 }
@@ -476,7 +476,8 @@ struct Found {
 }
 
 /// The MX or NS target hosts of `records`: lowercase, no trailing dot, MX
-/// in preference order. A null MX (`.`) names no host.
+/// in preference order, each host once (at its best preference). A null MX
+/// (`.`) names no host.
 pub(crate) fn role_hosts(records: &[DnsRecord]) -> Vec<String> {
     let mut hosts: Vec<(u16, String)> = records
         .iter()
@@ -488,21 +489,14 @@ pub(crate) fn role_hosts(records: &[DnsRecord]) -> Vec<String> {
             RecordData::NS { nameserver } => Some((0, nameserver)),
             _ => None,
         })
-        .map(|(order, host)| (order, host.trim_end_matches('.').to_ascii_lowercase()))
+        .map(|(order, host)| (order, crate::dns::dns_name_key(host)))
         .filter(|(_, host)| !host.is_empty())
         .collect();
     hosts.sort();
-    hosts.dedup_by(|a, b| a.1 == b.1);
-    hosts.into_iter().map(|(_, host)| host).collect()
-}
-
-fn record_addresses(records: &[DnsRecord]) -> Vec<IpAddr> {
-    records
-        .iter()
-        .filter_map(|record| match &record.data {
-            RecordData::A { address } | RecordData::AAAA { address } => address.parse().ok(),
-            _ => None,
-        })
+    let mut seen = std::collections::HashSet::new();
+    hosts
+        .into_iter()
+        .filter_map(|(_, host)| seen.insert(host.clone()).then_some(host))
         .collect()
 }
 
@@ -604,6 +598,27 @@ mod tests {
     use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
     use wiremock::matchers::{method, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Regression: hosts were deduped only when adjacent after the sort, so
+    /// a host listed at two preferences was kept twice.
+    #[test]
+    fn role_hosts_lists_each_host_once_at_its_best_preference() {
+        let mx = |preference: u16, exchange: &str| DnsRecord {
+            name: "example.test".into(),
+            record_type: RecordType::MX,
+            ttl: 60,
+            data: RecordData::MX {
+                preference,
+                exchange: exchange.into(),
+            },
+        };
+        let records = [
+            mx(20, "a.mx.test."),
+            mx(10, "B.mx.test."),
+            mx(30, "b.mx.test"),
+        ];
+        assert_eq!(role_hosts(&records), ["b.mx.test", "a.mx.test"]);
+    }
 
     #[test]
     fn origin_query_names_reverse_the_address() {

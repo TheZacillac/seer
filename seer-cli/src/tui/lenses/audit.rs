@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Row;
 use seer_core::audit::{CategoryState, CheckStatus, Finding, Severity};
 use seer_core::grade::Letter;
-use seer_core::output::sanitize_line;
+use seer_core::output::{letter_emphasis, sanitize_line, severity_emphasis};
 
 use crate::tui::action::LensData;
 use crate::tui::theme::{Theme, Tone};
@@ -23,21 +23,13 @@ use crate::tui::widgets::{dot, gauge};
 /// Columns of the grade gauge.
 const GAUGE: u16 = 30;
 
-/// Letter band → tone: A/A+ pass, B/C partial, D and below fail.
+/// Letter band → tone, core's band ([`letter_emphasis`]).
 fn letter_tone(letter: Letter) -> Tone {
-    match letter.base() {
-        Letter::A => Tone::Ok,
-        Letter::B | Letter::C => Tone::Warn,
-        _ => Tone::Fail,
-    }
+    letter_emphasis(letter).into()
 }
 
 fn severity_tone(severity: Severity) -> Tone {
-    match severity {
-        Severity::Critical | Severity::High => Tone::Fail,
-        Severity::Medium | Severity::Low => Tone::Warn,
-        Severity::Info => Tone::Info,
-    }
+    severity_emphasis(severity).into()
 }
 
 /// The selected finding's detail, in reading order: what, how bad, where,

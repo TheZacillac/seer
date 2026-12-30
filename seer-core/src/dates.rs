@@ -107,6 +107,11 @@ pub(crate) fn days_until(when: Timestamp, now: Timestamp) -> i64 {
     }
 }
 
+/// `YYYY-MM-DD`, the one date form Seer prints.
+pub fn ymd(date: Timestamp) -> String {
+    date.strftime("%Y-%m-%d").to_string()
+}
+
 /// A UTC instant from calendar fields, for fixtures.
 #[cfg(test)]
 pub(crate) fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {

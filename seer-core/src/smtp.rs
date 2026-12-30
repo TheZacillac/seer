@@ -160,7 +160,7 @@ impl MtaStsFile {
             match key.trim().to_ascii_lowercase().as_str() {
                 "version" => version = value == "STSv1",
                 "mode" => mode = Some(value.to_ascii_lowercase()),
-                "mx" => mx.push(value.trim_end_matches('.').to_ascii_lowercase()),
+                "mx" => mx.push(crate::dns::dns_name_key(value)),
                 "max_age" => max_age = value.parse().ok(),
                 _ => {}
             }
@@ -172,7 +172,7 @@ impl MtaStsFile {
     /// Whether the policy names `host`: an exact name, or `*.example.com`
     /// for exactly one label in front (RFC 8461 §4.1).
     pub fn names(&self, host: &str) -> bool {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let host = crate::dns::dns_name_key(host);
         self.mx
             .iter()
             .any(|pattern| match pattern.strip_prefix("*.") {

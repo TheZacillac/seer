@@ -3,18 +3,19 @@ use ratatui::layout::Constraint;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Row;
-use seer_core::output::sanitize_line;
+use seer_core::output::{expiry_emphasis, sanitize_line, Emphasis};
 
 use crate::tui::action::LensData;
 use crate::tui::theme::Theme;
 use crate::tui::widgets::or_dash;
 use crate::tui::widgets::page::{Block, Page, TableBlock};
 
-/// Red under two weeks left, yellow under a month.
+/// Days left colored as the human output colors them ([`expiry_emphasis`]):
+/// red under the expiring-soon edge, yellow under 90 days.
 fn days_color(theme: &Theme, days: Option<i64>) -> ratatui::style::Color {
-    match days {
-        Some(d) if d < 14 => theme.red,
-        Some(d) if d < 30 => theme.yellow,
+    match days.map(expiry_emphasis) {
+        Some(Emphasis::Bad) => theme.red,
+        Some(Emphasis::Caution) => theme.yellow,
         _ => theme.text,
     }
 }

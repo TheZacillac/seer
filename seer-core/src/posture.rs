@@ -1570,28 +1570,16 @@ fn mail_exchangers(mx: &Result<Vec<crate::dns::DnsRecord>>) -> MailExchangers {
     let Ok(records) = mx else {
         return MailExchangers::Unknown;
     };
-    let mut hosts: Vec<(u16, String)> = records
-        .iter()
-        .filter_map(|r| match &r.data {
-            RecordData::MX {
-                preference,
-                exchange,
-            } => Some((
-                *preference,
-                exchange.trim_end_matches('.').to_ascii_lowercase(),
-            )),
-            _ => None,
-        })
-        .collect();
-    if hosts.is_empty() {
-        return MailExchangers::Absent;
-    }
-    if hosts.iter().any(|(_, h)| h.is_empty()) {
+    let null = records.iter().any(|r| {
+        matches!(&r.data, RecordData::MX { exchange, .. } if exchange.trim_end_matches('.').is_empty())
+    });
+    if null {
         return MailExchangers::Null;
     }
-    hosts.sort();
-    hosts.dedup_by(|a, b| a.1 == b.1);
-    MailExchangers::Hosts(hosts.into_iter().map(|(_, h)| h).collect())
+    match crate::routing::role_hosts(records) {
+        hosts if hosts.is_empty() => MailExchangers::Absent,
+        hosts => MailExchangers::Hosts(hosts),
+    }
 }
 
 /// What one address query for an MX host showed.
@@ -1686,36 +1674,25 @@ fn mx_issue_kind(a: Option<bool>, aaaa: Option<bool>, cname: Option<bool>) -> Op
 /// implicit MX, the domain itself (RFC 5321 §5.1). A null MX (RFC 7505)
 /// accepts no mail, so there is nothing to pin. A failed MX lookup leaves
 /// the hosts unknown: nothing is probed and the sets are marked failed.
-async fn smtp_tlsa_records(
-    dns: Dns<'_>,
-    domain: &str,
-    mx: Result<Vec<crate::dns::DnsRecord>>,
-) -> TlsaSets {
-    let Ok(mx) = mx else {
-        return TlsaSets {
-            sets: Vec::new(),
-            lookup_failed: true,
-            smtp_lookup_failed: true,
-        };
-    };
-    let mut hosts: Vec<String> = Vec::new();
-    for record in &mx {
-        if let RecordData::MX { exchange, .. } = &record.data {
-            let host = exchange.trim_end_matches('.').to_ascii_lowercase();
-            if !hosts.contains(&host) {
-                hosts.push(host);
+async fn smtp_tlsa_records(dns: Dns<'_>, domain: &str, mx: &MailExchangers) -> TlsaSets {
+    let hosts = match mx {
+        MailExchangers::Unknown => {
+            return TlsaSets {
+                sets: Vec::new(),
+                lookup_failed: true,
+                smtp_lookup_failed: true,
             }
         }
-    }
-    if hosts.iter().any(|h| h.is_empty()) {
-        return TlsaSets::default();
-    }
+        MailExchangers::Null => return TlsaSets::default(),
+        MailExchangers::Absent => &[][..],
+        MailExchangers::Hosts(hosts) => hosts.as_slice(),
+    };
 
     let owners: Vec<(String, String)> = if hosts.is_empty() {
         vec![("_25._tcp".to_string(), format!("_25._tcp.{domain}"))]
     } else {
         hosts
-            .into_iter()
+            .iter()
             .take(MAX_MX_HOSTS)
             .map(|host| {
                 let owner = format!("_25._tcp.{host}");
@@ -1790,7 +1767,7 @@ pub async fn lookup_email_posture(
     let (spf, dmarc_discovery, mut tlsa, mx_issues) = tokio::join!(
         Box::pin(assess_spf(dns, &apex_txt)),
         Box::pin(discover_dmarc(dns, &domain, dmarc)),
-        Box::pin(smtp_tlsa_records(dns, &domain, mx)),
+        Box::pin(smtp_tlsa_records(dns, &domain, &mx_state)),
         Box::pin(mx_host_issues(dns, &mx_state)),
     );
     match https_tlsa {

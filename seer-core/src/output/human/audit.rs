@@ -5,24 +5,21 @@ use crate::audit::{
     AuditReport, AuditSummary, Category, CategoryState, CheckStatus, EstateReport, Severity,
 };
 use crate::grade::Letter;
-use crate::output::{audit_cap, audit_gate, check_coverage, score_gain};
+use crate::output::{
+    audit_cap, audit_gate, check_coverage, letter_emphasis, score_gain, severity_emphasis, Emphasis,
+};
 
 impl HumanFormatter {
-    /// A letter colored by band: A/A+ pass, B–C partial, D and below fail.
+    /// A letter colored by its band ([`letter_emphasis`]).
     fn letter(&self, letter: Letter) -> String {
-        match letter.base() {
-            Letter::A => self.success(letter.as_str()),
-            Letter::B | Letter::C => self.warning(letter.as_str()),
-            _ => self.error(letter.as_str()),
-        }
+        self.emphasize(letter.as_str(), letter_emphasis(letter))
     }
 
     fn severity(&self, severity: Severity) -> String {
         let label = severity.as_str().to_ascii_uppercase();
-        match severity {
-            Severity::Critical | Severity::High => self.error(&label),
-            Severity::Medium => self.warning(&label),
-            Severity::Low | Severity::Info => self.dim(&label),
+        match severity_emphasis(severity) {
+            Emphasis::Neutral => self.dim(&label),
+            emphasis => self.emphasize(&label, emphasis),
         }
     }
 
@@ -175,7 +172,7 @@ impl HumanFormatter {
                 diff.new.len(),
                 diff.resolved.len(),
                 diff.unchanged,
-                diff.recorded_at.strftime("%Y-%m-%d")
+                crate::dates::ymd(diff.recorded_at)
             );
             // Counts only: the verdict is the Gate row's, in words. Color
             // here was its sole carrier, lost when piped or under NO_COLOR.

@@ -25,7 +25,7 @@ use crate::dns::{DnsRecord, DnsResolver, RecordData, RecordType};
 use crate::error::Result;
 use crate::routing::{role_hosts, RoutingChecker};
 use crate::takeover::match_provider;
-use crate::validation::{describe_reserved_ip, normalize_host};
+use crate::validation::normalize_host;
 
 /// Managed-DNS providers by nameserver suffix.
 pub const DNS_PROVIDERS: &[(&str, &str)] = &[
@@ -237,9 +237,7 @@ impl StackChecker {
 
         let target = cname.ok().and_then(|records| {
             records.iter().find_map(|r| match &r.data {
-                RecordData::CNAME { target } => {
-                    Some(target.trim_end_matches('.').to_ascii_lowercase())
-                }
+                RecordData::CNAME { target } => Some(crate::dns::dns_name_key(target)),
                 _ => None,
             })
         });
@@ -280,13 +278,8 @@ impl StackChecker {
 fn first_public(records: &[DnsRecord]) -> Option<IpAddr> {
     records
         .iter()
-        .filter_map(|r| match &r.data {
-            RecordData::A { address } | RecordData::AAAA { address } => {
-                address.parse::<IpAddr>().ok()
-            }
-            _ => None,
-        })
-        .find(|ip| describe_reserved_ip(ip).is_none())
+        .filter_map(|r| r.data.ip())
+        .find(|ip| !crate::net::is_reserved_ip(*ip))
 }
 
 /// The table entry whose domain `host` is, or is under.
@@ -308,7 +301,7 @@ fn provider_of_host(
     table: &'static [(&str, &str)],
     host: &str,
 ) -> Option<&'static str> {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = crate::dns::dns_name_key(host);
     match layer {
         StackLayer::Dns => suffix_match(table, &host).or_else(|| {
             DNS_PROVIDER_FRAGMENTS

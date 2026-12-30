@@ -211,7 +211,7 @@ impl ParkingChecker {
 
 /// The table entry whose domain `host` is, or is under.
 fn table_match(table: &'static [(&str, &str)], host: &str) -> Option<&'static str> {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = crate::dns::dns_name_key(host);
     table
         .iter()
         .find(|(suffix, _)| {

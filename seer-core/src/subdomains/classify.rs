@@ -93,7 +93,7 @@ pub struct SubdomainClassification {
 
 /// A CNAME target in comparable form.
 fn cname_key(cname: Option<&str>) -> Option<String> {
-    cname.map(|c| c.trim_end_matches('.').to_ascii_lowercase())
+    cname.map(crate::dns::dns_name_key)
 }
 
 /// Classifies a single name given what a random sibling at its level

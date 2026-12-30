@@ -33,7 +33,7 @@ pub(super) struct Seams {
 /// The map key for `host`: lowercase, trailing dot dropped.
 #[cfg(test)]
 fn port_key(host: &str) -> String {
-    host.trim_end_matches('.').to_ascii_lowercase()
+    crate::dns::dns_name_key(host)
 }
 
 impl Seams {

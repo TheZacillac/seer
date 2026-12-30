@@ -197,7 +197,7 @@ fn plain<T: ToString>(value: Option<T>) -> String {
 
 /// A `YYYY-MM-DD` date cell (empty when unknown).
 fn ymd(date: Option<Timestamp>) -> String {
-    plain(date.map(|d| d.strftime("%Y-%m-%d")))
+    plain(date.map(seer_core::output::ymd))
 }
 
 fn status_cells(data: &BulkResultData) -> Option<Vec<String>> {
