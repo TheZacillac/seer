@@ -178,7 +178,8 @@ impl Auditor {
             ));
         }
         let host_options = host_options(&options.audit);
-        let audited: Vec<(String, Result<super::AuditReport>)> = stream::iter(live.into_iter().take(limit))
+        let audited: Vec<(String, Result<super::AuditReport>)> =
+            stream::iter(live.into_iter().take(limit))
                 .map(|(host, dangling)| {
                     let mut options = host_options.clone();
                     if dangling {
