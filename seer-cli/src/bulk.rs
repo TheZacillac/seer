@@ -129,7 +129,7 @@ pub async fn run_bulk(
     }
 
     eprintln!("{}", bulk_banner(domains.len(), &request.operation));
-    let executor = seer_core::BulkExecutor::from_config(config);
+    let executor = seer_core::BulkExecutor::from_config(config).with_active_probes(true);
     let results = match (mode != ProgressMode::None).then(|| BulkBar::new(operations.len())) {
         Some(bar) => {
             let on_result = bar.on_result(mode);

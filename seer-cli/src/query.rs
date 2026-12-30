@@ -222,8 +222,9 @@ pub struct Outcome {
     pub payload: Payload,
     /// Shown before the result (e.g. drift's "no previous snapshot").
     note: Option<String>,
-    /// Shown after the result (`subdomains --record`'s confirmation).
-    footnote: Option<String>,
+    /// Shown after the result (`subdomains --record`'s confirmation); the
+    /// TUI toasts it.
+    pub(crate) footnote: Option<String>,
     /// The parts of a partial result that failed (one record type of a
     /// multi-type `dig`, or a `+short` trace's stopped walk: see
     /// [`trace_outcome`]), shown on stderr after it. Any failure fails the

@@ -103,6 +103,18 @@ pub fn page(
     );
 
     let mut page = Page::new(title, theme.sky).push(Block::Lines(vec![status_line(theme, result)]));
+    // An ANY answer missing a type is incomplete; say so, as the CLI does,
+    // or a timed-out RRset reads as an absent one.
+    for failed in &result.failed_types {
+        page = page.push(Block::Note {
+            text: format!(
+                "No reply for {}: {}",
+                failed.record_type,
+                sanitize_line(&failed.error)
+            ),
+            color: theme.red,
+        });
+    }
 
     if !result.answers.is_empty() {
         let selected = focused.then_some(sel);
@@ -393,6 +405,24 @@ mod tests {
         assert!(soa.contains("seer.test") && soa.contains("SOA"), "{soa}");
         assert!(soa.contains("hostmaster.seer.test."), "{soa}");
         assert!(text.contains("AUTHORITY"), "{text}");
+    }
+
+    /// An ANY answer's unanswered types used to be dropped, so a timed-out
+    /// DNSKEY read as no DNSKEY records.
+    #[test]
+    fn an_incomplete_any_answer_names_the_types_with_no_reply() {
+        let result = DnsQueryResult {
+            failed_types: vec![seer_core::FailedType {
+                record_type: RecordType::DNSKEY,
+                error: "8.8.8.8: timed out".to_string(),
+            }],
+            ..fixtures::dig_status(RecordType::ANY, DnsStatus::NoError)
+        };
+        let text = draw(&dig_data(result), "", None);
+        assert!(
+            flat(&text).contains("No reply for DNSKEY: 8.8.8.8: timed out"),
+            "{text}"
+        );
     }
 
     #[test]

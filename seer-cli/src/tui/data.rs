@@ -15,20 +15,22 @@ use crate::tui::action::{FetchReq, LensData};
 
 /// Runs `req`. `clients` and `config` come from `~/.seer/config.toml`, so the
 /// TUI honors the same timeouts, nameserver and concurrency as the CLI.
+/// Returns the data and the command's footnote (e.g. `lookup history not
+/// saved: …`), which the caller toasts.
 pub async fn fetch(
     req: FetchReq,
     clients: &Clients,
     config: &SeerConfig,
-) -> Result<LensData, String> {
+) -> Result<(LensData, Option<String>), String> {
     match to_query(req) {
         Ok(query) => {
             let outcome = query::run(query, clients, config, false)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(outcome.payload)
+            Ok((outcome.payload, outcome.footnote))
         }
-        Err(Store::Watch) => watchlist(Vec::new(), config).await,
-        Err(Store::History) => history().await,
+        Err(Store::Watch) => watchlist(Vec::new(), config).await.map(|d| (d, None)),
+        Err(Store::History) => history().await.map(|d| (d, None)),
     }
 }
 
@@ -104,7 +106,11 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
             sarif: None,
             junit: None,
             domain: d,
-            options: seer_core::AuditOptions::default(),
+            // Same user as `seer audit`, so the same active probes may run.
+            options: seer_core::AuditOptions {
+                allow_active: true,
+                ..Default::default()
+            },
         },
         // No host list: enumerate via CT logs first, like `seer takeover`.
         FetchReq::Takeover(d) => Query::Takeover {
@@ -175,6 +181,11 @@ mod tests {
                 record: false,
                 ..
             })
+        ));
+        // Like `seer audit`: the active probes `[audit] with` names may run.
+        assert!(matches!(
+            to_query(FetchReq::Audit("example.com".into())),
+            Ok(Query::Audit { ref options, .. }) if options.allow_active
         ));
         assert!(matches!(to_query(FetchReq::Watch), Err(Store::Watch)));
         assert!(matches!(to_query(FetchReq::History), Err(Store::History)));

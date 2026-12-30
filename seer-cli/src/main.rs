@@ -1173,6 +1173,7 @@ fn cli_spinner(query: &Query) -> bool {
             | Query::Drift { .. }
             | Query::Headers(_)
             | Query::Audit { .. }
+            | Query::Estate { .. }
             | Query::Takeover { .. }
             | Query::Confusables(_)
             | Query::Blocklist(_)
@@ -1573,6 +1574,17 @@ mod dig_cli_tests {
 mod feature_suite_cli_tests {
     use super::{Cli, Commands};
     use clap::Parser;
+
+    /// `audit --estate`, the slowest audit, used to run with no spinner.
+    #[test]
+    fn estate_audit_shows_a_spinner() {
+        let estate = super::Query::Estate {
+            domain: "example.com".into(),
+            options: seer_core::AuditOptions::default(),
+            limit: 1,
+        };
+        assert!(super::cli_spinner(&estate));
+    }
 
     #[test]
     fn doctor_parses_with_no_args() {

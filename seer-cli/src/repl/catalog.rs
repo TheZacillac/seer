@@ -490,6 +490,10 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("dns", "dig"),
     ("propagation", "prop"),
     ("subs", "subdomains"),
+    ("dnsbl", "blocklist"),
+    ("asn", "routing"),
+    ("providers", "stack"),
+    ("https-rr", "svcb"),
     ("?", "help"),
     ("quit", "exit"),
     ("q", "exit"),
@@ -540,6 +544,20 @@ mod tests {
         }
         for (alias, name) in ALIASES {
             assert!(find(alias).is_some_and(|c| c.name == *name), "{alias}");
+        }
+    }
+
+    /// These four used to be parser-only aliases: `help dnsbl` called it
+    /// an unknown command and a bare `asn` printed a bare `Usage: asn`.
+    #[test]
+    fn parser_aliases_are_in_the_catalog() {
+        for (alias, name) in [
+            ("dnsbl", "blocklist"),
+            ("asn", "routing"),
+            ("providers", "stack"),
+            ("https-rr", "svcb"),
+        ] {
+            assert_eq!(usage(alias), usage(name), "{alias}");
         }
     }
 
