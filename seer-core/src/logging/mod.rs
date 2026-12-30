@@ -15,8 +15,12 @@
 //!   `~/.seer/config.toml`, or `ARCANUM_LOG_FILE=1` (which also turns it
 //!   off with `0`). One file per day, `seer.log.YYYY-MM-DD`, in
 //!   `~/.seer/logs` (`ARCANUM_LOG_DIR` overrides), always JSON lines so
-//!   [`export`] can filter it. The directory is owner-only (0700) and the
-//!   files 0600 on Unix. Only the newest `retention_days` files are kept.
+//!   [`export`] can filter it. On Unix the directory is owner-only (0700)
+//!   and the files there at startup 0600. A file the appender starts at
+//!   the day's rollover gets the umask's mode: private only through the
+//!   0700 directory, so an `ARCANUM_LOG_DIR` that already existed (left
+//!   as it was) may expose it. Only the newest `retention_days` files are
+//!   kept.
 //!   It has its own level (`[logging] level`, overridden by the same
 //!   variables as the console), so a `debug` file does not make the
 //!   console chatty.
@@ -255,16 +259,6 @@ where
     }
 }
 
-/// Returns the resolved log directory.
-///
-/// Reads `ARCANUM_LOG_DIR`, falls back to `~/.seer/logs/`.
-pub fn log_dir() -> PathBuf {
-    match std::env::var("ARCANUM_LOG_DIR") {
-        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => default_log_dir(),
-    }
-}
-
 /// `~/.seer/logs`, beside the other `~/.seer` stores.
 fn default_log_dir() -> PathBuf {
     std::env::home_dir()
@@ -479,7 +473,8 @@ fn toml_string(value: &str) -> String {
 /// `tighten_existing` is set (the default `~/.seer/logs`, which older
 /// versions created with default permissions). An `ARCANUM_LOG_DIR` that
 /// names an existing directory is left alone: it may be `/tmp` or a shared
-/// folder, and the log files themselves are still made 0600.
+/// folder. The files there at startup are still made 0600, but one created
+/// at a later rollover gets the umask's mode (see the module doc).
 fn ensure_log_dir(dir: &Path, tighten_existing: bool) {
     let existed = dir.is_dir();
     let _ = std::fs::create_dir_all(dir);
@@ -492,9 +487,11 @@ fn ensure_log_dir(dir: &Path, tighten_existing: bool) {
     let _ = (existed, tighten_existing);
 }
 
-/// Makes the log files owner-only (0600) on Unix, best-effort. The
-/// appender creates them with the process umask; the 0700 directory
-/// already shuts others out, this keeps a file copied elsewhere private.
+/// Makes the log files owner-only (0600) on Unix, best-effort, once at
+/// startup. The appender creates them with the process umask, also at
+/// each later rollover (tracing-appender has no hook for it); the 0700
+/// directory already shuts others out, this keeps a file copied elsewhere
+/// private.
 fn restrict_log_files(dir: &Path, app_name: &str) {
     #[cfg(unix)]
     {

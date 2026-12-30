@@ -167,7 +167,10 @@ pub struct MailReportSummary {
 impl MailReportSummary {
     /// True when any file could not be read.
     pub fn has_errors(&self) -> bool {
-        self.files.iter().any(|f| f.error.is_some())
+        // A duplicate keeps its report beside its note: it was read.
+        self.files
+            .iter()
+            .any(|f| f.error.is_some() && f.report.is_none())
     }
 }
 
@@ -440,7 +443,33 @@ fn saturating_sum(counts: impl Iterator<Item = u64>) -> u64 {
 }
 
 /// Folds parsed files into totals. Pure.
-pub fn summarize(files: Vec<MailReportFile>) -> MailReportSummary {
+///
+/// A report seen before (same kind, reporter and report id: one report
+/// mailed to two `rua=` addresses, or saved twice) is counted once; the
+/// repeat keeps its report and gets `error: "duplicate of <file>"`.
+pub fn summarize(mut files: Vec<MailReportFile>) -> MailReportSummary {
+    let mut first_seen: HashMap<(bool, String, String), String> = HashMap::new();
+    let mut repeats: HashSet<usize> = HashSet::new();
+    for (index, file) in files.iter_mut().enumerate() {
+        let key = match &file.report {
+            Some(MailReport::Dmarc(r)) => (true, &r.org, &r.report_id),
+            Some(MailReport::TlsRpt(r)) => (false, &r.org, &r.report_id),
+            None => continue,
+        };
+        if key.2.is_empty() {
+            continue;
+        }
+        let key = (key.0, key.1.clone(), key.2.clone());
+        match first_seen.get(&key) {
+            Some(first) => {
+                file.error = Some(format!("duplicate of {first}"));
+                repeats.insert(index);
+            }
+            None => {
+                first_seen.insert(key, file.file.clone());
+            }
+        }
+    }
     let mut summary = MailReportSummary {
         files: Vec::new(),
         dmarc_reports: 0,
@@ -458,7 +487,11 @@ pub fn summarize(files: Vec<MailReportFile>) -> MailReportSummary {
     let mut seen_from: HashSet<(usize, &str)> = HashSet::new();
     let mut seen_reporter: HashSet<(usize, &str)> = HashSet::new();
     let mut failure_types: HashMap<&str, u64> = HashMap::new();
-    for file in &files {
+    for (_, file) in files
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !repeats.contains(i))
+    {
         match &file.report {
             Some(MailReport::Dmarc(report)) => {
                 summary.dmarc_reports += 1;
@@ -698,5 +731,34 @@ mod tests {
             s.tls_failure_types[0],
             ("certificate-expired".to_string(), 5)
         );
+    }
+
+    /// Regression: a report given twice (two `rua=` addresses, or saved as
+    /// `.xml` and `.xml.gz`) was counted twice.
+    #[test]
+    fn a_report_given_twice_is_counted_once() {
+        let file = |name: &str, report: MailReport| MailReportFile {
+            file: name.into(),
+            report: Some(report),
+            error: None,
+        };
+        let tls = parse_mail_report(TLS.as_bytes()).unwrap();
+        let once = summarize(vec![file("a.xml", MailReport::Dmarc(dmarc()))]);
+        let s = summarize(vec![
+            file("a.xml", MailReport::Dmarc(dmarc())),
+            file("a.xml.gz", MailReport::Dmarc(dmarc())),
+            file("c.json", tls.clone()),
+            file("d.json", tls),
+        ]);
+        assert_eq!(
+            (s.dmarc_reports, s.dmarc_messages, s.dmarc_failing),
+            (once.dmarc_reports, once.dmarc_messages, once.dmarc_failing)
+        );
+        assert_eq!(s.failing_sources, once.failing_sources);
+        assert_eq!((s.tls_reports, s.tls_successful, s.tls_failed), (1, 100, 7));
+        assert_eq!(s.files[1].error.as_deref(), Some("duplicate of a.xml"));
+        assert_eq!(s.files[3].error.as_deref(), Some("duplicate of c.json"));
+        assert!(s.files[1].report.is_some());
+        assert!(!s.has_errors());
     }
 }

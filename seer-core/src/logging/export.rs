@@ -350,10 +350,11 @@ impl Redactor {
                 if sensitive {
                     self.token(text)
                 } else if let Some((head, tail)) =
-                    text.rsplit_once(':').filter(|_| caps.name("v6").is_some())
+                    text.split_once(':').filter(|_| caps.name("v6").is_some())
                 {
-                    // A candidate that is no address may still end in an
-                    // IPv4 one (`12:30:192.0.2.1`): redact what follows.
+                    // A candidate that is no address may still hold one
+                    // after its first colon (`peer:2001:db8::1`,
+                    // `12:30:192.0.2.1`): redact what follows.
                     format!("{head}:{}", self.redact_str(tail))
                 } else {
                     text.to_string()
@@ -580,6 +581,9 @@ mod tests {
             ("lookup пример.рф failed", &["пример", "рф"]),
             ("user bob@exämple.com", &["bob", "exämple"]),
             ("münchen.de answered", &["münchen"]),
+            ("peer:2001:db8::1 refused", &["2001", "db8"]),
+            ("v=spf1 ip6:2001:db8:85a3::/48 -all", &["2001", "85a3"]),
+            ("nameserver:2606:4700:4700::1111", &["2606", "4700"]),
         ] {
             let out = r.redact_str(line);
             assert!(out.contains("[redacted:"), "{line} -> {out}");
@@ -588,6 +592,33 @@ mod tests {
             }
         }
         assert_eq!(r.token("Пример.РФ"), r.token("пример.рф"));
+        for kept in ["seer_core::dns", "12:30:45"] {
+            assert_eq!(r.redact_str(kept), kept);
+        }
+    }
+
+    /// Regression: `SENSITIVE` uses `\p{L}`/`\p{N}`, which need regex's
+    /// `unicode-gencat`. Test builds turn on every Unicode feature through
+    /// insta, so the pattern compiles here even when a normal build would
+    /// panic; this checks the feature list the normal build gets instead.
+    #[test]
+    fn the_workspace_regex_has_the_unicode_classes_sensitive_uses() {
+        assert!(SENSITIVE.as_str().contains(r"\p{"));
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml");
+        // A published crate's tests run without the workspace manifest.
+        let Ok(text) = std::fs::read_to_string(manifest) else {
+            return;
+        };
+        let toml: toml::Table = text.parse().unwrap();
+        let features = &toml["workspace"]["dependencies"]["regex"]["features"];
+        assert!(
+            features
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f.as_str() == Some("unicode-gencat")),
+            "{features}"
+        );
     }
 
     #[test]
