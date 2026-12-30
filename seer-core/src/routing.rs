@@ -423,7 +423,7 @@ impl RoutingChecker {
             .ok()?;
         // One record per covering prefix, in no particular order: the
         // longest is the one that routes the address.
-        txt_strings(&records)
+        crate::posture::txt_strings(&records)
             .iter()
             .filter_map(|t| parse_origin(t))
             .reduce(|best, next| {
@@ -442,7 +442,9 @@ impl RoutingChecker {
             .resolve(&format!("AS{asn}.asn.cymru.com"), RecordType::TXT, None)
             .await
             .ok()?;
-        txt_strings(&records).iter().find_map(|t| parse_as_name(t))
+        crate::posture::txt_strings(&records)
+            .iter()
+            .find_map(|t| parse_as_name(t))
     }
 
     /// Asks RIPEstat whether `asn` announcing `prefix` is RPKI-valid.
@@ -497,16 +499,6 @@ pub(crate) fn role_hosts(records: &[DnsRecord]) -> Vec<String> {
     hosts
         .into_iter()
         .filter_map(|(_, host)| seen.insert(host.clone()).then_some(host))
-        .collect()
-}
-
-fn txt_strings(records: &[DnsRecord]) -> Vec<String> {
-    records
-        .iter()
-        .filter_map(|record| match &record.data {
-            RecordData::TXT { text, .. } => Some(text.clone()),
-            _ => None,
-        })
         .collect()
 }
 
