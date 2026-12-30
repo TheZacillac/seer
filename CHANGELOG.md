@@ -30,7 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default; one not asked for is reported as not applicable (`opt-in`). The
   first is `tls.ct-issuers`: certificates crt.sh logged in the last 30
   days from a CA the domain's CAA policy does not allow
-  (`tls.ct.issuer-not-in-caa`, Low).
+  (`tls.ct.issuer-not-in-caa`, Low). The second is `web.exposure`: the
+  ports and CVEs Shodan's InternetDB (no key; free for non-commercial use
+  only) lists for the host's addresses. An exposed remote-desktop,
+  database or management port and banner-matched CVEs are Medium.
 - **`delegation` works on networks that block direct DNS.** When no
   parent-zone server answers on port 53, it reads the delegation from the
   registry's RDAP record over HTTPS and the zone's NS set from your

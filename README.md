@@ -481,6 +481,13 @@ depends on and what its mail hosts answer:
   the issuer (or a responder the issuer certified) and is current; a
   revoked certificate is Critical (`tls.cert.revoked`), and a status
   nothing could verify leaves the check incomplete, never clean.
+- **Exposed services** (`web.exposure`, opt-in, third-party): the
+  ports and CVEs Shodan's InternetDB has on record for the host's
+  addresses, without touching the host. A remote-desktop, database or
+  management port (`web.exposure.risky-port`) and banner-matched CVEs
+  (`web.exposure.cves`, unverified) are Medium; any other port besides
+  80 and 443 is Info. Shodan offers InternetDB free for non-commercial
+  use only, which is why it is opt-in.
 - **Certificates from an unlisted CA** (`tls.ct-issuers`, opt-in,
   third-party): certificates crt.sh logged in the last 30 days whose
   issuer the domain's CAA policy does not allow

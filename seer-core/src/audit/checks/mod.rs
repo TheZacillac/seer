@@ -13,6 +13,7 @@ mod dependencies;
 mod dkim;
 mod dns;
 mod email;
+mod exposure;
 mod registration;
 mod reputation;
 mod revocation;
@@ -248,6 +249,7 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     web::SECURITY_TXT,
     web::HTTPS_RECORD,
     content::SPEC,
+    exposure::SPEC,
     tls::SPEC,
     ct::SPEC,
     revocation::SPEC,
@@ -273,6 +275,7 @@ pub(crate) fn all_ids() -> Vec<&'static str> {
         dkim::IDS,
         web::IDS,
         content::IDS,
+        exposure::IDS,
         tls::IDS,
         ct::IDS,
         revocation::IDS,
@@ -610,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_reputation_ct_and_revocation_checks_are_third_party() {
+    fn only_the_checks_that_ask_outside_services_are_third_party() {
         let third: Vec<&str> = CHECKS
             .iter()
             .filter(|s| s.third_party)
@@ -619,6 +622,7 @@ mod tests {
         assert_eq!(
             third,
             [
+                "web.exposure",
                 "tls.ct-issuers",
                 "tls.revocation",
                 "email.blocklist",
