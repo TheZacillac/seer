@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::error::SeerError;
+use crate::posture::MailExchangers;
 use crate::smtp::{PolicyFault, SmtpReport, SmtpState};
 
 const CHECK: &str = "email.smtp-tls";
@@ -45,6 +46,9 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             Ok(posture) => posture,
             Err(e) => return failed(e),
         };
+        if let Some(out) = mx_unknown(&posture.mx) {
+            return out;
+        }
         match ctx
             .auditor
             .smtp
@@ -57,6 +61,15 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     })
 }
 
+/// A failed MX lookup is not "takes no mail": the check is incomplete.
+fn mx_unknown(mx: &MailExchangers) -> Option<CheckOutput> {
+    (*mx == MailExchangers::Unknown).then(|| {
+        let mut out = CheckOutput::default();
+        out.incomplete(CHECK, Category::Email, "the MX lookup failed");
+        out
+    })
+}
+
 /// Findings for the hosts that answered. Senders that honour an enforced
 /// MTA-STS policy or a TLSA record refuse a host that fails it, so those
 /// faults lose mail; without either, TLS between mail servers is
@@ -64,16 +77,7 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
     let mut out = CheckOutput::default();
     if report.hosts.is_empty() {
-        let reason = report
-            .notes
-            .first()
-            .map_or("no mail hosts", |n| n.trim_end_matches('.'));
-        // A failed MX lookup is not "takes no mail".
-        if reason == "The MX lookup failed" {
-            out.incomplete(CHECK, Category::Email, "the MX lookup failed");
-        } else {
-            out.not_applicable(CHECK, Category::Email, "the domain has no mail hosts");
-        }
+        out.not_applicable(CHECK, Category::Email, "the domain has no mail hosts");
         return out;
     }
     let enforced = report.mta_sts.as_ref().is_some_and(|p| p.enforced());
@@ -289,10 +293,10 @@ mod tests {
             CheckStatus::NotApplicable { .. }
         ));
 
-        let mut failed = report(vec![]);
-        failed.notes.push("The MX lookup failed.".into());
-        let out = assess(&failed);
+        // Read from the posture's MX state, not a note's wording.
+        let out = mx_unknown(&MailExchangers::Unknown).unwrap();
         assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
+        assert!(mx_unknown(&MailExchangers::Null).is_none());
     }
 
     /// Regression: an `_mta-sts` record whose policy file was missing,

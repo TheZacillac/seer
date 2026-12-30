@@ -8,7 +8,7 @@
 //! deadline has each of its checks recorded as incomplete.
 
 mod content;
-mod ct;
+pub(crate) mod ct;
 mod dependencies;
 mod dkim;
 mod dns;
@@ -233,6 +233,9 @@ pub(crate) const SKIPPED: &str = "skipped";
 /// The reason recorded for an opt-in check nobody asked for.
 pub(crate) const OPT_IN: &str = "opt-in: name it in --with (or [audit] with) to run it";
 
+/// The reason recorded for a third-party check when third-party checks are off.
+pub(crate) const THIRD_PARTY_OFF: &str = "third-party checks are off";
+
 /// The reason recorded for an active probe where active probes are off.
 pub(crate) const ACTIVE_OFF: &str = "active probe: runs only from the seer CLI";
 
@@ -261,7 +264,7 @@ impl Selection<'_> {
         allow_active: false,
     };
 
-    fn includes(&self, spec: &CheckSpec, check: &str, category: Category) -> bool {
+    pub(crate) fn includes(&self, spec: &CheckSpec, check: &str, category: Category) -> bool {
         let named = |names: &[String]| names.iter().any(|n| n == check || n == category.as_str());
         let asked = |names: &[String]| names.iter().any(|n| n == check);
         let chosen = if spec.opt_in {
@@ -272,15 +275,27 @@ impl Selection<'_> {
         (self.third_party || !spec.third_party) && chosen && !named(self.skip)
     }
 
-    /// Errors on a selector that names no check and no category.
+    /// Errors on a selector that names no check and no category, or a
+    /// `with` entry that names no check (opt-ins are chosen by check name).
     pub(crate) fn validate(&self, specs: &[CheckSpec]) -> Result<()> {
-        let known = |name: &str| {
-            Category::ALL.iter().any(|c| c.as_str() == name)
-                || specs
-                    .iter()
-                    .flat_map(|s| s.checks.iter())
-                    .any(|(check, _)| *check == name)
+        let check = |name: &str| {
+            specs
+                .iter()
+                .flat_map(|s| s.checks.iter())
+                .any(|(check, _)| *check == name)
         };
+        let known = |name: &str| check(name) || Category::ALL.iter().any(|c| c.as_str() == name);
+        if let Some(category) = self.with.iter().find(|n| !check(n) && known(n)) {
+            return Err(SeerError::InvalidInput(format!(
+                "\"{category}\" is a category; --with (and [audit] with) takes check names (opt-in checks: {})",
+                specs
+                    .iter()
+                    .filter(|s| s.opt_in)
+                    .flat_map(|s| s.checks.iter().map(|(c, _)| *c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
         match self
             .only
             .iter()
@@ -383,12 +398,16 @@ pub(crate) async fn run_specs(
             return output;
         }
         if !spec.checks.iter().any(|(check, _)| selected(check)) {
-            let reason = if spec.opt_in
-                && !selection.skip.iter().any(|n| {
-                    spec.checks
-                        .iter()
-                        .any(|(check, category)| n == check || n == category.as_str())
-                }) {
+            let skipped = selection.skip.iter().any(|n| {
+                spec.checks
+                    .iter()
+                    .any(|(check, category)| n == check || n == category.as_str())
+            });
+            let reason = if skipped {
+                SKIPPED
+            } else if spec.third_party && !selection.third_party {
+                THIRD_PARTY_OFF
+            } else if spec.opt_in {
                 OPT_IN
             } else {
                 SKIPPED
@@ -750,6 +769,46 @@ mod tests {
             allow_active: false,
         };
         assert!(selection.validate(CHECKS).is_ok());
+
+        // Regression: a category in `with` was accepted and chose nothing.
+        let web = ["web".to_string()];
+        let selection = Selection {
+            with: &web,
+            ..Selection::ALL
+        };
+        let err = selection.validate(CHECKS).unwrap_err().to_string();
+        assert!(
+            err.contains("\"web\"") && err.contains("web.exposure"),
+            "{err}"
+        );
+    }
+
+    /// Regression: an opt-in check named in `with` but left out because
+    /// third-party checks were off said "name it in --with".
+    #[tokio::test]
+    async fn a_named_third_party_check_says_third_party_is_off() {
+        const THIRD: &[CheckSpec] = &[CheckSpec {
+            checks: &[("fast", Category::Dns)],
+            run: instant,
+            third_party: true,
+            opt_in: true,
+            active: false,
+        }];
+        let auditor = Auditor::new();
+        let ctx = AuditContext::new(&auditor, "example.com", "example.com");
+        let with = ["fast".to_string()];
+        let selection = Selection {
+            with: &with,
+            third_party: false,
+            ..Selection::ALL
+        };
+        let out = run_specs(THIRD, &ctx, Duration::from_secs(5), selection).await;
+        assert_eq!(
+            out.runs[0].status,
+            CheckStatus::NotApplicable {
+                reason: THIRD_PARTY_OFF.into()
+            }
+        );
     }
 
     #[test]

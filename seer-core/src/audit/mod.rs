@@ -191,6 +191,10 @@ pub struct SummaryFinding {
     pub id: String,
     pub severity: Severity,
     pub title: String,
+    /// The host the finding is about (the finding's `host`); empty in a
+    /// summary saved before it was recorded.
+    #[serde(default)]
+    pub host: String,
 }
 
 impl AuditReport {
@@ -214,6 +218,7 @@ impl AuditReport {
                     id: f.id.to_string(),
                     severity: f.severity,
                     title: f.title.clone(),
+                    host: f.host.clone(),
                 })
                 .collect(),
         }

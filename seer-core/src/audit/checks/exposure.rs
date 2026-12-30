@@ -147,12 +147,16 @@ fn is_cve_id(id: &str) -> bool {
 /// Maps the addresses' records to findings. Pure.
 pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Finding> {
     let mut risky = Vec::new();
+    let mut risky_at = Vec::new();
     let mut other = Vec::new();
     let mut cves = BTreeSet::new();
     for (ip, record) in records {
         for port in &record.ports {
             match RISKY_PORTS.binary_search_by_key(port, |(p, _)| *p) {
-                Ok(i) => risky.push(format!("{ip}:{port} ({})", RISKY_PORTS[i].1)),
+                Ok(i) => {
+                    risky.push(format!("{ip}:{port} ({})", RISKY_PORTS[i].1));
+                    risky_at.push(format!("{ip}:{port}"));
+                }
                 Err(_) if ![80, 443].contains(port) => other.push(format!("{ip}:{port}")),
                 Err(_) => {}
             }
@@ -173,6 +177,7 @@ pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Findin
                 "{} (Shodan InternetDB)",
                 listed(&risky, MAX_LISTED, ", ")
             ))
+            .subjects(risky_at)
             .fix("Close the port at the firewall, or allow only known addresses or a VPN."),
         );
     }
@@ -241,6 +246,7 @@ mod tests {
             f[0].evidence.as_deref(),
             Some("192.0.2.10:3389 (RDP) (Shodan InternetDB)")
         );
+        assert_eq!(f[0].subjects, ["192.0.2.10:3389"]);
         assert_eq!(
             f[1].evidence.as_deref(),
             Some("CVE-2023-0001, CVE-2023-0002 (from version banners)")

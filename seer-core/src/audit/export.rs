@@ -26,6 +26,17 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
+/// The SARIF fingerprint: id and host, plus the sorted subjects when there
+/// are any, so two findings that differ only in what they cover stay two alerts.
+fn fingerprint(f: &Finding) -> String {
+    if f.subjects.is_empty() {
+        return format!("{}:{}", f.id, f.host);
+    }
+    let mut subjects: Vec<&str> = f.subjects.iter().map(String::as_str).collect();
+    subjects.sort_unstable();
+    format!("{}:{}:{}", f.id, f.host, subjects.join(","))
+}
+
 /// SARIF `level` for a severity.
 fn sarif_level(severity: Severity) -> &'static str {
     match severity {
@@ -99,7 +110,7 @@ impl AuditReport {
                     "physicalLocation": { "artifactLocation": { "uri": f.host } },
                     "logicalLocations": [{ "name": f.host, "kind": "resource" }],
                 }],
-                "partialFingerprints": { "seerFinding/v1": format!("{}:{}", f.id, f.host) },
+                "partialFingerprints": { "seerFinding/v1": fingerprint(f) },
             });
             if self.baseline.is_some() {
                 result["baselineState"] = json!(if self.accepted(f) { "unchanged" } else { "new" });
@@ -406,6 +417,34 @@ mod tests {
         assert!(!text.chars().any(char::is_control), "{text:?}");
         assert_eq!(rules[0]["help"]["text"], "Publish a DMARC record.");
         assert_eq!(rules[0]["properties"]["security-severity"], "8.0");
+    }
+
+    /// Regression: two findings with one id and host but different subjects
+    /// shared a fingerprint, so code scanning merged them into one alert.
+    #[test]
+    fn sarif_fingerprints_tell_subjects_apart() {
+        let finding = |subjects: &[&str]| {
+            Finding::new(
+                "dns.ns.dangling-domain",
+                Category::Dns,
+                Severity::Critical,
+                "example.com",
+                "t",
+            )
+            .subjects(subjects.iter().copied())
+        };
+        assert_eq!(
+            fingerprint(&finding(&[])),
+            "dns.ns.dangling-domain:example.com"
+        );
+        assert_eq!(
+            fingerprint(&finding(&["b.net", "a.net"])),
+            "dns.ns.dangling-domain:example.com:a.net,b.net"
+        );
+        assert_ne!(
+            fingerprint(&finding(&["a.net"])),
+            fingerprint(&finding(&["b.net"]))
+        );
     }
 
     #[test]
