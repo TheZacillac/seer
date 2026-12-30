@@ -34,8 +34,6 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const RSA_MIN_KEY_BITS: u32 = 2048;
 /// Minimum acceptable elliptic-curve key size in bits.
 const EC_MIN_KEY_BITS: u32 = 256;
-/// Days-until-expiry threshold below which a still-valid cert is flagged.
-const CERT_EXPIRING_SOON_DAYS: i64 = 30;
 
 /// Derives security-posture [`CertWarning`]s from an already-parsed leaf
 /// certificate plus the computed validity/hostname signals. Pure — no network
@@ -112,7 +110,7 @@ fn derive_cert_warnings(
             CertWarningKind::NotYetValid,
             "Certificate is not yet valid (notBefore is in the future)".to_string(),
         ));
-    } else if days_until_expiry <= CERT_EXPIRING_SOON_DAYS {
+    } else if days_until_expiry < crate::contract::EXPIRING_SOON_DAYS {
         warnings.push(warn(
             CertWarningKind::ExpiringSoon,
             format!("Certificate expires in {days_until_expiry} day(s)"),

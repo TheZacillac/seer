@@ -8,7 +8,7 @@ use crate::confusables::ConfusableReport;
 use crate::dnsbl::BlocklistReport;
 use crate::drift::DriftReport;
 use crate::headers::HeaderReport;
-use crate::output::{subdomain_status_label, takeover_label};
+use crate::output::{grade_emphasis, subdomain_status_label, takeover_label};
 use crate::posture::{EmailPosture, PostureVerdict};
 use crate::routing::{RoutingReport, RpkiStatus};
 use crate::subdomains::{SubdomainBaselineDiff, SubdomainClassification, SubdomainStatus};
@@ -197,13 +197,8 @@ impl HumanFormatter {
             sanitize_line(&report.domain)
         ))];
 
-        // Color the grade by band so the headline verdict is readable at a
-        // glance: A/A+ passing, B–C partial, D and below failing.
-        let grade = match report.grade.as_str() {
-            "A+" | "A" => self.success(&report.grade),
-            "B" | "C" => self.warning(&report.grade),
-            _ => self.error(&report.grade),
-        };
+        // Colored by band, so the headline verdict reads at a glance.
+        let grade = self.emphasize(&report.grade, grade_emphasis(&report.grade));
         let score = self.value(&report.score.to_string());
         let url = self.value(&sanitize_line(&report.url));
         let status = self.dim(&format!("[HTTP {}]", report.status));

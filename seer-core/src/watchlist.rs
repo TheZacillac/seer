@@ -276,8 +276,9 @@ impl Watchlist {
     }
 }
 
-/// SSL or domain-registration expiry within this many days is *critical*.
-const EXPIRY_CRITICAL_DAYS: i64 = 30;
+/// SSL or domain-registration expiry within this many days is *critical*:
+/// the shared expiring-soon edge.
+const EXPIRY_CRITICAL_DAYS: i64 = crate::contract::EXPIRING_SOON_DAYS;
 /// Domain-registration expiry within this many days surfaces an informational
 /// (warning-band) issue even before it becomes critical. SSL uses only the
 /// critical band. Defined as named constants so the issue-push thresholds and

@@ -10,7 +10,7 @@ use ratatui::layout::Constraint;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Row;
-use seer_core::output::sanitize_line;
+use seer_core::output::{grade_emphasis, sanitize_line};
 use seer_core::HeaderVerdict;
 
 use crate::tui::action::LensData;
@@ -33,13 +33,9 @@ fn verdict_tone(v: HeaderVerdict) -> Tone {
     }
 }
 
-/// Grade band → tone. A/A+ pass, B/C partial, D and below fail.
+/// Grade band → tone, core's band (minus and plus steps included).
 fn grade_tone(grade: &str) -> Tone {
-    match grade {
-        "A+" | "A" => Tone::Ok,
-        "B" | "C" => Tone::Warn,
-        _ => Tone::Fail,
-    }
+    grade_emphasis(grade).into()
 }
 
 pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option<Page> {
@@ -331,6 +327,8 @@ mod tests {
         assert_eq!(grade_tone("A"), Tone::Ok);
         assert_eq!(grade_tone("B"), Tone::Warn);
         assert_eq!(grade_tone("C"), Tone::Warn);
+        assert_eq!(grade_tone("A-"), Tone::Ok, "a minus grade keeps its band");
+        assert_eq!(grade_tone("B+"), Tone::Warn);
         assert_eq!(grade_tone("D"), Tone::Fail);
         assert_eq!(grade_tone("F"), Tone::Fail);
     }

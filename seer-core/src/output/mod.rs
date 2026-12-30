@@ -233,14 +233,42 @@ pub enum Emphasis {
     Bad,
 }
 
-/// How urgent an expiry `days_until` days away is: already past or under 30
-/// days is [`Emphasis::Bad`], under 90 [`Emphasis::Caution`], else
-/// [`Emphasis::Good`].
-fn expiry_emphasis(days_until: i64) -> Emphasis {
+/// How urgent an expiry `days_until` days away is: already past or under
+/// [`crate::contract::EXPIRING_SOON_DAYS`] is [`Emphasis::Bad`], under 90
+/// [`Emphasis::Caution`], else [`Emphasis::Good`].
+pub fn expiry_emphasis(days_until: i64) -> Emphasis {
     match days_until {
-        d if d < 30 => Emphasis::Bad,
+        d if d < crate::contract::EXPIRING_SOON_DAYS => Emphasis::Bad,
         d if d < 90 => Emphasis::Caution,
         _ => Emphasis::Good,
+    }
+}
+
+/// A letter grade's band: A pass, B and C partial, D and below fail. Minus
+/// and plus steps share their letter's band.
+pub fn letter_emphasis(letter: crate::grade::Letter) -> Emphasis {
+    use crate::grade::Letter;
+    match letter.base() {
+        Letter::A => Emphasis::Good,
+        Letter::B | Letter::C => Emphasis::Caution,
+        _ => Emphasis::Bad,
+    }
+}
+
+/// [`letter_emphasis`] of a grade as text (`"A-"`); text that is no grade
+/// is [`Emphasis::Bad`].
+pub fn grade_emphasis(grade: &str) -> Emphasis {
+    grade.parse().map_or(Emphasis::Bad, letter_emphasis)
+}
+
+/// A finding severity's band: Critical and High fail, Medium is worth
+/// attention, Low and Info are neutral.
+pub fn severity_emphasis(severity: crate::audit::Severity) -> Emphasis {
+    use crate::audit::Severity;
+    match severity {
+        Severity::Critical | Severity::High => Emphasis::Bad,
+        Severity::Medium => Emphasis::Caution,
+        Severity::Low | Severity::Info => Emphasis::Neutral,
     }
 }
 
@@ -831,6 +859,17 @@ mod tests {
         assert_eq!(expiry_emphasis(29), Emphasis::Bad);
         assert_eq!(expiry_emphasis(30), Emphasis::Caution);
         assert_eq!(expiry_emphasis(90), Emphasis::Good);
+    }
+
+    #[test]
+    fn minus_and_plus_grades_share_their_letters_band() {
+        assert_eq!(grade_emphasis("A+"), Emphasis::Good);
+        assert_eq!(grade_emphasis("A-"), Emphasis::Good);
+        assert_eq!(grade_emphasis("B+"), Emphasis::Caution);
+        assert_eq!(grade_emphasis("C-"), Emphasis::Caution);
+        assert_eq!(grade_emphasis("D+"), Emphasis::Bad);
+        assert_eq!(grade_emphasis("F"), Emphasis::Bad);
+        assert_eq!(grade_emphasis("?"), Emphasis::Bad);
     }
 
     #[test]

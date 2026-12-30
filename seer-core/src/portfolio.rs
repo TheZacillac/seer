@@ -31,8 +31,9 @@ pub const MAX_DOMAINS: usize = 1000;
 /// Registry lookups in flight.
 const CONCURRENCY: usize = 5;
 
-/// The expiry buckets, in days: within 30, 60 and 90.
-const EXPIRY_WINDOWS: [i64; 3] = [30, 60, 90];
+/// The expiry buckets, in days left: fewer than 30 (the shared
+/// [`crate::contract::EXPIRING_SOON_DAYS`]), 60 and 90.
+const EXPIRY_WINDOWS: [i64; 3] = [crate::contract::EXPIRING_SOON_DAYS, 60, 90];
 
 /// One domain of the portfolio.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,11 +79,11 @@ pub struct PortfolioSummary {
     /// Lookups that failed.
     pub failed: usize,
     pub expired: usize,
-    /// Not yet expired, expiring within 30 days.
+    /// Not yet expired, fewer than 30 days left.
     pub expiring_30: usize,
-    /// Expiring in 31 to 60 days.
+    /// 30 to 59 days left.
     pub expiring_60: usize,
-    /// Expiring in 61 to 90 days.
+    /// 60 to 89 days left.
     pub expiring_90: usize,
     pub locked: usize,
     pub unlocked: usize,
@@ -306,9 +307,9 @@ pub fn summarize(rows: &[PortfolioDomain]) -> PortfolioSummary {
         s.registered += 1;
         match row.days_left {
             Some(days) if days < 0 => s.expired += 1,
-            Some(days) if days <= EXPIRY_WINDOWS[0] => s.expiring_30 += 1,
-            Some(days) if days <= EXPIRY_WINDOWS[1] => s.expiring_60 += 1,
-            Some(days) if days <= EXPIRY_WINDOWS[2] => s.expiring_90 += 1,
+            Some(days) if days < EXPIRY_WINDOWS[0] => s.expiring_30 += 1,
+            Some(days) if days < EXPIRY_WINDOWS[1] => s.expiring_60 += 1,
+            Some(days) if days < EXPIRY_WINDOWS[2] => s.expiring_90 += 1,
             _ => {}
         }
         match row.locked {
@@ -348,7 +349,7 @@ mod tests {
 
     #[test]
     fn expiry_falls_into_one_bucket_each() {
-        let rows: Vec<PortfolioDomain> = [-3, 0, 30, 31, 60, 61, 90, 91]
+        let rows: Vec<PortfolioDomain> = [-3, 0, 29, 30, 59, 60, 89, 90]
             .iter()
             .map(|d| domain(&format!("d{d}.test"), Some(*d), "R", &[]))
             .collect();

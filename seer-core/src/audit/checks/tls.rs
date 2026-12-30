@@ -163,7 +163,7 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
             .evidence(format!("{} day(s) left", r.days_until_expiry))
             .fix("Renew now and check that automated renewal works."),
         );
-    } else if (14..30).contains(&r.days_until_expiry) {
+    } else if (14..crate::contract::EXPIRING_SOON_DAYS).contains(&r.days_until_expiry) {
         cert.push(
             new(
                 "tls.cert.expiring-30d",
