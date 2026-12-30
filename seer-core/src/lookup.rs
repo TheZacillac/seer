@@ -487,16 +487,9 @@ fn normalize_rdap_name(name: &str) -> String {
 /// boundary at or below `max`. `String::truncate` panics if the byte offset is
 /// not a char boundary, and WHOIS `raw_response` is server-controlled and may
 /// preserve multi-byte UTF-8, so we must not truncate blindly at a fixed byte
-/// offset. (`str::floor_char_boundary` would do this, but it is unstable on
-/// stable Rust, so we walk backwards manually.)
+/// offset.
 fn truncate_on_char_boundary(s: &mut String, max: usize) {
-    if s.len() > max {
-        let mut end = max;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s.truncate(end);
-    }
+    s.truncate(s.floor_char_boundary(max));
 }
 
 /// Trims an oversized WHOIS `raw_response` in place (char-boundary safe),

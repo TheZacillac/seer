@@ -237,9 +237,7 @@ impl StackChecker {
 
         let target = cname.ok().and_then(|records| {
             records.iter().find_map(|r| match &r.data {
-                RecordData::CNAME { target } => {
-                    Some(target.trim_end_matches('.').to_ascii_lowercase())
-                }
+                RecordData::CNAME { target } => Some(crate::dns::dns_name_key(target)),
                 _ => None,
             })
         });
@@ -303,7 +301,7 @@ fn provider_of_host(
     table: &'static [(&str, &str)],
     host: &str,
 ) -> Option<&'static str> {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = crate::dns::dns_name_key(host);
     match layer {
         StackLayer::Dns => suffix_match(table, &host).or_else(|| {
             DNS_PROVIDER_FRAGMENTS

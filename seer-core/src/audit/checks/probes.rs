@@ -355,15 +355,14 @@ fn run_guess<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         let mut out = CheckOutput::default();
         let dns = &ctx.auditor.dns;
-        let probe = format!("{}.{}", crate::dns::random_probe_label(), ctx.domain);
-        match dns.resolve(&probe, RecordType::A, None).await {
+        match &ctx.wildcard_probe().await.1 {
             Ok(records) if !records.is_empty() => {
                 out.not_applicable(GUESS_CHECK, D, "a wildcard answers every name");
                 return out;
             }
             Ok(_) => {}
             Err(e) => {
-                out.failed(GUESS_CHECK, D, &e);
+                out.failed(GUESS_CHECK, D, e);
                 return out;
             }
         }

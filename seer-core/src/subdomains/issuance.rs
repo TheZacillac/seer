@@ -139,7 +139,7 @@ fn parse_crtsh_certificates(body: &[u8], domain: &str, now: Timestamp) -> Result
             .iter()
             .chain(entry.name_value.iter())
             .flat_map(|field| field.split('\n'))
-            .map(|n| n.trim().trim_end_matches('.').to_ascii_lowercase())
+            .map(|n| crate::dns::dns_name_key(n.trim()))
             .filter(|n| covers(n, domain))
             .collect();
         if names.is_empty() {

@@ -38,6 +38,12 @@ use crate::validation::normalize_query_name;
 ///
 /// The result is a [`PreparedName`], not a `String`, because preparing is
 /// not idempotent: a name must go through here exactly once.
+/// A DNS name as a comparison key: ASCII-lowercased, trailing root dot
+/// dropped. The one form hosts read from records are compared and matched in.
+pub(crate) fn dns_name_key(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
 pub(crate) fn prepare_query(domain: &str, record_type: RecordType) -> Result<PreparedName> {
     prepare_query_with(domain, record_type, normalize_query_name)
 }

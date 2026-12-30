@@ -89,12 +89,7 @@ impl ServerResult {
     fn chain_keys(&self) -> Vec<(String, String)> {
         self.cname_chain
             .iter()
-            .map(|r| {
-                (
-                    r.name.trim_end_matches('.').to_ascii_lowercase(),
-                    r.data.comparison_key(),
-                )
-            })
+            .map(|r| (crate::dns::dns_name_key(&r.name), r.data.comparison_key()))
             .collect()
     }
 }

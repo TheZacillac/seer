@@ -366,8 +366,7 @@ fn is_any_host(source: &str) -> bool {
     let host = host_part.split([':', '/']).next().unwrap_or_default();
     host == "*"
         || host.strip_prefix("*.").is_some_and(|suffix| {
-            crate::psl::registrable_domain(&suffix.trim_end_matches('.').to_ascii_lowercase())
-                .is_none()
+            crate::psl::registrable_domain(&crate::dns::dns_name_key(suffix)).is_none()
         })
 }
 

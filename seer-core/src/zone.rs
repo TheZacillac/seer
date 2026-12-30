@@ -177,7 +177,7 @@ pub fn parse_zone(text: &str, origin: Option<&str>) -> Result<Zone> {
     }
     let origin = origin.to_ascii();
     Ok(Zone {
-        origin: origin.trim_end_matches('.').to_ascii_lowercase(),
+        origin: crate::dns::dns_name_key(&origin),
         records,
         unmodelled,
     })
@@ -223,7 +223,7 @@ fn target_of(record: &ZoneRecord) -> Option<String> {
         RecordType::SRV => record.value.split_whitespace().nth(3),
         _ => None,
     }?;
-    Some(token.trim_end_matches('.').to_ascii_lowercase())
+    Some(crate::dns::dns_name_key(token))
 }
 
 /// True when `name` is `zone` or under it.

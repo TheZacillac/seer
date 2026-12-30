@@ -257,7 +257,7 @@ fn row(domain: String, result: Result<LookupResult>, now: Timestamp) -> Portfoli
                 .expiration_date
                 .map(|at| at.duration_since(now).as_hours().div_euclid(24));
             for ns in &info.nameservers {
-                let ns = ns.trim_end_matches('.').to_ascii_lowercase();
+                let ns = crate::dns::dns_name_key(ns);
                 let provider = registrable_domain(&ns).unwrap_or(&ns).to_string();
                 if !row.dns_providers.contains(&provider) {
                     row.dns_providers.push(provider);

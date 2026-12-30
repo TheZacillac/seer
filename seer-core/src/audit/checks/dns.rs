@@ -29,7 +29,6 @@ use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::dns::{
     DelegationReport, DelegationSource, DnsRecord, DnssecReport, DnssecWeakness, LameKind,
-    RecordType,
 };
 use crate::psl::registrable_domain;
 
@@ -88,14 +87,13 @@ pub(crate) const IDS: &[&str] = &[
 fn run_wildcard<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         let mut out = CheckOutput::default();
-        let probe = format!("{}.{}", crate::dns::random_probe_label(), ctx.domain);
-        match ctx.auditor.dns.resolve(&probe, RecordType::A, None).await {
-            Ok(records) => out.ran(
+        match ctx.wildcard_probe().await {
+            (probe, Ok(records)) => out.ran(
                 WILDCARD_CHECK,
                 D,
-                assess_wildcard(ctx.domain, &probe, &records),
+                assess_wildcard(ctx.domain, probe, records),
             ),
-            Err(e) => out.failed(WILDCARD_CHECK, D, &e),
+            (_, Err(e)) => out.failed(WILDCARD_CHECK, D, e),
         }
         out
     })
@@ -377,6 +375,7 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::RecordType;
 
     #[test]
     fn a_random_name_that_resolves_is_a_wildcard() {

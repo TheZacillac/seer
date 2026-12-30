@@ -489,7 +489,7 @@ pub(crate) fn role_hosts(records: &[DnsRecord]) -> Vec<String> {
             RecordData::NS { nameserver } => Some((0, nameserver)),
             _ => None,
         })
-        .map(|(order, host)| (order, host.trim_end_matches('.').to_ascii_lowercase()))
+        .map(|(order, host)| (order, crate::dns::dns_name_key(host)))
         .filter(|(_, host)| !host.is_empty())
         .collect();
     hosts.sort();

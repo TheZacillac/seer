@@ -29,6 +29,7 @@ use futures::future::BoxFuture;
 
 use super::finding::{Category, CheckRun, CheckStatus, Finding};
 use super::Auditor;
+use crate::dns::{DnsRecord, RecordType};
 use crate::error::{Result, SeerError};
 use crate::http::{ResponseHead, SendError};
 use crate::posture::{lookup_email_posture, EmailPosture};
@@ -48,6 +49,9 @@ pub(crate) struct AuditContext<'a> {
     /// `https://<host>/`, fetched once for `web.headers` (the head) and
     /// `web.content` (the page), the same way as `posture`.
     home: OnceCell<HomePage>,
+    /// A random name under the domain and its A lookup, asked once for
+    /// `dns.wildcard` and `dns.guess`.
+    wildcard: OnceCell<(String, Result<Vec<DnsRecord>>)>,
 }
 
 /// The home page fetch: its head, with the body read's own outcome.
@@ -61,6 +65,7 @@ impl<'a> AuditContext<'a> {
             host,
             posture: OnceCell::new(),
             home: OnceCell::new(),
+            wildcard: OnceCell::new(),
         }
     }
 
@@ -70,6 +75,18 @@ impl<'a> AuditContext<'a> {
     pub async fn email_posture(&self) -> &Result<EmailPosture> {
         self.posture
             .get_or_init(|| lookup_email_posture(&self.auditor.dns, self.domain, None))
+            .await
+    }
+
+    /// The A lookup of a random name under the domain, with that name, asked
+    /// on first use (see `posture`): a non-empty answer is a wildcard.
+    pub async fn wildcard_probe(&self) -> &(String, Result<Vec<DnsRecord>>) {
+        self.wildcard
+            .get_or_init(|| async {
+                let probe = format!("{}.{}", crate::dns::random_probe_label(), self.domain);
+                let records = self.auditor.dns.resolve(&probe, RecordType::A, None).await;
+                (probe, records)
+            })
             .await
     }
 
