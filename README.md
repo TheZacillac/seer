@@ -400,6 +400,7 @@ seer audit example.com --junit audit.xml                # Also write JUnit XML (
 seer audit example.com --only email,tls                 # Run only these categories or checks
 seer audit example.com --skip takeover --no-third-party # Leave checks out
 seer audit example.com --with tls.ct-issuers            # Also run an opt-in check
+seer audit example.com --with web.cors,web.ports         # Active probes (CLI only)
 seer audit example.com --estate                         # The domain and every live subdomain
 seer --format json audit example.com      # Machine-readable report
 ```
@@ -493,6 +494,25 @@ depends on and what its mail hosts answer:
   issuer the domain's CAA policy does not allow
   (`tls.ct.issuer-not-in-caa`, Low). crt.sh is often slower than the
   audit's deadline for a large domain, which is why it is opt-in.
+- **Active probes** (opt-in, CLI only): checks that send the host
+  requests a passive lookup would not. They run only from the `seer` CLI
+  when `--with` names them; the Python bindings, the REST API, the MCP
+  server and `seer-server` report them as not applicable (`active probe`),
+  so a shared server never probes hosts for strangers. Private and
+  reserved addresses stay refused.
+  - `web.cors`: one GET with a made-up `Origin`. An echoed origin with
+    credentials allowed is High (`web.cors.any-origin-credentials`);
+    without credentials, Low (`web.cors.any-origin`).
+  - `web.exposed-files`: `/.git/HEAD`, `/.git/config`, `/.env`,
+    `/server-status` and `/.DS_Store`, each counted only when the body
+    looks like the file (`web.exposed-files.found`, at the worst file's
+    severity: High for `.git` and `.env`).
+  - `web.ports`: TCP connects (nothing sent) to the same risky ports as
+    `web.exposure` on up to two of the host's addresses, eight at a time,
+    2 s each (`web.ports.risky-open`, Medium).
+  - `dns.guess`: A lookups of 29 common internal names (`dev`, `staging`,
+    `admin`, `vpn`…) under the domain; skipped when a wildcard answers
+    every name (`dns.guess.found`, Info).
 - **OCSP stapling and HSTS preload**: `seer ssl` reports `ocsp_stapled`
   and warns when a must-staple certificate is served without a staple
   (`tls.cert.must-staple-unstapled`); `seer headers` reports whether the

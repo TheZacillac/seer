@@ -508,6 +508,8 @@ fn audit<'py>(
         skip: skip.unwrap_or_default(),
         no_third_party: !third_party,
         with: with_checks.unwrap_or_default(),
+        // seer-api serves strangers through these bindings: no active probes.
+        allow_active: false,
     };
     let report = run_async(py, async move { AUDITOR.audit(&domain, options).await })?;
     match format.as_deref() {

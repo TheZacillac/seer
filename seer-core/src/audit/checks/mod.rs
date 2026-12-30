@@ -14,6 +14,7 @@ mod dkim;
 mod dns;
 mod email;
 mod exposure;
+mod probes;
 mod registration;
 mod reputation;
 mod revocation;
@@ -165,6 +166,12 @@ pub(crate) struct CheckSpec {
     /// `only`, by its check name): a slow outside source, or a probe that
     /// sends requests a passive lookup would not.
     pub opt_in: bool,
+    /// True when the check sends the host requests a lookup would not
+    /// (unusual headers, guessed paths, TCP connects to other ports, a
+    /// burst of guessed names). Such a check is opt-in too, and runs only
+    /// where the caller allows active probes (the CLI), never for a server
+    /// that audits on other people's behalf.
+    pub active: bool,
 }
 
 /// The reason recorded for a check the caller left out.
@@ -172,6 +179,9 @@ pub(crate) const SKIPPED: &str = "skipped";
 
 /// The reason recorded for an opt-in check nobody asked for.
 pub(crate) const OPT_IN: &str = "opt-in: name it in --with (or [audit] with) to run it";
+
+/// The reason recorded for an active probe where active probes are off.
+pub(crate) const ACTIVE_OFF: &str = "active probe: runs only from the seer CLI";
 
 /// Which checks a run includes: `only` (empty = all) minus `skip`, each a
 /// check name as [`CheckRun`] reports it or a category name; third-party
@@ -183,6 +193,8 @@ pub(crate) struct Selection<'a> {
     pub skip: &'a [String],
     pub with: &'a [String],
     pub third_party: bool,
+    /// Whether active probes ([`CheckSpec::active`]) may run.
+    pub allow_active: bool,
 }
 
 impl Selection<'_> {
@@ -193,6 +205,7 @@ impl Selection<'_> {
         skip: &[],
         with: &[],
         third_party: true,
+        allow_active: false,
     };
 
     fn includes(&self, spec: &CheckSpec, check: &str, category: Category) -> bool {
@@ -250,12 +263,16 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     web::HTTPS_RECORD,
     content::SPEC,
     exposure::SPEC,
+    probes::CORS,
+    probes::FILES,
+    probes::PORTS,
     tls::SPEC,
     ct::SPEC,
     revocation::SPEC,
     dns::DNSSEC,
     dns::DELEGATION,
     dns::WILDCARD,
+    probes::GUESS,
     dependencies::SPEC,
     smtp::SPEC,
     reputation::BLOCKLIST,
@@ -276,6 +293,7 @@ pub(crate) fn all_ids() -> Vec<&'static str> {
         web::IDS,
         content::IDS,
         exposure::IDS,
+        probes::IDS,
         tls::IDS,
         ct::IDS,
         revocation::IDS,
@@ -301,6 +319,16 @@ pub(crate) async fn run_specs(
                 .iter()
                 .any(|&(c, category)| c == check && selection.includes(spec, c, category))
         };
+        if spec.active
+            && !selection.allow_active
+            && spec.checks.iter().any(|(check, _)| selected(check))
+        {
+            let mut output = CheckOutput::default();
+            for &(check, category) in spec.checks {
+                output.not_applicable(check, category, ACTIVE_OFF);
+            }
+            return output;
+        }
         if !spec.checks.iter().any(|(check, _)| selected(check)) {
             let reason = if spec.opt_in
                 && !selection.skip.iter().any(|n| {
@@ -361,12 +389,14 @@ mod tests {
             run: instant,
             third_party: false,
             opt_in: false,
+            active: false,
         },
         CheckSpec {
             checks: &[("slow.a", Category::Web), ("slow.b", Category::Web)],
             run: never,
             third_party: false,
             opt_in: false,
+            active: false,
         },
     ];
 
@@ -437,12 +467,14 @@ mod tests {
             run: instant,
             third_party: true,
             opt_in: false,
+            active: false,
         },
         CheckSpec {
             checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
             run: finds,
             third_party: false,
             opt_in: false,
+            active: false,
         },
         // Would hang: proves a spec with nothing selected never runs.
         CheckSpec {
@@ -450,6 +482,7 @@ mod tests {
             run: never,
             third_party: false,
             opt_in: false,
+            active: false,
         },
     ];
 
@@ -463,6 +496,7 @@ mod tests {
             skip: &skip,
             with: &[],
             third_party,
+            allow_active: false,
         };
         run_specs(SELECTABLE, &ctx, Duration::from_secs(5), selection).await
     }
@@ -525,16 +559,28 @@ mod tests {
             run: instant,
             third_party: false,
             opt_in: true,
+            active: false,
         },
         CheckSpec {
             checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
             run: finds,
             third_party: false,
             opt_in: false,
+            active: false,
         },
     ];
 
     async fn select_with(only: &[&str], skip: &[&str], with: &[&str]) -> CheckOutput {
+        select_specs(OPT_INS, only, skip, with, false).await
+    }
+
+    async fn select_specs(
+        specs: &[CheckSpec],
+        only: &[&str],
+        skip: &[&str],
+        with: &[&str],
+        allow_active: bool,
+    ) -> CheckOutput {
         let auditor = Auditor::new();
         let ctx = AuditContext::new(&auditor, "example.com", "example.com");
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -544,8 +590,40 @@ mod tests {
             skip: &skip,
             with: &with,
             third_party: true,
+            allow_active,
         };
-        run_specs(OPT_INS, &ctx, Duration::from_secs(5), selection).await
+        run_specs(specs, &ctx, Duration::from_secs(5), selection).await
+    }
+
+    #[tokio::test]
+    async fn an_active_probe_runs_only_where_the_caller_allows_it() {
+        const ACTIVE: &[CheckSpec] = &[CheckSpec {
+            checks: &[("fast", Category::Dns)],
+            run: instant,
+            third_party: false,
+            opt_in: true,
+            active: true,
+        }];
+        // Named, but active probes are off here (a server): it says so.
+        let out = select_specs(ACTIVE, &[], &[], &["fast"], false).await;
+        assert_eq!(
+            out.runs[0].status,
+            CheckStatus::NotApplicable {
+                reason: ACTIVE_OFF.into()
+            }
+        );
+        // Allowed but not named: still opt-in.
+        let out = select_specs(ACTIVE, &[], &[], &[], true).await;
+        assert_eq!(
+            out.runs[0].status,
+            CheckStatus::NotApplicable {
+                reason: OPT_IN.into()
+            }
+        );
+        assert_eq!(
+            statuses(&select_specs(ACTIVE, &[], &[], &["fast"], true).await)[0],
+            ("fast", true)
+        );
     }
 
     #[tokio::test]
@@ -591,6 +669,7 @@ mod tests {
             skip: &bad,
             with: &[],
             third_party: true,
+            allow_active: false,
         };
         let err = selection.validate(CHECKS).unwrap_err().to_string();
         assert!(
@@ -608,6 +687,7 @@ mod tests {
             skip: &[],
             with: &[],
             third_party: true,
+            allow_active: false,
         };
         assert!(selection.validate(CHECKS).is_ok());
     }

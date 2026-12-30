@@ -43,12 +43,14 @@ pub(crate) const DNSSEC: CheckSpec = CheckSpec {
     run: run_dnssec,
     third_party: false,
     opt_in: false,
+    active: false,
 };
 pub(crate) const DELEGATION: CheckSpec = CheckSpec {
     checks: &[(DELEGATION_CHECK, D)],
     run: run_delegation,
     third_party: false,
     opt_in: false,
+    active: false,
 };
 
 pub(crate) const WILDCARD: CheckSpec = CheckSpec {
@@ -56,6 +58,7 @@ pub(crate) const WILDCARD: CheckSpec = CheckSpec {
     run: run_wildcard,
     third_party: false,
     opt_in: false,
+    active: false,
 };
 
 #[cfg(test)]

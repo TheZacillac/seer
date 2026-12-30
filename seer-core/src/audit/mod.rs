@@ -72,6 +72,11 @@ pub struct AuditOptions {
     /// Also run these opt-in checks (check names), in addition to the
     /// config file's `[audit] with`.
     pub with: Vec<String>,
+    /// Let active probes run (checks that send the host unusual requests:
+    /// the CORS, exposed-file, port and name-guessing probes) when `with`
+    /// names them. Only the CLI sets it: a server auditing for strangers
+    /// must not probe hosts on their behalf.
+    pub allow_active: bool,
 }
 
 /// The graded audit of one domain.
@@ -296,6 +301,7 @@ impl Auditor {
             skip: &skip,
             with: &with,
             third_party: self.third_party && !options.no_third_party,
+            allow_active: options.allow_active,
         };
         selection.validate(checks::CHECKS)?;
         let output = {

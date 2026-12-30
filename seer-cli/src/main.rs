@@ -466,7 +466,9 @@ enum Commands {
         /// `third_party = false` under `[audit]` does the same
         #[arg(long)]
         no_third_party: bool,
-        /// Also run these opt-in checks (tls.ct-issuers), comma-separated or
+        /// Also run these opt-in checks (tls.ct-issuers, web.exposure, and the
+        /// active probes web.cors, web.exposed-files, web.ports, dns.guess),
+        /// comma-separated or
         /// repeated, in addition to `with` under `[audit]` in the config file
         #[arg(long = "with", value_name = "CHECK", value_delimiter = ',')]
         with_checks: Vec<String>,
@@ -942,6 +944,8 @@ async fn execute_command(
                 skip,
                 no_third_party,
                 with: with_checks,
+                // The CLI probes on its user's own behalf, so active probes may run.
+                allow_active: true,
             };
             if estate {
                 Query::Estate {

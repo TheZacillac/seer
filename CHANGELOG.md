@@ -34,6 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports and CVEs Shodan's InternetDB (no key; free for non-commercial use
   only) lists for the host's addresses. An exposed remote-desktop,
   database or management port and banner-matched CVEs are Medium.
+- **Active audit probes, CLI only.** Four opt-in checks that send the host
+  requests a passive lookup would not: `web.cors` (an echoed `Origin`,
+  High with credentials), `web.exposed-files` (`.git`, `.env`,
+  `/server-status`, `.DS_Store`, content-verified), `web.ports` (TCP
+  connects to the risky-port list) and `dns.guess` (29 common internal
+  names). They run only from the `seer` CLI with `--with`; the Python
+  bindings, REST API, MCP server and `seer-server` never run them
+  (`AuditOptions::allow_active`).
 - **`delegation` works on networks that block direct DNS.** When no
   parent-zone server answers on port 53, it reads the delegation from the
   registry's RDAP record over HTTPS and the zone's NS set from your
