@@ -111,11 +111,7 @@ fn parse_time(text: &str) -> Option<Timestamp> {
 
 /// Whether `name` is `domain`, a name under it, or a wildcard for either.
 fn covers(name: &str, domain: &str) -> bool {
-    let name = name.strip_prefix("*.").unwrap_or(name);
-    name == domain
-        || name
-            .strip_suffix(domain)
-            .is_some_and(|rest| rest.ends_with('.'))
+    crate::dns::in_zone(name.strip_prefix("*.").unwrap_or(name), domain)
 }
 
 /// Turns crt.sh's JSON into one [`Issuance`] per certificate, newest first.

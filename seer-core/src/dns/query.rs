@@ -47,6 +47,7 @@ use hickory_resolver::proto::rr::domain::usage::{
 use hickory_resolver::proto::rr::Name;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::names::dns_name_key;
 use super::rdata::to_dns_record;
 use super::records::{DnsRecord, RecordData, RecordType};
 use super::transport::NoResponse;
@@ -484,18 +485,10 @@ pub(crate) fn header_flags(metadata: &Metadata) -> Vec<String> {
     .collect()
 }
 
-/// A reported DNS name in one comparable spelling: lowercase (RFC 4343),
-/// without the trailing root dot. Every name in a result is already ASCII
-/// (A-labels, see `to_dns_record`), but owner and query names are reported
-/// without the dot and RDATA names such as a CNAME target with it.
-fn name_key(name: &str) -> String {
-    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
-}
-
 /// Orders an ANSWER section for reporting: the CNAME chain that starts at
 /// `query_name` first, hop by hop, then everything else in the server's
 /// order (MX by preference, matching `resolve`). Names compare in one
-/// spelling ([`name_key`]). A CNAME query's answer is left as is.
+/// spelling ([`dns_name_key`]). A CNAME query's answer is left as is.
 pub(crate) fn order_answers(
     query_name: &str,
     record_type: RecordType,
@@ -506,15 +499,15 @@ pub(crate) fn order_answers(
     }
     let mut rest = answers;
     let mut ordered = Vec::with_capacity(rest.len());
-    let mut current = name_key(query_name);
+    let mut current = dns_name_key(query_name);
     // Each hop removes a record, so even a looping chain terminates.
     while let Some(pos) = rest
         .iter()
-        .position(|r| r.record_type == RecordType::CNAME && name_key(&r.name) == current)
+        .position(|r| r.record_type == RecordType::CNAME && dns_name_key(&r.name) == current)
     {
         let hop = rest.remove(pos);
         if let RecordData::CNAME { target } = &hop.data {
-            current = name_key(target);
+            current = dns_name_key(target);
         }
         ordered.push(hop);
     }
@@ -1077,8 +1070,11 @@ mod tests {
                 a("edge.xn--caf-dma.test", "192.0.2.7"),
             ]
         );
-        assert_eq!(name_key("Edge.XN--CAF-DMA.test."), "edge.xn--caf-dma.test");
-        assert_eq!(name_key("WWW.seer.test"), "www.seer.test");
+        assert_eq!(
+            dns_name_key("Edge.XN--CAF-DMA.test."),
+            "edge.xn--caf-dma.test"
+        );
+        assert_eq!(dns_name_key("WWW.seer.test"), "www.seer.test");
     }
 
     #[test]
