@@ -235,8 +235,7 @@ fn parse_date(raw: &str) -> Option<Timestamp> {
 /// `email:` lines in EIS may carry a redaction placeholder; preserve only
 /// real-looking email values.
 fn is_real_value(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    !lower.contains("not disclosed") && !lower.contains("redacted")
+    !crate::whois::is_placeholder_value(value)
 }
 
 #[cfg(test)]
