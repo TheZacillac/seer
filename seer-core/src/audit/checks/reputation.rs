@@ -17,11 +17,13 @@ pub(crate) const BLOCKLIST: CheckSpec = CheckSpec {
     checks: &[(BLOCKLIST_CHECK, Category::Email)],
     run: run_blocklist,
     third_party: true,
+    opt_in: false,
 };
 pub(crate) const RPKI: CheckSpec = CheckSpec {
     checks: &[(RPKI_CHECK, Category::Dns)],
     run: run_rpki,
     third_party: true,
+    opt_in: false,
 };
 
 #[cfg(test)]

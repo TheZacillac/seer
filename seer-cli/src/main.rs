@@ -466,6 +466,10 @@ enum Commands {
         /// `third_party = false` under `[audit]` does the same
         #[arg(long)]
         no_third_party: bool,
+        /// Also run these opt-in checks (tls.ct-issuers), comma-separated or
+        /// repeated, in addition to `with` under `[audit]` in the config file
+        #[arg(long = "with", value_name = "CHECK", value_delimiter = ',')]
+        with_checks: Vec<String>,
         /// Also write the report as SARIF 2.1.0 to this file (for code
         /// scanning); the normal output still goes to stdout
         #[arg(long, value_name = "FILE")]
@@ -926,6 +930,7 @@ async fn execute_command(
             only,
             skip,
             no_third_party,
+            with_checks,
             sarif,
             junit,
             estate,
@@ -936,6 +941,7 @@ async fn execute_command(
                 only,
                 skip,
                 no_third_party,
+                with: with_checks,
             };
             if estate {
                 Query::Estate {

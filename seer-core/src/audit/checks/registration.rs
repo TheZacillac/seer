@@ -20,6 +20,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, Category::Registration)],
     run,
     third_party: false,
+    opt_in: false,
 };
 
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub(crate) const IDS: &[&str] = &[
     "registration.lock.transfer",
     "registration.lock.update",
     "registration.lock.delete",
+    "registration.lock.registry",
     "registration.age.young",
     "registration.status.unregistered",
 ];
@@ -191,6 +193,20 @@ pub(crate) fn findings(domain: &str, reg: &Registration<'_>) -> Vec<Finding> {
                     .fix("Set clientDeleteProhibited."),
             );
         }
+        // Registry lock sets the server* statuses, which only the registry
+        // can lift after an out-of-band check: a stolen registrar login
+        // cannot move the nameservers. serverUpdateProhibited is its mark
+        // (serverTransferProhibited alone is often a new-registration hold).
+        if !has_status_key(reg.statuses, "serverupdateprohibited") {
+            out.push(
+                new(
+                    "registration.lock.registry",
+                    Severity::Info,
+                    "No registry lock",
+                )
+                .fix("For a domain that matters, ask the registrar for registry lock (serverUpdateProhibited, serverTransferProhibited, serverDeleteProhibited): changes then need the registry's manual check."),
+            );
+        }
     }
 
     // A negative age (creation date in the future) is bad data, not youth.
@@ -241,6 +257,7 @@ mod tests {
             "clientTransferProhibited",
             "clientUpdateProhibited",
             "clientDeleteProhibited",
+            "serverUpdateProhibited",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -248,9 +265,17 @@ mod tests {
     }
 
     #[test]
-    fn a_healthy_locked_domain_has_no_findings() {
+    fn registrar_locks_alone_get_the_registry_lock_note() {
         let statuses = locked();
         assert!(findings("example.com", &reg(&statuses)).is_empty());
+        // Registrar locks without the registry's: an Info note only.
+        let statuses: Vec<String> = locked()
+            .into_iter()
+            .filter(|s| s.starts_with("client"))
+            .collect();
+        let f = findings("example.com", &reg(&statuses));
+        assert_eq!(ids(&f), vec!["registration.lock.registry"]);
+        assert_eq!(f[0].severity, Severity::Info);
     }
 
     #[test]
@@ -297,7 +322,11 @@ mod tests {
         let f = findings("example.com", &reg(&statuses));
         assert_eq!(
             ids(&f),
-            vec!["registration.lock.transfer", "registration.lock.update"]
+            vec![
+                "registration.lock.transfer",
+                "registration.lock.update",
+                "registration.lock.registry"
+            ]
         );
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[1].severity, Severity::Low);

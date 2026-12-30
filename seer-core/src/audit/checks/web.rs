@@ -32,22 +32,26 @@ pub(crate) const HEADERS: CheckSpec = CheckSpec {
     checks: &[(HEADERS_CHECK, W)],
     run: run_headers,
     third_party: false,
+    opt_in: false,
 };
 pub(crate) const UPGRADE: CheckSpec = CheckSpec {
     checks: &[(UPGRADE_CHECK, W)],
     run: run_upgrade,
     third_party: false,
+    opt_in: false,
 };
 pub(crate) const SECURITY_TXT: CheckSpec = CheckSpec {
     checks: &[(SECURITY_TXT_CHECK, W)],
     run: run_security_txt,
     third_party: false,
+    opt_in: false,
 };
 
 pub(crate) const HTTPS_RECORD: CheckSpec = CheckSpec {
     checks: &[(HTTPS_RECORD_CHECK, W)],
     run: run_https_record,
     third_party: false,
+    opt_in: false,
 };
 
 #[cfg(test)]

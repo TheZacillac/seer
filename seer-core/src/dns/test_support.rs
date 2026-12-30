@@ -364,6 +364,12 @@ pub(crate) enum MockReply {
         chain: Vec<Record>,
         soa: &'static str,
     },
+    /// Response code `code` with these complete records in AUTHORITY (see
+    /// [`record`]) — e.g. the NSEC records of a signed zone's denial.
+    Denial {
+        code: ResponseCode,
+        authority: Vec<Record>,
+    },
 }
 
 /// Binds a UDP socket on an ephemeral loopback port and answers every query
@@ -573,6 +579,12 @@ where
                         response.metadata.response_code = code;
                         response.add_answers(chain);
                         response.add_authority(zone_soa(soa));
+                    }
+                    MockReply::Denial { code, authority } => {
+                        response.metadata.response_code = code;
+                        for record in authority {
+                            response.add_authority(record);
+                        }
                     }
                 }
             }

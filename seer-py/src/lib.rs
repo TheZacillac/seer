@@ -487,7 +487,7 @@ call_fn! {
 /// blocklists, RPKI). `format="sarif"` returns the report as a SARIF 2.1.0
 /// dict and `format="junit"` as a JUnit XML string.
 #[pyfunction]
-#[pyo3(signature = (domain, only = None, skip = None, third_party = true, format = None))]
+#[pyo3(signature = (domain, only = None, skip = None, third_party = true, format = None, with_checks = None))]
 fn audit<'py>(
     py: Python<'py>,
     domain: String,
@@ -495,6 +495,7 @@ fn audit<'py>(
     skip: Option<Vec<String>>,
     third_party: bool,
     format: Option<String>,
+    with_checks: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     if !matches!(format.as_deref(), None | Some("sarif" | "junit")) {
         return Err(PyValueError::new_err(
@@ -506,6 +507,7 @@ fn audit<'py>(
         only: only.unwrap_or_default(),
         skip: skip.unwrap_or_default(),
         no_third_party: !third_party,
+        with: with_checks.unwrap_or_default(),
     };
     let report = run_async(py, async move { AUDITOR.audit(&domain, options).await })?;
     match format.as_deref() {

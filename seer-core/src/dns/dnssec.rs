@@ -138,6 +138,11 @@ pub enum DnssecWeakness {
     /// The DNSKEY signature has under a tenth of its validity left — a
     /// signer that re-signs on schedule never lets it get that low.
     SignatureExpiring,
+    /// The zone denies names with plain NSEC records that link one real
+    /// name to the next, so anyone can list every name in it (zone
+    /// walking). Online signers that answer with a minimal NSEC around the
+    /// queried name (RFC 4470, compact denial) are not walkable.
+    NsecWalkable,
 }
 
 /// The depth of DNSSEC verification performed for a [`DnssecReport`].
@@ -416,6 +421,31 @@ impl DnssecChecker {
         Some(signatures)
     }
 
+    /// Whether the zone's denial of a random name can be walked: `Some(true)`
+    /// when an NSEC record links two real names, `Some(false)` for any other
+    /// denial (NSEC3, or a minimal NSEC around the queried name), `None`
+    /// when the read failed. One query with the DO and CD bits.
+    async fn lookup_zone_walkable(&self, zone: &str) -> Option<bool> {
+        let qname = Name::from_ascii(fqdn(&format!(
+            "{}.{zone}",
+            crate::dns::query::random_probe_label()
+        )))
+        .ok()?;
+        let request = self
+            .transport
+            .dnssec_request(qname.clone(), HickoryRecordType::A);
+        let message = self
+            .transport
+            .query(
+                self.config.name_servers(),
+                &request,
+                self.transport.deadline(),
+            )
+            .await
+            .ok()?;
+        Some(nsec_is_walkable(&qname, &message.authorities))
+    }
+
     /// Finds the apex of the zone that holds `name`.
     ///
     /// DS lives at a zone cut and DNSKEY at a zone apex, so querying them at
@@ -564,13 +594,15 @@ impl DnssecChecker {
         };
         // The NSEC3 parameters and the DNSKEY signature ride along: they
         // only add advisories, so a failed or late read is simply `None`.
-        let (ds_result, dnskey_result, nsec3, signatures) = tokio::join!(
+        let (ds_result, dnskey_result, nsec3, signatures, walkable) = tokio::join!(
             tokio::time::timeout_at(deadline, self.lookup_ds(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_dnskeys(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_nsec3(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_dnskey_signatures(&zone)),
+            tokio::time::timeout_at(deadline, self.lookup_zone_walkable(&zone)),
         );
         let nsec3 = nsec3.ok().flatten();
+        let walkable = walkable.ok().flatten() == Some(true);
         let signatures = signatures.ok().flatten().unwrap_or_default();
         let ds_result = ds_result.unwrap_or_else(|_| Err(out_of_time()));
         let dnskey_result = dnskey_result.unwrap_or_else(|_| Err(out_of_time()));
@@ -763,13 +795,16 @@ impl DnssecChecker {
         } else {
             (None, None)
         };
-        let weaknesses = find_weaknesses(
+        let mut weaknesses = find_weaknesses(
             &ds_info,
             &dnskey_info,
             nsec3,
             signature,
             jiff::Timestamp::now(),
         );
+        if has_dnskey && walkable {
+            weaknesses.push(DnssecWeakness::NsecWalkable);
+        }
         issues.extend(hygiene_issues(&weaknesses, nsec3, signature));
 
         let enabled = has_ds || has_dnskey;
@@ -986,9 +1021,27 @@ fn hygiene_issues(
                 "the DNSKEY signature expires at {expiration}, with under a tenth of its \
                  validity left \u{2014} the zone is not being re-signed on schedule"
             )),
+            DnssecWeakness::NsecWalkable => Some(
+                "the zone denies names with plain NSEC records, so every name in it can be \
+                 listed (zone walking)"
+                    .to_string(),
+            ),
             DnssecWeakness::DeprecatedAlgorithm | DnssecWeakness::Sha1Digest => None,
         })
         .collect()
+}
+
+/// True when an NSEC record in a denial of `qname` links two real names.
+/// A minimal NSEC (RFC 4470 white lies, black lies, RFC 9824 compact
+/// denial) is owned by `qname` or names a successor under it
+/// (`\000.qname`), so it reveals nothing. Pure.
+fn nsec_is_walkable(qname: &Name, authority: &[Record]) -> bool {
+    authority.iter().any(|record| match &record.data {
+        RData::DNSSEC(DNSSECRData::NSEC(nsec)) => {
+            !qname.zone_of(&record.name) && !qname.zone_of(nsec.next_domain_name())
+        }
+        _ => false,
+    })
 }
 
 /// The ASCII owner name of a DNS record: lowercase, no trailing root dot.
@@ -1550,6 +1603,75 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.contains("signature expired")));
+    }
+
+    #[test]
+    fn only_an_nsec_between_two_real_names_is_walkable() {
+        use crate::dns::test_support::record;
+        use hickory_resolver::proto::dnssec::rdata::NSEC;
+        let qname = Name::from_ascii("seer-probe-1.z.test.").unwrap();
+        let nsec = |owner: &str, next: Name| {
+            record(
+                owner,
+                300,
+                RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(next, [HickoryRecordType::A]))),
+            )
+        };
+        let name = |n: &str| Name::from_ascii(n).unwrap();
+        // `\000.qname`, the name right after the queried one.
+        let successor = Name::from_labels([&[0u8][..]])
+            .unwrap()
+            .append_name(&qname)
+            .unwrap();
+        // Classic NSEC: the predecessor links to the successor.
+        assert!(nsec_is_walkable(
+            &qname,
+            &[nsec("mail.z.test.", name("www.z.test."))]
+        ));
+        // Black lies / compact denial: owned by the queried name.
+        assert!(!nsec_is_walkable(
+            &qname,
+            &[nsec("seer-probe-1.z.test.", successor.clone())]
+        ));
+        // White lies (RFC 4470): an epsilon predecessor and `\000.qname`.
+        assert!(!nsec_is_walkable(
+            &qname,
+            &[nsec("seer-probe-0zzz.z.test.", successor)]
+        ));
+        // No NSEC at all (NSEC3, unsigned).
+        assert!(!nsec_is_walkable(&qname, &[]));
+    }
+
+    /// The random-name denial is read, and a walkable chain is a weakness of
+    /// a signed zone.
+    #[tokio::test]
+    async fn check_reports_a_walkable_nsec_chain() {
+        use crate::dns::test_support::record;
+        use hickory_resolver::proto::dnssec::rdata::NSEC;
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("walk.test", WireType::SOA) => MockReply::Answer(vec![soa_rdata("walk.test")]),
+            ("walk.test", WireType::DS) => {
+                MockReply::Answer(vec![ds_rdata(ds_for("walk.test", &test_key()))])
+            }
+            ("walk.test", WireType::DNSKEY) => MockReply::Answer(vec![dnskey_rdata(test_key())]),
+            (name, WireType::A) if name.starts_with("seer-probe-") => MockReply::Denial {
+                code: ResponseCode::NXDomain,
+                authority: vec![record(
+                    "mail.walk.test.",
+                    300,
+                    RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
+                        Name::from_ascii("www.walk.test.").unwrap(),
+                        [HickoryRecordType::A],
+                    ))),
+                )],
+            },
+            _ => MockReply::NoData,
+        })
+        .await;
+        let report = mock_checker(port).check("walk.test").await.unwrap();
+        assert_eq!(report.status, "signed", "{report:?}");
+        assert_eq!(report.weaknesses, vec![DnssecWeakness::NsecWalkable]);
+        assert!(report.issues.iter().any(|i| i.contains("zone walking")));
     }
 
     /// Regression: the signature that expires first was reported, though a

@@ -7,6 +7,8 @@
 //! spec concurrently under one deadline; a spec still running at the
 //! deadline has each of its checks recorded as incomplete.
 
+mod content;
+mod ct;
 mod dependencies;
 mod dkim;
 mod dns;
@@ -156,18 +158,27 @@ pub(crate) struct CheckSpec {
     /// domain's addresses (not the domain's own hosts, its DNS or its
     /// registry), so `third_party = false` can leave it out.
     pub third_party: bool,
+    /// True when the check runs only if a caller names it in `with` (or in
+    /// `only`, by its check name): a slow outside source, or a probe that
+    /// sends requests a passive lookup would not.
+    pub opt_in: bool,
 }
 
 /// The reason recorded for a check the caller left out.
 pub(crate) const SKIPPED: &str = "skipped";
 
+/// The reason recorded for an opt-in check nobody asked for.
+pub(crate) const OPT_IN: &str = "opt-in: name it in --with (or [audit] with) to run it";
+
 /// Which checks a run includes: `only` (empty = all) minus `skip`, each a
 /// check name as [`CheckRun`] reports it or a category name; third-party
-/// checks only when `third_party`.
+/// checks only when `third_party`; an opt-in check only when `with` or
+/// `only` names it by its check name.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Selection<'a> {
     pub only: &'a [String],
     pub skip: &'a [String],
+    pub with: &'a [String],
     pub third_party: bool,
 }
 
@@ -177,14 +188,19 @@ impl Selection<'_> {
     pub(crate) const ALL: Selection<'static> = Selection {
         only: &[],
         skip: &[],
+        with: &[],
         third_party: true,
     };
 
     fn includes(&self, spec: &CheckSpec, check: &str, category: Category) -> bool {
         let named = |names: &[String]| names.iter().any(|n| n == check || n == category.as_str());
-        (self.third_party || !spec.third_party)
-            && (self.only.is_empty() || named(self.only))
-            && !named(self.skip)
+        let asked = |names: &[String]| names.iter().any(|n| n == check);
+        let chosen = if spec.opt_in {
+            asked(self.with) || asked(self.only)
+        } else {
+            self.only.is_empty() || named(self.only)
+        };
+        (self.third_party || !spec.third_party) && chosen && !named(self.skip)
     }
 
     /// Errors on a selector that names no check and no category.
@@ -196,7 +212,13 @@ impl Selection<'_> {
                     .flat_map(|s| s.checks.iter())
                     .any(|(check, _)| *check == name)
         };
-        match self.only.iter().chain(self.skip).find(|n| !known(n)) {
+        match self
+            .only
+            .iter()
+            .chain(self.skip)
+            .chain(self.with)
+            .find(|n| !known(n))
+        {
             None => Ok(()),
             Some(unknown) => {
                 let mut names: Vec<&str> = Category::ALL.iter().map(|c| c.as_str()).collect();
@@ -223,9 +245,12 @@ pub(crate) static CHECKS: &[CheckSpec] = &[
     web::UPGRADE,
     web::SECURITY_TXT,
     web::HTTPS_RECORD,
+    content::SPEC,
     tls::SPEC,
+    ct::SPEC,
     dns::DNSSEC,
     dns::DELEGATION,
+    dns::WILDCARD,
     dependencies::SPEC,
     smtp::SPEC,
     reputation::BLOCKLIST,
@@ -244,7 +269,9 @@ pub(crate) fn all_ids() -> Vec<&'static str> {
         email::IDS,
         dkim::IDS,
         web::IDS,
+        content::IDS,
         tls::IDS,
+        ct::IDS,
         dns::IDS,
         takeover::IDS,
     ];
@@ -268,9 +295,19 @@ pub(crate) async fn run_specs(
                 .any(|&(c, category)| c == check && selection.includes(spec, c, category))
         };
         if !spec.checks.iter().any(|(check, _)| selected(check)) {
+            let reason = if spec.opt_in
+                && !selection.skip.iter().any(|n| {
+                    spec.checks
+                        .iter()
+                        .any(|(check, category)| n == check || n == category.as_str())
+                }) {
+                OPT_IN
+            } else {
+                SKIPPED
+            };
             let mut output = CheckOutput::default();
             for &(check, category) in spec.checks {
-                output.not_applicable(check, category, SKIPPED);
+                output.not_applicable(check, category, reason);
             }
             return output;
         }
@@ -316,11 +353,13 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: false,
+            opt_in: false,
         },
         CheckSpec {
             checks: &[("slow.a", Category::Web), ("slow.b", Category::Web)],
             run: never,
             third_party: false,
+            opt_in: false,
         },
     ];
 
@@ -390,17 +429,20 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: true,
+            opt_in: false,
         },
         CheckSpec {
             checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
             run: finds,
             third_party: false,
+            opt_in: false,
         },
         // Would hang: proves a spec with nothing selected never runs.
         CheckSpec {
             checks: &[("slow.a", Category::Web)],
             run: never,
             third_party: false,
+            opt_in: false,
         },
     ];
 
@@ -412,6 +454,7 @@ mod tests {
         let selection = Selection {
             only: &only,
             skip: &skip,
+            with: &[],
             third_party,
         };
         run_specs(SELECTABLE, &ctx, Duration::from_secs(5), selection).await
@@ -469,12 +512,77 @@ mod tests {
         assert!(out.findings.len() == 2);
     }
 
+    const OPT_INS: &[CheckSpec] = &[
+        CheckSpec {
+            checks: &[("fast", Category::Dns)],
+            run: instant,
+            third_party: false,
+            opt_in: true,
+        },
+        CheckSpec {
+            checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
+            run: finds,
+            third_party: false,
+            opt_in: false,
+        },
+    ];
+
+    async fn select_with(only: &[&str], skip: &[&str], with: &[&str]) -> CheckOutput {
+        let auditor = Auditor::new();
+        let ctx = AuditContext::new(&auditor, "example.com", "example.com");
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (only, skip, with) = (names(only), names(skip), names(with));
+        let selection = Selection {
+            only: &only,
+            skip: &skip,
+            with: &with,
+            third_party: true,
+        };
+        run_specs(OPT_INS, &ctx, Duration::from_secs(5), selection).await
+    }
+
+    #[tokio::test]
+    async fn an_opt_in_check_runs_only_when_named() {
+        // Not asked for: not applicable, with the opt-in reason.
+        let out = select_with(&[], &[], &[]).await;
+        assert_eq!(statuses(&out)[0], ("fast", false));
+        assert_eq!(
+            out.runs[0].status,
+            CheckStatus::NotApplicable {
+                reason: OPT_IN.into()
+            }
+        );
+        // Its category in `only` is not enough; its name is.
+        assert_eq!(
+            statuses(&select_with(&["dns"], &[], &[]).await)[0],
+            ("fast", false)
+        );
+        assert_eq!(
+            statuses(&select_with(&["fast"], &[], &[]).await)[0],
+            ("fast", true)
+        );
+        let out = select_with(&[], &[], &["fast"]).await;
+        assert_eq!(
+            statuses(&out),
+            [("fast", true), ("pair.a", true), ("pair.b", true)]
+        );
+        // Skip still wins, and says so.
+        let out = select_with(&[], &["fast"], &["fast"]).await;
+        assert_eq!(
+            out.runs[0].status,
+            CheckStatus::NotApplicable {
+                reason: SKIPPED.into()
+            }
+        );
+    }
+
     #[test]
     fn an_unknown_selector_is_an_error_naming_the_known_ones() {
         let bad = ["tls.cypher".to_string()];
         let selection = Selection {
             only: &[],
             skip: &bad,
+            with: &[],
             third_party: true,
         };
         let err = selection.validate(CHECKS).unwrap_err().to_string();
@@ -491,19 +599,20 @@ mod tests {
         let selection = Selection {
             only: &all,
             skip: &[],
+            with: &[],
             third_party: true,
         };
         assert!(selection.validate(CHECKS).is_ok());
     }
 
     #[test]
-    fn only_the_reputation_checks_are_third_party() {
+    fn only_the_reputation_and_ct_checks_are_third_party() {
         let third: Vec<&str> = CHECKS
             .iter()
             .filter(|s| s.third_party)
             .flat_map(|s| s.checks.iter().map(|(c, _)| *c))
             .collect();
-        assert_eq!(third, ["email.blocklist", "dns.rpki"]);
+        assert_eq!(third, ["tls.ct-issuers", "email.blocklist", "dns.rpki"]);
     }
 
     #[test]
