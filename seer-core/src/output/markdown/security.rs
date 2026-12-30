@@ -3,7 +3,8 @@
 //! confusables, and classified subdomains.
 
 use super::{
-    caa_body, heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe,
+    bullet_section, caa_body, heading, or_dash, table_header, Bullets, MarkdownFormatter, MdCode,
+    MdCodeCell, MdSafe,
 };
 use crate::caa::CaaPolicy;
 use crate::confusables::ConfusableReport;
@@ -15,21 +16,6 @@ use crate::posture::{EmailPosture, PostureVerdict};
 use crate::routing::RoutingReport;
 use crate::subdomains::{SubdomainBaselineDiff, SubdomainClassification, SubdomainStatus};
 use crate::takeover::{TakeoverReport, TakeoverVerdict};
-
-/// Appends a `### title` section of one text bullet per remote item;
-/// nothing when there are none.
-fn bullet_section(out: &mut Vec<String>, title: &str, items: &[String]) {
-    if items.is_empty() {
-        return;
-    }
-    out.extend([String::new(), format!("### {title}"), String::new()]);
-    out.extend(items.iter().map(|item| format!("- {}", MdSafe(item))));
-}
-
-/// Remote text for a table cell, or `—` when absent.
-fn or_dash(value: Option<&str>) -> String {
-    value.map_or_else(|| "—".to_string(), |v| MdSafe(v).to_string())
-}
 
 impl MarkdownFormatter {
     pub(super) fn format_drift(&self, report: &DriftReport) -> String {
@@ -311,10 +297,21 @@ impl MarkdownFormatter {
         );
         if !report.listings.is_empty() {
             out.extend([String::new(), "### Listings".to_string(), String::new()]);
-            table_header(&mut out, &["Target", "List", "Codes"]);
+            table_header(&mut out, &["Target", "Host", "List", "Codes"]);
             for l in &report.listings {
+                // The MX or web host the listed address belongs to, as in the human view.
+                let whose = report
+                    .targets
+                    .iter()
+                    .find(|t| t.value == l.target)
+                    .and_then(|t| {
+                        t.host
+                            .as_deref()
+                            .map(|h| format!("{} {}", t.role.as_str(), MdSafe(h)))
+                    })
+                    .unwrap_or_else(|| "—".to_string());
                 out.push(format!(
-                    "| `{}` | {} | {} |",
+                    "| `{}` | {whose} | {} | {} |",
                     MdCodeCell(&l.target),
                     MdSafe(&l.list),
                     MdSafe(&l.codes.join(", ")),

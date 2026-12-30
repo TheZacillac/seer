@@ -648,7 +648,6 @@ mod tests {
         colored::control::set_override(true);
         let f = HumanFormatter::new();
         let out = f.format_diff(&make_sample_diff());
-        colored::control::unset_override();
 
         // In make_sample_diff, Organization is (None, Some("Google LLC")) →
         // differ row. The row-level red color for differ rows is the bright-red

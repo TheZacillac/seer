@@ -151,17 +151,20 @@ static_regex! {
 /// Invisible Unicode format characters that reorder or hide text without
 /// being control characters: zero-width space/joiners and LRM/RLM
 /// (U+200B–U+200F), the bidi embeddings and overrides (U+202A–U+202E) and
-/// isolates (U+2066–U+2069), the Arabic letter mark (U+061C) and the BOM
-/// (U+FEFF). A "Trojan Source" override can make remote text read as
-/// something it isn't, so every renderer drops them.
+/// isolates (U+2066–U+2069), the word joiner and invisible operators
+/// (U+2060–U+2064), the Arabic letter mark (U+061C), the BOM (U+FEFF) and
+/// the tag characters (U+E0000–U+E007F). A "Trojan Source" override can
+/// make remote text read as something it isn't, so every renderer drops them.
 fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{2064}'
             | '\u{061C}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -198,6 +201,14 @@ pub fn markdown_text(s: &str) -> String {
 /// "expires in 0 days".
 fn days_until(when: Timestamp) -> i64 {
     crate::dates::days_until(when, Timestamp::now())
+}
+
+/// `1 report` / `3 reports`.
+fn reports(count: usize) -> String {
+    match count {
+        1 => "1 report".to_string(),
+        n => format!("{n} reports"),
+    }
 }
 
 /// `1 day` / `N days`.
@@ -577,9 +588,13 @@ fn yaml_needs_quoting(s: &str) -> bool {
     if s.is_empty() || s != s.trim() {
         return true;
     }
-    if s.chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-    {
+    if s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+            )
+    }) {
         return true;
     }
     if matches!(
@@ -620,6 +635,10 @@ fn yaml_quote(s: &str) -> String {
             '\u{0085}' => out.push_str("\\N"),
             '\u{2028}' => out.push_str("\\L"),
             '\u{2029}' => out.push_str("\\P"),
+            // BOM and noncharacters YAML forbids in a document, even quoted.
+            '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
             // C0/C1 controls + DEL → YAML \xXX escape (all <= 0x9F, two digits).
             c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
             c => out.push(c),
@@ -845,6 +864,8 @@ mod tests {
         // passed through, so remote text could read as something else.
         let trojan = "a\u{202E}b\u{2066}c\u{200B}d\u{FEFF}e\u{061C}f\u{200E}g\u{2069}";
         assert_eq!(sanitize_line(trojan), "abcdefg");
+        // The word joiner and tag characters are invisible too.
+        assert_eq!(sanitize_line("Pay\u{2060}Pal\u{E0041}\u{E007F}"), "PayPal");
         // Ordinary non-ASCII text is kept.
         assert_eq!(sanitize_line("café — ü"), "café — ü");
     }
@@ -1031,6 +1052,11 @@ mod tests {
         assert_eq!(y("a\u{2028}b"), "\"a\\Lb\"");
         assert_eq!(y("a\u{2029}b"), "\"a\\Pb\"");
         assert_eq!(y("a\u{0085}b"), "\"a\\Nb\"");
+        // Noncharacters and the BOM are forbidden even inside quotes.
+        assert_eq!(
+            y("a\u{FFFE}b\u{FFFF}c\u{FEFF}"),
+            "\"a\\ufffeb\\uffffc\\ufeff\""
+        );
 
         let doc = format_as_yaml(&json!({ "k\u{2028}ey": "v" }), 0);
         assert_eq!(doc, "\"k\\Ley\": v");

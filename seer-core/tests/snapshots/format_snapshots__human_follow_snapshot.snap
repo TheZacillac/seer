@@ -11,5 +11,5 @@ expression: human ().format_follow (& fixture_follow())
   [1;96mDuration[0m: [97m1m 5s[0m
 
   [1;96mIteration Details[0m:
-    [12:00:00] #1: 1 record(s) - [97minitial[0m
-    [12:00:30] #2: 1 record(s) - [1;93mCHANGED[0m
+    [12:00:00 UTC] #1: 1 record(s) - [97minitial[0m
+    [12:00:30 UTC] #2: 1 record(s) - [1;93mCHANGED[0m
