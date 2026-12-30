@@ -387,7 +387,7 @@ impl MarkdownFormatter {
         for r in &report.registered {
             let created = r
                 .creation_date
-                .map_or_else(|| "—".to_string(), |d| d.strftime("%Y-%m-%d").to_string());
+                .map_or_else(|| "—".to_string(), crate::dates::ymd);
             out.push(format!(
                 "| {} | {} | {created} | {} |",
                 MdSafe(&r.domain),

@@ -185,7 +185,7 @@ impl HumanFormatter {
     fn format_expiry_status(&self, date: Timestamp, days_until: i64) -> String {
         let text = format!(
             "{} ({})",
-            date.strftime("%Y-%m-%d"),
+            crate::dates::ymd(date),
             expiry_phrase(days_until)
         );
         self.emphasize(&text, expiry_emphasis(days_until))
@@ -245,7 +245,7 @@ impl Rows<'_> {
     /// `label: YYYY-MM-DD`, skipped when absent.
     fn date(&mut self, label: &str, date: Option<Timestamp>) {
         if let Some(date) = date {
-            let value = self.f.value(&date.strftime("%Y-%m-%d").to_string());
+            let value = self.f.value(&crate::dates::ymd(date));
             self.kv(label, value);
         }
     }

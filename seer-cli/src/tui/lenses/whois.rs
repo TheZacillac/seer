@@ -14,15 +14,15 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
         ("organization", or_dash(w.organization.as_deref())),
         (
             "created",
-            or_dash(w.creation_date.map(|d| d.strftime("%Y-%m-%d"))),
+            or_dash(w.creation_date.map(seer_core::output::ymd)),
         ),
         (
             "updated",
-            or_dash(w.updated_date.map(|d| d.strftime("%Y-%m-%d"))),
+            or_dash(w.updated_date.map(seer_core::output::ymd)),
         ),
         (
             "expires",
-            or_dash(w.expiration_date.map(|d| d.strftime("%Y-%m-%d"))),
+            or_dash(w.expiration_date.map(seer_core::output::ymd)),
         ),
         ("dnssec", or_dash(w.dnssec.as_deref())),
         ("nameservers", w.nameservers.join("  ")),

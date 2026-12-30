@@ -172,7 +172,7 @@ impl HumanFormatter {
                 diff.new.len(),
                 diff.resolved.len(),
                 diff.unchanged,
-                diff.recorded_at.strftime("%Y-%m-%d")
+                crate::dates::ymd(diff.recorded_at)
             );
             // Counts only: the verdict is the Gate row's, in words. Color
             // here was its sole carrier, lost when piped or under NO_COLOR.

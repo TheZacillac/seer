@@ -503,7 +503,7 @@ impl HumanFormatter {
             for r in &report.registered {
                 let created = r
                     .creation_date
-                    .map(|d| d.strftime("%Y-%m-%d").to_string())
+                    .map(crate::dates::ymd)
                     .unwrap_or_else(|| "unknown".to_string());
                 let registrar = r.registrar.as_deref().unwrap_or("-");
                 out.push(format!(

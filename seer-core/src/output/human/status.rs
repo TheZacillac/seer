@@ -204,8 +204,8 @@ impl HumanFormatter {
                     "Validity",
                     format!(
                         "{} to {}",
-                        self.value(&cert.valid_from.strftime("%Y-%m-%d").to_string()),
-                        self.value(&cert.valid_until.strftime("%Y-%m-%d").to_string())
+                        self.value(&crate::dates::ymd(cert.valid_from)),
+                        self.value(&crate::dates::ymd(cert.valid_until))
                     ),
                 );
             }

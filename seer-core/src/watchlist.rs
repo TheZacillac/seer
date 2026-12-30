@@ -720,7 +720,7 @@ fn apply_certificates(
     for cert in &new {
         let date = cert
             .not_before
-            .map(|t| t.strftime("%Y-%m-%d").to_string())
+            .map(crate::dates::ymd)
             .unwrap_or_else(|| "unknown date".to_string());
         result.issues.push(format!(
             "New certificate issued {date} by {} for {}",

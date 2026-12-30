@@ -127,6 +127,7 @@ mod human;
 mod json;
 mod markdown;
 
+pub use crate::dates::ymd;
 pub use dig::{dig_short, dig_trace_short};
 pub use human::HumanFormatter;
 pub use json::JsonFormatter;

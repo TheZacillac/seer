@@ -297,7 +297,7 @@ fn record_table<'r>(out: &mut Vec<String>, records: impl IntoIterator<Item = &'r
 fn expiry(date: Timestamp, days_until: i64) -> String {
     format!(
         "`{}` ({})",
-        date.strftime("%Y-%m-%d"),
+        crate::dates::ymd(date),
         expiry_phrase(days_until)
     )
 }
@@ -353,7 +353,7 @@ impl Bullets<'_> {
     fn date(&mut self, label: &str, date: Option<Timestamp>) {
         if let Some(date) = date {
             self.0
-                .push(format!("- **{label}**: `{}`", date.strftime("%Y-%m-%d")));
+                .push(format!("- **{label}**: `{}`", crate::dates::ymd(date)));
         }
     }
 

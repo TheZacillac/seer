@@ -53,10 +53,7 @@ pub fn page(
                 ),
                 Field::new("source", e.result.protocol().unwrap_or("—")),
                 Field::new("registrar", or_dash(registrar)),
-                Field::new(
-                    "expires",
-                    or_dash(expires.map(|d| d.strftime("%Y-%m-%d").to_string())),
-                ),
+                Field::new("expires", or_dash(expires.map(seer_core::output::ymd))),
             ])
         });
     let table = TableBlock::new(

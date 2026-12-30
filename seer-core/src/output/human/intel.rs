@@ -17,7 +17,7 @@ use crate::sweep::{SweepReport, SweepState};
 use crate::zone::{ZoneCheckReport, ZoneDiffKind};
 
 fn day(at: Timestamp) -> String {
-    at.strftime("%Y-%m-%d").to_string()
+    crate::dates::ymd(at)
 }
 
 /// `1 report` / `3 reports`.

@@ -7,10 +7,10 @@
 //! [`DomainDiff::errors`], so a failed check is never shown as a real answer
 //! (a status error used to read as "does not resolve").
 
-use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
+use crate::dates::ymd;
 use crate::error::{Result, SeerError};
 use crate::lookup::{LookupResult, SmartLookup};
 use crate::status::{StatusClient, StatusResponse};
@@ -143,11 +143,6 @@ fn failures(legs: &[(&str, &str, Option<&SeerError>)]) -> Vec<String> {
             ))
         })
         .collect()
-}
-
-/// `YYYY-MM-DD`, the date form every diff field uses.
-fn ymd(date: Timestamp) -> String {
-    date.strftime("%Y-%m-%d").to_string()
 }
 
 fn build_registration_diff(a: Option<&LookupResult>, b: Option<&LookupResult>) -> RegistrationDiff {
