@@ -87,6 +87,21 @@ impl<'a> AuditContext<'a> {
     }
 }
 
+/// The first `max` of `items` joined by `sep`, then `+N more` for the rest:
+/// a long list in a finding's evidence.
+pub(super) fn listed(items: &[String], max: usize, sep: &str) -> String {
+    let mut out = items
+        .iter()
+        .take(max)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(sep);
+    if items.len() > max {
+        out.push_str(&format!("{sep}+{} more", items.len() - max));
+    }
+    out
+}
+
 /// Runs and findings produced by one adapter.
 #[derive(Debug, Default)]
 pub(crate) struct CheckOutput {
@@ -391,6 +406,13 @@ pub(crate) async fn run_specs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_counts_what_it_leaves_out() {
+        let items: Vec<String> = ["a", "b", "c"].map(String::from).into();
+        assert_eq!(listed(&items, 3, ", "), "a, b, c");
+        assert_eq!(listed(&items, 2, "; "), "a; b; +1 more");
+    }
 
     fn instant<'a>(_: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
         Box::pin(async {

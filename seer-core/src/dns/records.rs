@@ -474,6 +474,11 @@ impl RecordData {
         }
     }
 
+    /// [`RecordData::address`] parsed; `None` for any other type.
+    pub(crate) fn ip(&self) -> Option<std::net::IpAddr> {
+        self.address()?.parse().ok()
+    }
+
     /// The record's value as an equality key for cross-server / cross-time
     /// comparison (compare, follow, propagation).
     ///

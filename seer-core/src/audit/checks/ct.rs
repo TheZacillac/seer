@@ -11,7 +11,7 @@
 use futures::future::BoxFuture;
 use jiff::{Timestamp, ToSpan};
 
-use super::{AuditContext, CheckOutput, CheckSpec};
+use super::{listed, AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::caa::{classify_issuer, lookup_caa, CaaPolicy, IssuerCaaMatch};
 use crate::subdomains::IssuanceReport;
@@ -84,15 +84,7 @@ pub(crate) fn assess(
     if strays.is_empty() {
         return Vec::new();
     }
-    let mut evidence = strays
-        .iter()
-        .take(MAX_LISTED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("; ");
-    if strays.len() > MAX_LISTED {
-        evidence.push_str(&format!("; +{} more", strays.len() - MAX_LISTED));
-    }
+    let evidence = listed(&strays, MAX_LISTED, "; ");
     vec![Finding::new(
         "tls.ct.issuer-not-in-caa",
         T,

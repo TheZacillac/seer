@@ -12,7 +12,7 @@
 use futures::future::BoxFuture;
 use reqwest::Url;
 
-use super::{AuditContext, CheckOutput, CheckSpec, HomePage};
+use super::{listed, AuditContext, CheckOutput, CheckSpec, HomePage};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::http::SendError;
 use crate::psl::registrable_domain;
@@ -115,20 +115,6 @@ fn resources(body: &str) -> Vec<Resource> {
         .collect()
 }
 
-/// `first, second, third, +N more`.
-fn listed(urls: &[String]) -> String {
-    let mut out = urls
-        .iter()
-        .take(MAX_LISTED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if urls.len() > MAX_LISTED {
-        out.push_str(&format!(", +{} more", urls.len() - MAX_LISTED));
-    }
-    out
-}
-
 /// Mixed content and third-party scripts without SRI. Both Low: browsers
 /// block or upgrade most mixed content today, and SRI only helps for files
 /// that do not change, but each is a way for someone else to change what
@@ -166,7 +152,7 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
                 "web.content.mixed",
                 "HTTPS page loads resources over plain HTTP",
             )
-            .evidence(listed(&mixed))
+            .evidence(listed(&mixed, MAX_LISTED, ", "))
             .fix("Load every resource over https:// (or add CSP upgrade-insecure-requests)."),
         );
     }
@@ -176,7 +162,7 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
                 "web.content.no-sri",
                 "Scripts or stylesheets from another site have no integrity hash",
             )
-            .evidence(listed(&unpinned))
+            .evidence(listed(&unpinned, MAX_LISTED, ", "))
             .fix("Add integrity=\"sha384-…\" and crossorigin to fixed third-party files, or host them yourself; whoever controls that site controls this page."),
         );
     }
