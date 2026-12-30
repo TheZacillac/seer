@@ -111,6 +111,7 @@ pub(crate) fn assess_blocklists(report: &BlocklistReport) -> Vec<Finding> {
             Some(
                 Finding::new(id, Category::Email, severity, host, title)
                     .evidence(evidence)
+                    .subjects([target.value.as_str()])
                     .fix("Find and stop the cause of the listing, then ask each list for removal."),
             )
         })
@@ -184,6 +185,11 @@ pub(crate) fn assess_rpki(report: &RoutingReport) -> Vec<Finding> {
     let mut findings = Vec::new();
     let invalid = describe(RpkiStatus::Invalid);
     if !invalid.is_empty() {
+        let addresses = report
+            .with_rpki(AddressRole::Ns, RpkiStatus::Invalid)
+            .iter()
+            .map(|a| a.address.to_string())
+            .collect::<Vec<_>>();
         findings.push(
             Finding::new(
                 "dns.rpki.invalid",
@@ -193,6 +199,7 @@ pub(crate) fn assess_rpki(report: &RoutingReport) -> Vec<Finding> {
                 "Nameserver route is RPKI-invalid",
             )
             .evidence(invalid)
+            .subjects(addresses)
             .fix("Have the network operator correct the ROA or the announcement; networks that validate routes drop this one."),
         );
     }
@@ -253,6 +260,9 @@ mod tests {
     #[test]
     fn listings_map_to_one_finding_per_target() {
         assert!(assess_blocklists(&blocklists(&[])).is_empty());
+        // Each names its address, so a second listed IP of one host is new.
+        let mx = &assess_blocklists(&blocklists(&["93.184.216.50"]))[0];
+        assert_eq!(mx.subjects, ["93.184.216.50"]);
         let got: Vec<(&str, Severity, String)> = assess_blocklists(&blocklists(&[
             "93.184.216.34",
             "93.184.216.50",
@@ -348,14 +358,13 @@ mod tests {
     #[test]
     fn rpki_states_map_to_findings() {
         assert!(assess_rpki(&routing(&[RpkiStatus::Valid, RpkiStatus::Unknown])).is_empty());
-        let got: Vec<(&str, Severity)> = assess_rpki(&routing(&[
+        let findings = assess_rpki(&routing(&[
             RpkiStatus::Valid,
             RpkiStatus::Invalid,
             RpkiStatus::NotFound,
-        ]))
-        .into_iter()
-        .map(|f| (f.id, f.severity))
-        .collect();
+        ]));
+        assert_eq!(findings[0].subjects, ["93.184.216.2"]);
+        let got: Vec<(&str, Severity)> = findings.into_iter().map(|f| (f.id, f.severity)).collect();
         assert_eq!(
             got,
             vec![

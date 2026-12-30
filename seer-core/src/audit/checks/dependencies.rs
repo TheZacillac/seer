@@ -74,6 +74,7 @@ pub(crate) fn assess(report: &DependencyReport) -> CheckOutput {
                 };
                 Finding::new(id, category, severity, &report.domain, title)
                     .evidence(format!("{} ({})", d.domain, d.hosts.join(", ")))
+                    .subjects([d.domain.as_str()])
                     .fix(fix)
             })
             .collect();
@@ -144,6 +145,32 @@ mod tests {
             out.findings[0].evidence.as_deref(),
             Some("gone.net (ns1.gone.net)")
         );
+    }
+
+    /// Regression: a second registrable nameserver domain was the same id and
+    /// host with no subjects, so a baseline holding the first accepted it.
+    #[test]
+    fn a_new_dangling_domain_is_new_to_a_baseline() {
+        use crate::audit::{AuditBaseline, AuditReport};
+        let audit = |deps: &[(&str, &[DependencyRole], DependencyState)]| {
+            AuditReport::assemble(
+                "example.com".into(),
+                "example.com".into(),
+                assess(&report(deps)),
+                None,
+            )
+        };
+        let before = audit(&[("gone.net", &[NS], DependencyState::Available)]);
+        assert_eq!(before.findings[0].subjects, ["gone.net"]);
+        let baseline = AuditBaseline::of(&before);
+        let after = audit(&[
+            ("gone.net", &[NS], DependencyState::Available),
+            ("other.net", &[NS], DependencyState::Available),
+        ])
+        .with_baseline(&baseline)
+        .unwrap();
+        assert!(!after.passed);
+        assert_eq!(after.baseline.unwrap().new[0].subjects.len(), 1);
     }
 
     #[test]

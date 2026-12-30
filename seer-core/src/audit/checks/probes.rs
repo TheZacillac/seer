@@ -246,6 +246,7 @@ pub(crate) fn assess_files(host: &str, found: &[(&str, Severity)]) -> Vec<Findin
         "The site serves files that should never be public",
     )
     .evidence(paths.join(", "))
+    .subjects(paths)
     .fix("Remove them from the web root or block them at the server, and rotate any secret they held (.env, .git).")]
 }
 
@@ -469,6 +470,7 @@ mod tests {
         );
         assert_eq!(f[0].severity, Severity::High);
         assert_eq!(f[0].evidence.as_deref(), Some("/.DS_Store, /.env"));
+        assert_eq!(f[0].subjects, ["/.DS_Store", "/.env"]);
         assert!(assess_files("h", &[]).is_empty());
     }
 

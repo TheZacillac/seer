@@ -24,7 +24,7 @@ pub(crate) const IDS: &[&str] = &["takeover.cname.vulnerable", "takeover.cname.d
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
-        let hosts = vec![ctx.domain.to_string(), format!("www.{}", ctx.domain)];
+        let hosts = scan_hosts(ctx.domain, ctx.host);
         match scan_takeover(
             &ctx.auditor.dns,
             ctx.domain,
@@ -42,6 +42,16 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             }
         }
     })
+}
+
+/// The apex and its `www` for a domain audit; a host audit (`www.` itself,
+/// or an estate host below the apex) scans only that host.
+fn scan_hosts(domain: &str, host: &str) -> Vec<String> {
+    if host == domain {
+        vec![domain.to_string(), format!("www.{domain}")]
+    } else {
+        vec![host.to_string()]
+    }
 }
 
 /// Maps a takeover report to one run and per-host findings. Pure.
@@ -97,6 +107,20 @@ pub(crate) fn assess(r: &TakeoverReport) -> CheckOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: auditing `www.example.com` re-scanned the apex and filed
+    /// its finding under www.
+    #[test]
+    fn a_host_audit_scans_only_its_host() {
+        assert_eq!(
+            scan_hosts("example.com", "example.com"),
+            ["example.com", "www.example.com"]
+        );
+        assert_eq!(
+            scan_hosts("example.com", "www.example.com"),
+            ["www.example.com"]
+        );
+    }
     use crate::audit::finding::CheckStatus;
     use crate::takeover::{TakeoverFinding, TakeoverVerdict};
 

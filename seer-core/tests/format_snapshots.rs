@@ -2319,6 +2319,7 @@ fn fixture_estate() -> seer_core::EstateReport {
                 id: "web.csp.missing".into(),
                 severity: Severity::Medium,
                 title: "No Content-Security-Policy".into(),
+                host: host.into(),
             }],
         };
     seer_core::EstateReport {

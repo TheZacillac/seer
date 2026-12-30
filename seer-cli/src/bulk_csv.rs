@@ -1546,11 +1546,13 @@ mod tests {
                         id: "email.dmarc.missing".into(),
                         severity: Severity::High,
                         title: "No DMARC record".into(),
+                        host: "example.com".into(),
                     },
                     SummaryFinding {
                         id: "tls.cert.no-sct".into(),
                         severity: Severity::Low,
                         title: "No SCTs".into(),
+                        host: "example.com".into(),
                     },
                 ],
             };

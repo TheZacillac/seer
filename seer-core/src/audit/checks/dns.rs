@@ -295,6 +295,7 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
         out.push(
             new("dns.delegation.lame", Severity::High, "Lame nameserver delegation")
                 .evidence(answered_wrongly.join(", "))
+                .subjects(answered_wrongly)
                 .fix("Make every delegated nameserver answer authoritatively, or remove it from the delegation."),
         );
     }
@@ -307,6 +308,7 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
                 "Nameserver did not respond",
             )
             .evidence(silent.join(", "))
+            .subjects(silent)
             .fix("Check the nameserver is up and reachable on UDP and TCP port 53, or remove it from the delegation."),
         );
     }
@@ -345,6 +347,7 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
                 "Nameserver allows zone transfers to anyone",
             )
             .evidence(r.open_zone_transfer.join(", "))
+            .subjects(r.open_zone_transfer.iter().map(String::as_str))
             .fix("Restrict AXFR to your secondary nameservers (by address or TSIG key): an open transfer lists every host in the zone."),
         );
     }
@@ -356,6 +359,7 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
                 "Authoritative nameserver is an open resolver",
             )
             .evidence(r.open_recursion.join(", "))
+            .subjects(r.open_recursion.iter().map(String::as_str))
             .fix("Turn recursion off on the authoritative servers, or limit it to your own networks: open resolvers are used for amplification attacks."),
         );
     }
@@ -582,6 +586,8 @@ mod tests {
         );
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[1].evidence.as_deref(), Some("ns2.example.com"));
+        assert_eq!(f[0].subjects, ["ns1.example.com"]);
+        assert_eq!(f[1].subjects, ["ns2.example.com"]);
 
         // Every nameserver known and IPv4-only: Info. One unknown: no claim.
         let mut d = delegation();
@@ -635,6 +641,7 @@ mod tests {
         assert_eq!(ids(&f), vec!["dns.delegation.unresponsive"]);
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[0].evidence.as_deref(), Some("ns2.example.com"));
+        assert_eq!(f[0].subjects, ["ns2.example.com"]);
 
         for definitive in [
             LameKind::Nxdomain,
