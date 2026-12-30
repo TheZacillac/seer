@@ -2,7 +2,7 @@ use rustyline::completion::{Completer, Pair};
 use std::borrow::Cow;
 
 use rustyline::highlight::{CmdKind, Highlighter};
-use rustyline::hint::Hinter;
+use rustyline::hint::{Hint, Hinter};
 use rustyline::validate::Validator;
 use rustyline::Helper;
 
@@ -159,26 +159,146 @@ fn completion_hint(line: &str) -> Option<String> {
     (!rest.is_empty()).then_some(rest)
 }
 
-impl Hinter for SeerCompleter {
-    type Hint = String;
+/// A hint: the rest of a word, which → inserts, or a usage line, which it
+/// must not (it would paste `[type] [@server]` into the command).
+pub struct SeerHint {
+    text: String,
+    insertable: bool,
+}
 
-    /// After `<command> `, hints the command's arguments; inside a partly
-    /// typed argument with a single completion, hints the rest of it.
-    fn hint(&self, line: &str, pos: usize, _ctx: &rustyline::Context<'_>) -> Option<String> {
+impl Hint for SeerHint {
+    fn display(&self) -> &str {
+        &self.text
+    }
+
+    fn completion(&self) -> Option<&str> {
+        self.insertable.then_some(self.text.as_str())
+    }
+}
+
+impl Hinter for SeerCompleter {
+    type Hint = SeerHint;
+
+    /// After a space, hints the arguments of the command's usage that the
+    /// words so far have not filled; inside a partly typed argument with a
+    /// single completion, hints the rest of it.
+    fn hint(&self, line: &str, pos: usize, _ctx: &rustyline::Context<'_>) -> Option<SeerHint> {
         if pos < line.len() {
             return None;
         }
         if !line.ends_with(' ') {
-            return completion_hint(line);
+            return completion_hint(line).map(|text| SeerHint {
+                text,
+                insertable: true,
+            });
         }
-        let mut words = line.split_whitespace();
-        let (Some(command), None) = (words.next(), words.next()) else {
-            return None;
-        };
-        catalog::find(&command.to_lowercase())
-            .filter(|c| !c.usage.is_empty())
-            .map(|c| format!(" {}", c.usage))
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (command, args) = words.split_first()?;
+        let usage = catalog::find(&command.to_lowercase())?.usage;
+        let rest = remaining_usage(usage, args);
+        (!rest.is_empty()).then(|| SeerHint {
+            text: format!(" {rest}"),
+            insertable: false,
+        })
     }
+}
+
+/// The argument slots of a usage line, split at the spaces outside
+/// brackets: `<domain>`, `[type...]`, `[-o output.csv]`, `[--resolve | --diff]`.
+fn slots(usage: &str) -> Vec<&str> {
+    let mut slots = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in usage.char_indices() {
+        match c {
+            '[' | '<' => depth += 1,
+            ']' | '>' => depth -= 1,
+            ' ' if depth == 0 => {
+                if i > start {
+                    slots.push(&usage[start..i]);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < usage.len() {
+        slots.push(&usage[start..]);
+    }
+    slots
+}
+
+/// The flags a slot offers (`--resolve`, `-o`, `+short`) and whether the
+/// flag takes a value as the next word (`-o output.csv`).
+fn slot_flags(slot: &str) -> (Vec<&str>, bool) {
+    let words: Vec<&str> = slot
+        .split(|c: char| c.is_whitespace() || "[]|".contains(c))
+        .filter(|w| !w.is_empty() && *w != "...")
+        .collect();
+    let flags: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| w.starts_with(['-', '+']))
+        .collect();
+    let takes_value = !flags.is_empty() && words.len() > flags.len();
+    (flags, takes_value)
+}
+
+/// `usage` without the slots that `args` fill, read by shape as the REPL's
+/// parsers read them, since `dig` and `follow` take their arguments in any
+/// order: a flag fills the slot that offers it, an `@server` (or `-s`) the
+/// first slot with an `@`, a record type the type slot, and any other word
+/// the next plain slot — a number never the domain. A repeatable slot
+/// (`...`) stays, and so does one skipped.
+fn remaining_usage(usage: &str, args: &[&str]) -> String {
+    let slots = slots(usage);
+    let is_flag = |slot: &str| !slot_flags(slot).0.is_empty();
+    let is_type = |slot: &str| slot.contains("type");
+    let mut filled = vec![false; slots.len()];
+    let open = |filled: &[bool], test: &dyn Fn(&str) -> bool| {
+        (0..slots.len()).find(|&i| !filled[i] && test(slots[i]))
+    };
+    let mut words = args.iter().copied();
+    while let Some(word) = words.next() {
+        let pick = if matches!(word, "-s" | "--server") || word.starts_with("--server=") {
+            if !word.contains('=') {
+                words.next();
+            }
+            open(&filled, &|s| s.contains('@'))
+        } else if word.starts_with(['-', '+']) {
+            let flag = word.split('=').next().unwrap_or(word);
+            let pick = open(&filled, &|s| slot_flags(s).0.contains(&flag));
+            if pick.is_some_and(|i| slot_flags(slots[i]).1) && !word.contains('=') {
+                words.next();
+            }
+            pick
+        } else if word.starts_with('@') {
+            open(&filled, &|s| s.contains('@'))
+        } else {
+            let record_type = RECORD_TYPES.iter().any(|t| t.eq_ignore_ascii_case(word));
+            let number = word.parse::<f64>().is_ok();
+            record_type
+                .then(|| open(&filled, &is_type))
+                .flatten()
+                .or_else(|| {
+                    open(&filled, &|s| {
+                        !is_flag(s)
+                            && !is_type(s)
+                            && (!s.starts_with("[@") || s.starts_with("[@]"))
+                            && !(number && (s.contains("domain") || s.contains("name")))
+                    })
+                })
+        };
+        if let Some(i) = pick.filter(|&i| !slots[i].contains("...")) {
+            filled[i] = true;
+        }
+    }
+    slots
+        .iter()
+        .zip(&filled)
+        .filter(|(_, filled)| !**filled)
+        .map(|(slot, _)| *slot)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 /// Where the first word of `line` is and whether it names a command, for
 /// colouring as it is typed. An unknown word is marked only once typed out
@@ -289,7 +409,26 @@ mod tests {
     fn hint(line: &str) -> Option<String> {
         let history = DefaultHistory::new();
         let ctx = rustyline::Context::new(&history);
-        SeerCompleter::new().hint(line, line.len(), &ctx)
+        SeerCompleter::new()
+            .hint(line, line.len(), &ctx)
+            .map(|h| h.display().to_string())
+    }
+
+    /// → used to paste the usage hint into the line as if typed; it now
+    /// inserts only the rest of a word.
+    #[test]
+    fn only_word_hints_are_inserted_by_the_right_arrow() {
+        let history = DefaultHistory::new();
+        let ctx = rustyline::Context::new(&history);
+        let insert = |line: &str| {
+            SeerCompleter::new()
+                .hint(line, line.len(), &ctx)
+                .and_then(|h| h.completion().map(str::to_string))
+        };
+        assert_eq!(insert("dig example.com +sh"), Some("ort".to_string()));
+        assert!(hint("follow example.com ").is_some());
+        assert_eq!(insert("follow example.com "), None);
+        assert_eq!(insert("whois "), None);
     }
 
     /// `propagation` was dispatched but missing from the hand-kept list.
@@ -384,5 +523,76 @@ mod tests {
         assert_eq!(hint("prop "), hint("propagation "));
         assert_eq!(hint("doctor "), None);
         assert_eq!(hint("whois example.com "), None);
+    }
+
+    /// The hint used to vanish once anything followed `<command> `; it now
+    /// keeps the arguments not yet given, read by shape and in any order.
+    #[test]
+    fn hints_keep_the_arguments_not_yet_given() {
+        let rest = |line: &str| hint(line).map(|h| h.trim_start().to_string());
+        let follow = [
+            (
+                "follow example.com ",
+                "[iterations] [interval_minutes] [type] [@server] [--changes-only]",
+            ),
+            (
+                "follow example.com 20 ",
+                "[interval_minutes] [type] [@server] [--changes-only]",
+            ),
+            (
+                "follow example.com 20 AAAA ",
+                "[interval_minutes] [@server] [--changes-only]",
+            ),
+            (
+                "follow example.com 20 aaaa @1.1.1.1 ",
+                "[interval_minutes] [--changes-only]",
+            ),
+            (
+                "follow example.com 20 AAAA @1.1.1.1 --changes-only ",
+                "[interval_minutes]",
+            ),
+            // Any order, as the parser takes it: a number is never the domain.
+            (
+                "follow 20 0.5 ",
+                "<domain> [type] [@server] [--changes-only]",
+            ),
+            (
+                "follow example.com -s 1.1.1.1 ",
+                "[iterations] [interval_minutes] [type] [--changes-only]",
+            ),
+        ];
+        for (line, want) in follow {
+            assert_eq!(rest(line).as_deref(), Some(want), "{line}");
+        }
+        assert_eq!(
+            rest("follow example.com 5 1 MX @9.9.9.9 --changes-only "),
+            None
+        );
+        // Repeatable slots stay; dig's server is only ever an `@` word.
+        assert_eq!(
+            rest("dig example.com ").as_deref(),
+            Some("[@server] [type...] [+short] [+trace]")
+        );
+        assert_eq!(
+            rest("dig @1.1.1.1 MX example.com +short ").as_deref(),
+            Some("[type...] [+trace]")
+        );
+        assert_eq!(
+            rest("compare example.com 8.8.8.8 ").as_deref(),
+            Some("[@]<server2> [type]")
+        );
+        assert_eq!(
+            rest("subdomains example.com --diff ").as_deref(),
+            Some("[--record]")
+        );
+        assert_eq!(
+            rest("takeover example.com --host a.example.com ").as_deref(),
+            Some("[--host <host>]...")
+        );
+        // A flag's value is its own, not the next slot's.
+        assert_eq!(
+            rest("bulk lookup domains.txt -o out.csv ").as_deref(),
+            Some("[type] [--progress <mode>]")
+        );
     }
 }

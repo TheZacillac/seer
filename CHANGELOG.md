@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the commands that need direct DNS (`trace`, `dig @server`,
   `compare`, `follow`, propagation's nameserver lookups).
 
+### Changed
+
+- REPL: the grey usage hint no longer disappears once you start typing a
+  command's arguments. After each word it shows the arguments still to give
+  (`follow example.com 20 ` hints `[interval_minutes] [type] [@server]
+  [--changes-only]`), reading words by shape and in any order the way `dig`
+  and `follow` take them. → no longer pastes a usage hint into the line; it
+  still finishes a word.
+
 ### Fixed
 - **`delegation` says why no parent server answered.** When every parent-zone
   server failed, the error now lists each one's reason (no reply, REFUSED, a
