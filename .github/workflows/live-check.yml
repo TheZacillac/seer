@@ -97,7 +97,7 @@ jobs:
       # Pinned by SHA, as a user of this commit would.
       - name: Passing audit
         id: pass
-        uses: TheZacillac/seer@759f64212a7473ed6504d35b2d8bf35dcf7d9ee1
+        uses: TheZacillac/seer@b8532d57228b388b96b72746ab9a1266909db396
         with:
           domain: cloudflare.com
           upload-sarif: "false"
