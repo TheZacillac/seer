@@ -1,0 +1,113 @@
+# Temporary: live checks for PR 318, removed before it merges.
+name: Live check
+
+on:
+  push:
+    branches: [claude/project-thread-qm4mxe]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Live DNS
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p seer-cli
+      - name: Commands against real names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          new=$PWD/target/debug/seer
+          gh release download v0.70.1 -R TheZacillac/seer -p seer-cli-x86_64-unknown-linux-gnu.tar.xz -O old.txz
+          mkdir old && tar -xJf old.txz -C old
+          old=$(find "$PWD/old" -type f -name seer)
+          run() { echo "::group::$*"; local s=$(date +%s%N); "$@"; local c=$?; echo "exit=$c ms=$((($(date +%s%N)-s)/1000000))"; echo "::endgroup::"; return $c; }
+          for d in cloudflare.com wikipedia.org dnssec-failed.org www.dnssec-failed.org rhybar.cz sigfail.verteiltesysteme.net sigfail.ippacket.stream internetsociety.org nlnetlabs.nl; do
+            run $old --format json dnssec $d > /tmp/o; echo "OLD $d $(tail -n2 /tmp/o | head -1)"; sed -n '/^{/,/^}/p' /tmp/o | jq -c '{status,chain_valid,weaknesses,issues}'
+            run $new --format json dnssec $d > /tmp/o; echo "NEW $d $(tail -n2 /tmp/o | head -1)"; sed -n '/^{/,/^}/p' /tmp/o | jq -c '{status,chain_valid,weaknesses,issues}'
+          done
+          run $new reverse cloudflare.com
+          run $new reverse dns.google
+          run $new reverse 8.8.8.8
+          run $new reverse 8.8.8.8.in-addr.arpa
+          run $new reverse nope-seer-probe.example.com
+          run $new delegation cloudflare.com
+          run $new delegation dnssec-failed.org
+          run $new dig cloudflare.com ANY
+          run $new dig cloudflare.com DNSKEY +trace
+          run $new trace wikipedia.org
+          run $new prop cloudflare.com A
+          run $new compare cloudflare.com A 1.1.1.1 8.8.8.8
+          run $new follow cloudflare.com ANY 2 1s
+          run $new follow cloudflare.com 2 0.1 ANY
+          run $new caa cloudflare.com
+          run $new posture cloudflare.com
+          run $new blocklist cloudflare.com
+          run $new routing cloudflare.com
+          run $new status cloudflare.com
+          run $new ssl cloudflare.com
+          run $new diff cloudflare.com wikipedia.org
+          run $new takeover example.com --host www.example.com
+          run $new subdomains wikipedia.org --resolve | tail -15
+          run $new doctor
+          run $new https-rr cloudflare.com
+          for d in cloudflare.com dnssec-failed.org scanme.nmap.org; do
+            run $old audit $d --with web.ports,web.exposure --baseline /tmp/$d.json --record > /dev/null
+            jq -c '.findings[]' /tmp/$d.json
+            run $new audit $d --with web.ports,web.exposure --baseline /tmp/$d.json
+            run $new audit $d --with web.ports,web.exposure --baseline /tmp/$d.json --record > /dev/null
+            run $new audit $d --with web.ports,web.exposure --baseline /tmp/$d.json | tail -25
+          done
+          exit 0
+      - name: The ignored live tests
+        run: cargo test --workspace --no-fail-fast -- --ignored --test-threads=4
+
+  action:
+    name: Action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Pinned by SHA, as a user of this commit would.
+      - name: Passing audit
+        id: pass
+        uses: TheZacillac/seer@9a4fa380aea4ea6ff78a3573e8d3f105fe4272ea
+        with:
+          domain: cloudflare.com
+          upload-sarif: "false"
+      - name: Failing audit
+        id: fail
+        continue-on-error: true
+        uses: ./
+        with:
+          domain: example.com
+          fail-under: A+
+          sarif-file: failing.sarif
+          upload-sarif: "false"
+      - name: The outputs
+        shell: bash
+        env:
+          PASS: ${{ steps.pass.outputs.passed }} ${{ steps.pass.outcome }}
+          FAIL: ${{ steps.fail.outputs.passed }} ${{ steps.fail.outcome }}
+        run: |
+          echo "pass: $PASS / fail: $FAIL"
+          [ "$PASS" = "true success" ] && [ "$FAIL" = "false failure" ]
+          test -s seer-audit.sarif && test -s failing.sarif
+          command -v seer && seer --version
+      - name: On PATH for PowerShell
+        shell: pwsh
+        run: |
+          (Get-Command seer).Source
+          seer --version
