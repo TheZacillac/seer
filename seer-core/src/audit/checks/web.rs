@@ -123,15 +123,25 @@ fn run_headers<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             .await
             .as_ref()
             .map(|(head, _)| build_report(ctx.host.to_string(), head));
-        headers_output(ctx.host, fetched)
+        headers_output(ctx.host, fetched, ctx.below_domain)
     })
 }
 
-/// Maps the header fetch's outcome to the `web.headers` run. Pure.
-fn headers_output(host: &str, fetched: Result<HeaderReport, &SendError>) -> CheckOutput {
+/// Maps the header fetch's outcome to the `web.headers` run. A refused
+/// connection is a High on the audited domain, but on an estate host
+/// (`below_domain`: a mail or VPN host named in CT) it only means nothing
+/// serves HTTPS there. Pure.
+fn headers_output(
+    host: &str,
+    fetched: Result<HeaderReport, &SendError>,
+    below_domain: bool,
+) -> CheckOutput {
     let mut out = CheckOutput::default();
     match fetched {
         Ok(report) => out.ran(HEADERS_CHECK, W, assess_headers(host, &report)),
+        Err(SendError::Connect(_)) if below_domain => {
+            out.not_applicable(HEADERS_CHECK, W, "no HTTPS listener");
+        }
         Err(SendError::Connect(e)) => {
             tracing::debug!(host, error = %e, "audit: HTTPS connect failed");
             out.ran(HEADERS_CHECK, W, vec![unreachable(host, e)]);
@@ -416,6 +426,22 @@ fn is_csrf_cookie(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a mail or VPN host under the domain, named in CT, got a
+    /// High `web.https.unreachable` in the estate and was capped at C.
+    #[test]
+    fn a_refused_connection_is_high_only_on_the_audited_domain() {
+        let refused = || SendError::Connect(SeerError::Timeout("connection refused".into()));
+        let domain = headers_output("example.com", Err(&refused()), false);
+        assert_eq!(domain.findings[0].id, "web.https.unreachable");
+        assert_eq!(domain.findings[0].severity, Severity::High);
+        let host = headers_output("smtp.example.com", Err(&refused()), true);
+        assert!(host.findings.is_empty());
+        assert!(matches!(
+            host.runs[0].status,
+            crate::audit::CheckStatus::NotApplicable { .. }
+        ));
+    }
 
     #[test]
     fn a_missing_https_record_is_info() {
@@ -803,7 +829,11 @@ mod tests {
             .await
             .result
             .map(|h| build_report("example.com".into(), &h));
-        incomplete(&headers_output("example.com", head.as_ref().cloned()));
+        incomplete(&headers_output(
+            "example.com",
+            head.as_ref().cloned(),
+            false,
+        ));
 
         let txt = security_txt::fetch_url(
             &fetcher,

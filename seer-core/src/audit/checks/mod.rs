@@ -42,6 +42,10 @@ pub(crate) struct AuditContext<'a> {
     pub domain: &'a str,
     /// `normalize_host` form (web, TLS checks).
     pub host: &'a str,
+    /// True for a host audited inside an estate, below the domain (set by
+    /// `audit_estate`; `host == domain` there too, since only `www.` is
+    /// stripped).
+    pub below_domain: bool,
     /// The domain's email posture, looked up once for every check that
     /// reads it (email, SMTP). Filled by the first caller; the others wait
     /// for that lookup rather than sending their own.
@@ -63,6 +67,7 @@ impl<'a> AuditContext<'a> {
             auditor,
             domain,
             host,
+            below_domain: false,
             posture: OnceCell::new(),
             home: OnceCell::new(),
             wildcard: OnceCell::new(),

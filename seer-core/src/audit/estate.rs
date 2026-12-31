@@ -186,7 +186,7 @@ impl Auditor {
                         options.only = vec!["takeover".to_string()];
                     }
                     async move {
-                        let outcome = self.audit(&host, options).await;
+                        let outcome = self.audit_inner(&host, options, true).await;
                         (host, outcome)
                     }
                 })
