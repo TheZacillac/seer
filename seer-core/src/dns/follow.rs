@@ -656,9 +656,9 @@ mod tests {
                 WireType::TXT if round.load(Ordering::SeqCst) == 2 => {
                     MockReply::Rcode(ResponseCode::ServFail)
                 }
-                WireType::TXT => MockReply::Answer(vec![HickoryRData::TXT(wire::TXT::new(vec![
-                    "v=spf1 -all".to_string(),
-                ]))]),
+                WireType::TXT => MockReply::Answer(vec![HickoryRData::TXT(
+                    wire::TXT::try_new([b"v=spf1 -all".as_slice()].into_iter()).unwrap(),
+                )]),
                 WireType::A => MockReply::Answer(vec![HickoryRData::A(wire::A(
                     std::net::Ipv4Addr::new(192, 0, 2, 7),
                 ))]),
