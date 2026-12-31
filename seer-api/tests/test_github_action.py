@@ -95,6 +95,7 @@ _INSTALL_STUBS = {
     # Stands in for `cygpath -w`: marks the path it converted.
     "cygpath": '[ "$1" = -w ] && echo "windows:$2"',
     "sha256sum": 'echo "good  $1"',
+    "mktemp": 'mkdir -p "$HOME/work" && echo "$HOME/work"',
 }
 
 _LINUX = {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
@@ -110,7 +111,7 @@ def _install(tmp_path: Path, version: str, ref: str = "", **env: str):
     if done.returncode == 0:
         # The Audit step runs the binary by this path, not through PATH.
         exe = "seer.exe" if env.get("RUNNER_OS") == "Windows" else "seer"
-        assert outputs["seer"] == str(tmp_path / ".seer-action" / "bin" / exe)
+        assert outputs["seer"] == str(tmp_path / "work" / "bin" / exe)
     urls = (tmp_path / "urls").read_text().split() if (tmp_path / "urls").exists() else []
     attested = tmp_path / "attested"
     return done, urls, attested.read_text() if attested.exists() else ""
@@ -132,8 +133,8 @@ def test_the_installed_release_follows_the_pin(tmp_path, version, ref, tag):
     done, urls, _ = _install(tmp_path, version, ref)
     assert done.returncode == 0, done.stderr
     assert urls[0].endswith(f"/releases/download/{tag}/seer-cli-x86_64-unknown-linux-gnu.tar.xz")
-    assert (tmp_path / ".seer-action" / "bin" / "seer").exists()
-    assert (tmp_path / "path").read_text().strip() == str(tmp_path / ".seer-action" / "bin")
+    assert (tmp_path / "work" / "bin" / "seer").exists()
+    assert (tmp_path / "path").read_text().strip() == str(tmp_path / "work" / "bin")
 
 
 def _cargo_toml(tmp_path: Path, version: str) -> None:
@@ -180,7 +181,7 @@ def test_on_windows_path_gets_a_windows_path(tmp_path):
     done, urls, _ = _install(tmp_path, "v0.70.0", RUNNER_OS="Windows", RUNNER_ARCH="X64")
     assert done.returncode == 0, done.stderr
     assert urls[0].endswith("/seer-cli-x86_64-pc-windows-msvc.zip")
-    bin_dir = tmp_path / ".seer-action" / "bin"
+    bin_dir = tmp_path / "work" / "bin"
     assert (tmp_path / "path").read_text().strip() == f"windows:{bin_dir}"
     assert (bin_dir / "seer.exe").exists()
 
@@ -197,7 +198,7 @@ def test_an_attested_release_is_verified_before_it_runs(tmp_path):
 def test_a_release_that_fails_verification_is_not_installed(tmp_path):
     done, _, _ = _install(tmp_path, "v0.70.0", SEER_TEST_ATTEST="1")
     assert done.returncode != 0
-    assert not (tmp_path / ".seer-action" / "bin" / "seer").exists()
+    assert not (tmp_path / "work" / "bin" / "seer").exists()
 
 
 def test_an_older_release_is_checked_against_its_sha256(tmp_path):
@@ -212,7 +213,7 @@ def test_an_older_release_with_the_wrong_sha256_is_not_installed(tmp_path):
     done, _, _ = _install(tmp_path, "v0.67.0", SEER_TEST_SHA="bad")
     assert done.returncode != 0
     assert "does not match" in done.stdout
-    assert not (tmp_path / ".seer-action" / "bin" / "seer").exists()
+    assert not (tmp_path / "work" / "bin" / "seer").exists()
 
 
 def test_a_version_that_is_not_a_tag_is_refused(tmp_path):
@@ -255,3 +256,9 @@ def test_a_missing_sarif_file_is_a_warning(tmp_path):
 def test_inputs_never_reach_a_script_as_text():
     for step in ("Install seer", "Audit", "Gate"):
         assert "${{" not in _script(step)
+
+
+def test_each_domain_uploads_under_its_own_category():
+    """Regression: one fixed category made a second domain's upload fail in
+    the same job, or replace the first one's alerts from another job."""
+    assert "category: seer-audit/${{ inputs.domain }}\n" in ACTION.read_text()

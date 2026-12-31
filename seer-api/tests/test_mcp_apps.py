@@ -3,7 +3,8 @@
 A tool bound to a view carries ``_meta.ui.resourceUri``; the host reads that
 ``ui://`` resource and renders it in a sandboxed iframe, then hands it the
 tool's result. These tests pin the server side of that contract and the
-safety properties of the view's HTML. The view's behavior in a browser is
+safety properties of the view's HTML, and (with node) the words the cards draw.
+Their behavior in a browser is
 not exercised here (no browser in CI).
 """
 
@@ -387,3 +388,168 @@ def test_read_only_cards_send_nothing_to_the_chat(uri):
     html = asyncio.run(server.read_ui_resource(uri)).contents[0].text
     assert "ui/message" not in html
     assert '"tools/call"' not in html
+
+
+def _card(view: str, payload) -> str:
+    """The card `view` draws for `payload`, as text with pills as `[text|tone]`."""
+    if shutil.which("node") is None:
+        pytest.skip("needs node")
+    html = asyncio.run(server.read_ui_resource(f"ui://seer/{view}.html")).contents[0].text
+    done = subprocess.run(
+        ["node", str(Path(__file__).with_name("card_text.js"))],
+        input=json.dumps({"html": html, "payload": payload}),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+_INFO = {
+    "domain": "x.example",
+    "source": "rdap",
+    "registrar": "Example Registrar",
+    "expiration_date": None,
+    "nameservers": [],
+    "status": [],
+    "whois_server": None,
+    "rdap_url": None,
+    "registrar_abuse_email": "abuse@registrar.example",
+}
+_AVAILABLE_INFO = {**_INFO, "source": "available", "registrar": None}
+
+
+@pytest.mark.parametrize(
+    ("view", "payload", "shown", "hidden"),
+    [
+        # `is_valid` is the dates alone, and an unread CAA is not an absent one.
+        (
+            "certificate",
+            {
+                "domain": "self-signed.example",
+                "is_valid": True,
+                "hostname_verified": True,
+                "days_until_expiry": 100,
+                "san_names": [],
+                "chain": [],
+                "warnings": [],
+                "caa": {
+                    "records": [],
+                    "has_policy": False,
+                    "lookup_failed": True,
+                    "issuer_match": "indeterminate",
+                },
+            },
+            ["[In date|success]", "[CAA lookup failed|warning]"],
+            ["Trusted", "No CAA policy"],
+        ),
+        # seer_info with no expiry was read as plain WHOIS.
+        ("registration", _INFO, ["abuse@registrar.example"], ["from WHOIS"]),
+        (
+            "registration",
+            {**_AVAILABLE_INFO, "availability_verdict": "available"},
+            ["[Not registered|success]"],
+            [],
+        ),
+        (
+            "registration",
+            {**_AVAILABLE_INFO, "availability_verdict": "likely_registered"},
+            ["[Unknown|muted]"],
+            ["Not registered"],
+        ),
+        (
+            "registration",
+            {**_AVAILABLE_INFO, "availability_verdict": "blocked"},
+            ["[Blocked|warning]"],
+            ["Not registered"],
+        ),
+        (
+            "registration",
+            {
+                "source": "rdap",
+                "data": {
+                    "objectClassName": "domain",
+                    "ldhName": "x.example",
+                    "entities": [],
+                    "events": [],
+                },
+                "whois_fallback": {
+                    "domain": "x.example",
+                    "registrar": "Real Registrar",
+                    "nameservers": [],
+                    "status": [],
+                    "whois_server": "whois.example",
+                },
+            },
+            ["Real Registrar"],
+            ["not published"],
+        ),
+        (
+            "status",
+            {
+                "domain": "x.example",
+                "http_status": 200,
+                "dns_resolution": None,
+                "errors": [{"check": "dns", "message": "timed out"}],
+            },
+            ["[Not known|muted]"],
+            ["[No|danger]"],
+        ),
+        (
+            "diff",
+            {
+                "domain_a": "a.example",
+                "domain_b": "b.example",
+                "registration": {},
+                "dns": {},
+                "ssl": {},
+                "errors": ["a.example: ssl check failed: refused"],
+            },
+            ["No differences in what could be checked"],
+            ["Every compared field matches"],
+        ),
+    ],
+)
+def test_cards_never_say_more_than_seer_checked(view, payload, shown, hidden):
+    card = _card(view, payload)
+    for text in shown:
+        assert text in card, card
+    for text in hidden:
+        assert text not in card, card
+
+
+def test_bulk_table_tells_unregistered_names_apart_and_prints_txt_once():
+    def lookup(domain, **data):
+        found = {"domain": domain, "confidence": "medium", "method": "dns_present", **data}
+        return {
+            "operation": {"type": "lookup", "domain": domain},
+            "success": True,
+            "data": {"type": "lookup", "data": {"source": "available", "data": found}},
+        }
+
+    card = _card(
+        "bulk",
+        [
+            lookup("taken.example", available=False),
+            lookup("blocked.example", available=False, block={"service": "x"}),
+            lookup("free.example", available=True),
+        ],
+    )
+    for text in ("[Unknown|muted]", "[Blocked|warning]", "[Not registered|success]"):
+        assert card.count(text) == 1, card
+
+    spf = "v=spf1 -all"
+    record = {"record_type": "TXT", "value": {"text": spf, "strings": [spf]}}
+    row = {"name": "t.example", "record_type": "TXT", "ttl": 1, "data": record}
+    card = _card(
+        "bulk",
+        [
+            {
+                "operation": {"type": "dns", "domain": "t.example"},
+                "success": True,
+                "data": {"type": "dns", "data": [row]},
+            }
+        ],
+    )
+    assert card.count(spf) == 1, card

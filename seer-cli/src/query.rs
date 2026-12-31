@@ -224,22 +224,27 @@ pub fn is_reverse_target(target: &str) -> bool {
         || name.ends_with(".ip6.arpa")
 }
 
+/// Most addresses `reverse` looks up for one name: its owner picks how many.
+const MAX_REVERSE_ADDRESSES: usize = 16;
+
 /// The PTR records for `target`: of the address itself, or of every address
-/// a domain name resolves to. One address whose lookup fails does not hide
-/// the others' names; when none answered, the first failure is returned.
+/// a domain name resolves to. A lookup that fails beside others that
+/// answered is reported in [`Outcome::errors`].
 async fn reverse(
     dns: &seer_core::DnsResolver,
     target: &str,
     nameserver: Option<&str>,
-) -> seer_core::Result<Vec<seer_core::DnsRecord>> {
+) -> seer_core::Result<Outcome> {
     if is_reverse_target(target) {
-        return dns.resolve(target, RecordType::PTR, nameserver).await;
+        let records = dns.resolve(target, RecordType::PTR, nameserver).await?;
+        return Ok(Outcome::new(Payload::Reverse(records)));
     }
     let (v4, v6) = tokio::join!(
         dns.resolve(target, RecordType::A, nameserver),
         dns.resolve(target, RecordType::AAAA, nameserver)
     );
-    let addresses: Vec<String> = merge_answers(vec![v4, v6])?
+    let (found, mut errors) = merge_answers(vec![v4, v6])?;
+    let mut addresses: Vec<String> = found
         .into_iter()
         .filter_map(|record| match record.data {
             RecordData::A { address } | RecordData::AAAA { address } => Some(address),
@@ -251,32 +256,42 @@ async fn reverse(
             "{target} has no address to look up"
         )));
     }
+    let total = addresses.len();
+    addresses.truncate(MAX_REVERSE_ADDRESSES);
     let lookups = addresses
         .iter()
         .map(|address| dns.resolve(address, RecordType::PTR, nameserver));
-    merge_answers(futures::future::join_all(lookups).await)
+    let (records, failed) = merge_answers(futures::future::join_all(lookups).await)?;
+    errors.extend(failed);
+    let mut outcome = Outcome::new(Payload::Reverse(records));
+    outcome.errors = errors;
+    if total > MAX_REVERSE_ADDRESSES {
+        outcome.footnote = Some(format!(
+            "looked up the first {MAX_REVERSE_ADDRESSES} of {total} addresses"
+        ));
+    }
+    Ok(outcome)
 }
 
-/// Every record of the lookups that answered, or the first error when none did.
+/// The records of the lookups that answered and the failures of the rest.
+/// The first failure is the result when there are no records at all: an
+/// empty answer beside a failed one does not say the data is absent.
 fn merge_answers(
     results: Vec<seer_core::Result<Vec<seer_core::DnsRecord>>>,
-) -> seer_core::Result<Vec<seer_core::DnsRecord>> {
-    let mut records = Vec::new();
-    let (mut answered, mut first_error) = (false, None);
+) -> seer_core::Result<(Vec<seer_core::DnsRecord>, Vec<String>)> {
+    let (mut records, mut errors, mut first_error) = (Vec::new(), Vec::new(), None);
     for result in results {
         match result {
-            Ok(found) => {
-                answered = true;
-                records.extend(found);
-            }
+            Ok(found) => records.extend(found),
             Err(e) => {
+                errors.push(e.to_string());
                 first_error.get_or_insert(e);
             }
         }
     }
     match first_error {
-        Some(e) if !answered => Err(e),
-        _ => Ok(records),
+        Some(e) if records.is_empty() => Err(e),
+        _ => Ok((records, errors)),
     }
 }
 
@@ -578,7 +593,7 @@ async fn run_query(
             let _spinner = spinner(format!("Looking up PTR for {}", ip));
             // Honor the configured nameserver, like `dig`.
             let nameserver = config.nameserver.as_deref();
-            Payload::Reverse(reverse(&clients.dns, &ip, nameserver).await?)
+            return reverse(&clients.dns, &ip, nameserver).await;
         }
         Query::Avail(domain) => {
             let _spinner = spinner(format!("Checking availability of {}", domain));
@@ -1253,10 +1268,13 @@ mod tests {
     #[test]
     fn reverse_keeps_what_answered_and_fails_only_when_nothing_did() {
         let record = fixtures::a("example.com", "192.0.2.1");
-        let merged = merge_answers(vec![timeout_records(), Ok(vec![record.clone()])]).unwrap();
-        assert_eq!(merged.len(), 1);
-        assert!(merge_answers(vec![timeout_records(), Ok(vec![])])
+        let (merged, errors) =
+            merge_answers(vec![timeout_records(), Ok(vec![record.clone()])]).unwrap();
+        assert_eq!((merged.len(), errors.len()), (1, 1));
+        assert!(merge_answers(vec![timeout_records(), Ok(vec![])]).is_err());
+        assert!(merge_answers(vec![Ok(vec![]), Ok(vec![])])
             .unwrap()
+            .0
             .is_empty());
         assert!(merge_answers(vec![timeout_records(), timeout_records()]).is_err());
     }

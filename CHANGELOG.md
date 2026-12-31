@@ -66,9 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`reverse` on a domain looks up its addresses.** `seer reverse`, the
   REPL's `reverse` and the TUI Reverse lens used to send a PTR query at the
   domain name itself and show "no PTR records". They now resolve the domain
-  and look up each of its addresses (the TUI lens uses the address a DNS or
-  Status result resolved, when there is one). IP addresses and
-  `in-addr.arpa` / `ip6.arpa` names work as before.
+  and look up each of its addresses (the first 16). When one of those
+  lookups fails, the names found are still printed, the failure goes to
+  stderr and the command exits 1, as `dig` does with several types. IP
+  addresses and `in-addr.arpa` / `ip6.arpa` names work as before.
 - **`takeover --host` and `--estate-limit` are checked.** A `--host` that
   is no host name (`''`, `not a host!`) is a usage error in the CLI and
   REPL, instead of an "inconclusive" host that exited 0. `--estate-limit 0`
@@ -90,6 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract** (`contract().concurrency_default`) instead of retyping 10 in
   its REST models, query parameters and MCP schemas. The value is
   unchanged.
+- **The GitHub Action uploads each domain under its own code-scanning
+  category** (`seer-audit/<domain>`, was `seer-audit`). Two domains in one
+  job made the second upload fail, and in a matrix each replaced the
+  other's alerts. Alerts already open under `seer-audit` stay open until that
+  configuration is deleted in the repository's code-scanning settings.
 
 ### Fixed
 - **DNSSEC on a broken zone.** The DNSKEY set (keys and signatures, now one
@@ -182,6 +188,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/c/...` path to `GITHUB_PATH`, so the Audit step's bare `seer` was not
   found; it now runs the binary by the path the install step outputs, and
   writes a Windows path (`cygpath -w`) to `GITHUB_PATH` for later steps.
+- **MCP cards say only what seer checked.** A certificate that is in date
+  is "In date", not "Trusted" (a self-signed one was shown as trusted); the
+  bulk table no longer shows registered, blocked or unknown names as "Not
+  registered"; `seer_info` answers without an expiry keep their abuse
+  contact and verdict; WHOIS fills the registrar and dates RDAP left out; a
+  failed DNS or CAA lookup is no longer "Resolves: No" or "No CAA policy";
+  two failed sides of a diff no longer "match"; TXT answers show once.
+- **TUI:** all six category grades fit an 80-column Audit lens; the SSL lens
+  counts the certificate names it has no room for; the Blocklists and
+  Routing lenses no longer say they scan CT logs.
+- **The GitHub Action installs seer into its own temporary folder**, so two
+  jobs on one self-hosted runner cannot run each other's version.
 - **`seer-mcp` exits promptly when its client goes away mid-call.** A cancelled
   call's dispatch thread kept the process alive until the call ended,
   though its answer could no longer be delivered.

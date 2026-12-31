@@ -5,7 +5,8 @@ use seer_core::CertWarningSeverity;
 use crate::tui::action::LensData;
 use crate::tui::theme::{Theme, Tone};
 use crate::tui::widgets::page::{Block, Page};
-use crate::tui::widgets::{chips, dot, or_dash};
+use crate::tui::widgets::{dot, or_dash};
+use seer_core::output::sanitize_line;
 
 pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
     let LensData::Ssl(s) = data else {
@@ -49,8 +50,15 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
     };
     let title = format!("SSL / Cert · {verdict} · {when}");
     let accent = if s.is_valid { theme.green } else { theme.red };
-    let names =
-        Page::new("Names", theme.green).push(Block::Lines(vec![chips::line(theme, &s.san_names)]));
+    let names = Page::new("Names", theme.green).push(Block::Scroll {
+        lines: s
+            .san_names
+            .iter()
+            .map(|n| Line::from(sanitize_line(n)))
+            .collect(),
+        offset: 0,
+        unit: "names",
+    });
     Some(
         Page::new(title, accent)
             .push(Block::Kv {
@@ -97,6 +105,17 @@ mod tests {
     fn render_to_text(data: &LensData, width: u16, height: u16) -> String {
         let theme = Theme::frappe();
         render_lines(width, height, |f| render(f, f.area(), &theme, data))
+    }
+
+    /// Regression: names past the right edge were cut with no mark.
+    #[test]
+    fn names_that_do_not_fit_are_counted() {
+        let mut report = ssl_fixture();
+        report.san_names = (0..20).map(|i| format!("host{i:02}.example.com")).collect();
+        let data = LensData::Ssl(Box::new(report));
+        let s = render_to_text(&data, 57, 18);
+        assert!(s.contains("host03") && s.contains("more names"), "{s}");
+        assert!(render_to_text(&data, 57, 40).contains("host19"));
     }
 
     #[test]

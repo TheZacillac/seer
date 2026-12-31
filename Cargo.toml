@@ -28,7 +28,7 @@ homepage = "https://github.com/TheZacillac/seer"
 seer-core = { version = "0.70.1", path = "seer-core", default-features = false }
 
 # Async runtime
-# `signal` is enabled only by seer-cli (Ctrl-C handling), not the library.
+# `signal` is enabled by the binaries (seer-cli, seer-server), not the library.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 
 # HTTP client
@@ -50,7 +50,7 @@ reqwest = { version = "0.13", features = ["rustls", "stream", "http2"], default-
 # features are off: no form, multipart, websocket or macro support is used.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 tower-http = { version = "0.7", default-features = false, features = ["catch-panic", "cors", "set-header"] }
-# Test-only: `ServiceExt::oneshot` drives the router in-process, no socket.
+# seer-server's accept loop, and `ServiceExt::oneshot` in its router tests.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # Constant-time comparison of the API key (already in the tree via rustls).
 subtle = "2"

@@ -299,10 +299,9 @@ fn main_pane(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                 }
                 (LensKey::Rdap, Some(1), _) => "use :rdap <ip>  or run Records first".to_string(),
                 // A heavy lens waits for ↵ rather than scanning on navigation.
-                (_, _, Some(domain)) if lens.heavy => format!(
-                    "press ↵ to run {} for {domain}  (active scan: CT logs + HTTP probes)",
-                    lens.label
-                ),
+                (_, _, Some(domain)) if lens.heavy => {
+                    format!("press ↵ to run {} for {domain}", lens.label)
+                }
                 _ => "type a domain in 1 Domain".to_string(),
             };
             let hint = Line::from(Span::styled(hint_text, Style::default().fg(theme.overlay0)));

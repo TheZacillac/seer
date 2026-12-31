@@ -34,7 +34,7 @@ tr.differs td.label::after { content: " ≠"; color: var(--color-text-warning); 
 const LAYOUT = [
   ["registration", "Registration", [["registrar", "Registrar"], ["organization", "Organization"], ["created", "Created", "date"], ["expires", "Expires", "date"]]],
   ["dns", "DNS", [["resolves", "Resolves", "bool"], ["a_records", "Addresses", "list"], ["nameservers", "Nameservers", "list"]]],
-  ["ssl", "Certificate", [["is_valid", "Trusted", "bool"], ["issuer", "Issuer"], ["valid_until", "Valid until", "date"], ["days_remaining", "Days left", "days"]]],
+  ["ssl", "Certificate", [["is_valid", "In date", "bool"], ["issuer", "Issuer"], ["valid_until", "Valid until", "date"], ["days_remaining", "Days left", "days"]]],
 ];
 
 function same(a, b) {
@@ -80,7 +80,7 @@ function draw(p) {
   return [
     el("header", {},
       el("h1", {}, `${line(p.domain_a)} vs ${line(p.domain_b)}`),
-      el("p", { class: "summary" }, differing ? `${plural(differing, "field differs", "fields differ")}, marked ≠` : "Every compared field matches")),
+      el("p", { class: "summary" }, differing ? `${plural(differing, "field differs", "fields differ")}, marked ≠` : errors.length ? "No differences in what could be checked" : "Every compared field matches")),
     errors.length ? el("section", { class: "section" }, el("ul", { class: "notes" }, errors.map((e) => el("li", { class: "tone danger" }, e)))) : null,
     el("div", { class: "wrap" }, el("table", {},
       el("thead", {}, el("tr", {}, el("th", { class: "label" }, ""), el("th", {}, line(p.domain_a)), el("th", {}, line(p.domain_b)))),

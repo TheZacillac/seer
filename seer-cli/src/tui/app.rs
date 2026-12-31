@@ -615,8 +615,7 @@ impl App {
 
     /// The request lens `key` makes at `domain` with its current options —
     /// the one place option values become a fetch. `None` when the lens has
-    /// nothing to fetch by itself (RDAP IP or Reverse without a resolved
-    /// address, ASN,
+    /// nothing to fetch by itself (RDAP IP without a resolved address, ASN,
     /// Diff without a second domain, the streaming Follow and Bulk).
     fn default_req(&self, key: LensKey, domain: &str) -> Option<FetchReq> {
         let d = domain.to_string();
@@ -650,10 +649,7 @@ impl App {
             LensKey::Ssl => FetchReq::Ssl(d),
             LensKey::Status => FetchReq::Status(d),
             LensKey::Propagation => FetchReq::Prop(d),
-            // An address (or reverse name) as it is; a domain by the address
-            // a DNS/Status result resolved, else by all of its addresses.
-            LensKey::Reverse if crate::query::is_reverse_target(&d) => FetchReq::Reverse(d),
-            LensKey::Reverse => FetchReq::Reverse(self.panes.dns.resolved_ip.clone().unwrap_or(d)),
+            LensKey::Reverse => FetchReq::Reverse(d),
             LensKey::Avail => FetchReq::Avail(d),
             LensKey::Tld => FetchReq::Tld(self.panes.tld.current()),
             LensKey::Diff => {
@@ -3596,25 +3592,18 @@ mod tests {
         }
     }
 
-    /// The Reverse lens looks up the target when that is an address, else the
-    /// resolved IP, else the domain, whose addresses `query::run` resolves.
+    /// The Reverse lens asks about the domain itself, whose addresses
+    /// `query::run` resolves: one known address would hide the others.
     #[test]
-    fn reverse_prefers_a_known_address_to_the_domain() {
+    fn reverse_asks_about_the_domain_even_when_an_address_is_known() {
         let mut app = app_on_lens(Some("example.com"), "reverse");
-        app.panes.dns.resolved_ip = None;
-        assert_eq!(
-            app.default_req(LensKey::Reverse, "example.com"),
-            Some(FetchReq::Reverse("example.com".into()))
-        );
         app.panes.dns.resolved_ip = Some("192.0.2.1".into());
-        assert_eq!(
-            app.default_req(LensKey::Reverse, "example.com"),
-            Some(FetchReq::Reverse("192.0.2.1".into()))
-        );
-        assert_eq!(
-            app.default_req(LensKey::Reverse, "198.51.100.7"),
-            Some(FetchReq::Reverse("198.51.100.7".into()))
-        );
+        for target in ["example.com", "198.51.100.7"] {
+            assert_eq!(
+                app.default_req(LensKey::Reverse, target),
+                Some(FetchReq::Reverse(target.into()))
+            );
+        }
     }
 
     #[test]

@@ -536,7 +536,7 @@ _UI_RESOURCES: dict[str, _UiResource] = {
     ),
     _CERTIFICATE_VIEW: _UiResource(
         "Seer certificate card",
-        "Certificate card for seer_ssl: trust and name match, days left on a ring, "
+        "Certificate card for seer_ssl: dates and name match, days left on a ring, "
         "warnings, TLS versions and weak ciphers, the chain from the site to its root, "
         "covered names and CAA.",
         "certificate.html",

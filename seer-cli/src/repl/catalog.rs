@@ -74,7 +74,7 @@ pub const SECTIONS: &[Section] = &[
         commands: &[
             cmd(
                 "reverse",
-                "<ip|domain>",
+                "<domain|ip>",
                 "Reverse DNS lookup for an IP, or for a domain's addresses",
             ),
             cmd(
@@ -579,10 +579,10 @@ mod tests {
 
     #[test]
     fn only_required_domains_are_filled_in() {
-        for name in ["ssl", "audit", "dig", "abuse", "drift", "follow"] {
+        for name in ["ssl", "audit", "dig", "abuse", "drift", "follow", "reverse"] {
             assert!(find(name).is_some_and(needs_domain), "{name}");
         }
-        for name in ["history", "watch", "doctor", "tld", "sweep", "reverse"] {
+        for name in ["history", "watch", "doctor", "tld", "sweep"] {
             assert!(!find(name).is_some_and(needs_domain), "{name}");
         }
     }

@@ -307,7 +307,7 @@ Optional env vars:
 
 ### Available Tools
 
-All 35 tools, on both transports:
+All tools, on both transports:
 
 | Tool | Description |
 |------|-------------|
@@ -376,7 +376,7 @@ interactive cards instead of plain text:
 | `ui://seer/audit.html` | `seer_audit` | Overall and per-category grades on Seer's letter bands, findings filterable by category and severity (each with evidence, fix and id), **Ask about this**, **Run again**, and the checks that could not run |
 | `ui://seer/registration.html` | `seer_lookup`, `seer_info`, `seer_whois`, `seer_rdap_domain` | Registrar, a registered-to-expiry timeline with days left, status codes, DNSSEC, abuse contact and nameservers |
 | `ui://seer/posture.html` | `seer_posture` | A verdict tile for each of SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE, the DMARC policy, SPF lookups against the limit of ten, mail servers and Seer's notes |
-| `ui://seer/certificate.html` | `seer_ssl` | Trust and name match, days left, warnings, TLS 1.0/1.1 and weak ciphers, the chain up to its root, covered names and CAA |
+| `ui://seer/certificate.html` | `seer_ssl` | Dates and name match, days left, warnings, TLS 1.0/1.1 and weak ciphers, the chain up to its root, covered names and CAA |
 | `ui://seer/status.html` | `seer_status` | HTTPS and HTTP status side by side (with where HTTPS ended up) and page title, days left on the certificate and the registration, and what the name resolves to |
 | `ui://seer/propagation.html` | `seer_propagation` | One tile per resolver, grouped by region and coloured by the answer it gave |
 | `ui://seer/trace.html` | `seer_dns_trace` | Each step from the root to the zone that answers |

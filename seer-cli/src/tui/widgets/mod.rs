@@ -5,7 +5,6 @@
 //! `or_dash` missing-value mark, `row_style` selection styling, `scroll_to`,
 //! and `wrap` / `wrap_hard` for text sized to its width before it is drawn.
 
-pub mod chips;
 pub mod dot;
 pub mod function_list;
 pub mod gauge;

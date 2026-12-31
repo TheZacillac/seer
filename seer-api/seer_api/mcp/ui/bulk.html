@@ -60,7 +60,7 @@ const text = (label, get) => ({ label, value: (d) => line(get(d)) });
 
 const REGISTRATION = [
   { label: "Registrar", value: (d) => (registration(d)?.unregistered ? "" : line(registration(d)?.registrar)),
-    cell: (d) => (registration(d)?.unregistered ? chip("Not registered", "success") : line(registration(d)?.registrar)) },
+    cell: (d) => { const r = registration(d); return r?.unregistered ? unregisteredChip(r.unregistered) : line(r?.registrar); } },
   days("Days left", (d) => { const e = registration(d)?.expires; return e ? daysUntil(e) : null; }),
   { label: "Expires", value: (d) => Date.parse(String(registration(d)?.expires ?? "")) || null,
     cell: (d) => day(registration(d)?.expires) || "–" },
@@ -79,7 +79,7 @@ const COLUMNS = {
     text("Title", (d) => d.title),
   ],
   ssl: [
-    yes("Trusted", (d) => d.is_valid),
+    yes("In date", (d) => d.is_valid),
     days("Days left", (d) => d.days_until_expiry),
     text("Issuer", (d) => { const i = Array.isArray(d.chain) ? d.chain[0]?.issuer : ""; const cn = /CN=([^,]+)/.exec(line(i)); return cn ? cn[1] : i; }),
     text("Protocol", (d) => d.protocol_version),

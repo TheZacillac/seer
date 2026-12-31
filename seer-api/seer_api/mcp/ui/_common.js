@@ -200,6 +200,13 @@ function fromWhois(d) {
 }
 
 function fromInfo(d) {
+  if (d.source === "available") {
+    const verdict = line(d.availability_verdict);
+    return {
+      domain: line(d.domain),
+      unregistered: { available: /^(likely_)?available$/.test(verdict), block: verdict === "blocked" ? {} : null },
+    };
+  }
   const notes = {};
   for (const s of Array.isArray(d.status_descriptions) ? d.status_descriptions : []) notes[line(s?.code)] = line(s?.description);
   return {
@@ -215,18 +222,32 @@ function fromInfo(d) {
  *  record, or null. */
 function registration(p) {
   if (!isObject(p)) return null;
-  if (p.source === "rdap" && isObject(p.data)) return { ...fromRdap(p.data), source: "RDAP" };
+  if (p.source === "rdap" && isObject(p.data)) {
+    const record = { ...fromRdap(p.data), source: "RDAP" };
+    // As seer-core's LookupResult accessors: WHOIS fills what RDAP left out.
+    const whois = isObject(p.whois_fallback) ? fromWhois(p.whois_fallback) : {};
+    for (const key of ["registrar", "created", "expires"]) record[key] ||= whois[key];
+    return record;
+  }
   if (p.source === "whois" && isObject(p.data)) return { ...fromWhois(p.data), source: "WHOIS" };
   if (p.source === "available" && isObject(p.data)) return { domain: line(p.data.domain), unregistered: p.data };
   if (p.objectClassName === "domain") return { ...fromRdap(p), source: "RDAP" };
-  if ("expiry_status" in p || "status_descriptions" in p) return fromInfo(p);
+  if ("rdap_url" in p) return fromInfo(p);
   if (typeof p.domain === "string" && "whois_server" in p) return { ...fromWhois(p), source: "WHOIS" };
   return null;
+}
+
+/** The pill for a name no registry has a record of (`registration().unregistered`). */
+function unregisteredChip(a) {
+  if (isObject(a.block)) return chip("Blocked", "warning");
+  return a.available ? chip("Not registered", "success") : chip("Unknown", "muted");
 }
 
 /** One DNS record's data (`{record_type, value: {...}}`) as text. */
 function recordText(record) {
   const value = record?.data?.value;
+  // TXT is {text, strings}: the same data twice.
+  if (typeof value?.text === "string") return line(value.text);
   if (isObject(value)) return Object.values(value).map((v) => (isObject(v) || Array.isArray(v) ? JSON.stringify(v) : line(v))).join(" ");
   return line(value);
 }
