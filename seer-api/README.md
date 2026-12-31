@@ -50,7 +50,7 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   publicly, set both `SEER_HOST=0.0.0.0` **and** `SEER_API_KEY=<token>`;
   the server refuses to start on a non-loopback host without an auth key.
   A server started some other way (`uvicorn seer_api.main:app --host
-  0.0.0.0`) is covered too: without `SEER_API_KEY`, every request that
+  0.0.0.0 --no-proxy-headers`) is covered too: without `SEER_API_KEY`, every request that
   arrives on a non-loopback interface gets a 503 telling the operator to
   set the key.
 - **No cross-origin browser access without a key.** With no
@@ -68,6 +68,15 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   `Origin`). List other names the API may be reached by in
   `SEER_ALLOWED_HOSTS` (`host:*` matches any port), or set `SEER_API_KEY`.
   `/mcp` follows `SEER_MCP_ALLOWED_HOSTS` instead when that is set.
+- **`X-Forwarded-For` counts only from `SEER_TRUSTED_PROXY_IPS`.** The app
+  reads it only when `SEER_TRUST_PROXY` is on and the socket peer is a
+  listed proxy. `seer-api` turns uvicorn's own proxy-header handling off
+  for this; **any other launch must too**, or uvicorn (and gunicorn's
+  `UvicornWorker`) rewrites the client address from the header for every
+  loopback peer before the app sees it, and a caller behind a same-host
+  proxy picks its own rate-limit identity. Pass `--no-proxy-headers` to
+  `uvicorn` and `--forwarded-allow-ips ''` to `gunicorn`, as every command
+  here does.
 - **API documentation endpoints are off.** Set `SEER_DOCS_ENABLED=true`
   to serve `/docs`, `/redoc`, and `/openapi.json`.
 - **Multi-worker deployments need a shared rate-limit store.** Set
@@ -79,7 +88,8 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   `WEB_CONCURRENCY>1` (which `seer-api`, `uvicorn` and `gunicorn` all use as
   their worker count) or `UVICORN_WORKERS>1`. **A count given any other way
   is invisible to the app and is not caught**: `uvicorn seer_api.main:app
-  --workers 3`, `gunicorn -w 3 …`, `uvicorn.run(…, workers=3)`, or several
+  --no-proxy-headers --workers 3`, `gunicorn -w 3 -k
+  uvicorn.workers.UvicornWorker --forwarded-allow-ips '' seer_api.main:app`, `uvicorn.run(…, workers=3)`, or several
   replicas behind a load balancer. Each worker process cannot tell how many
   siblings it has, so for those deployments setting a shared store is up to
   you.
@@ -407,7 +417,7 @@ Add to `claude_desktop_config.json`:
 
 ```bash
 # REST API with auto-reload (loopback only)
-uvicorn seer_api.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn seer_api.main:app --reload --no-proxy-headers --host 127.0.0.1 --port 8000
 
 # MCP server
 python -m seer_api.mcp.server
