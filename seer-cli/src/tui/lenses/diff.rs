@@ -195,13 +195,13 @@ mod tests {
     fn failed_checks_are_listed() {
         let theme = Theme::frappe();
         let mut diff = diff_fixture();
-        diff.errors = vec!["b.com: status check failed: HTTP request failed".into()];
+        diff.errors = vec!["b.com: ssl check failed: connection refused".into()];
         let state = LensState::Loaded(LensData::Diff(Box::new(diff)));
         let text = render_text(100, 24, |f| {
             render(f, f.area(), &theme, Some("a.com"), "b.com", false, &state);
         });
         assert!(
-            text.contains("b.com: status check failed"),
+            text.contains("b.com: ssl check failed"),
             "errors are shown: {text}"
         );
     }

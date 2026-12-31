@@ -213,6 +213,16 @@ impl Query {
 }
 
 /// The unknown-TLD warning for `tld`, shared with the TUI's toast.
+/// Whether `reverse` can look `target` up: an IP literal, or a name already
+/// in the reverse tree. A PTR query at any other name asks about the name,
+/// not an address, and its empty answer reads as "this IP has no PTR".
+pub fn is_reverse_target(target: &str) -> bool {
+    let name = target.trim_end_matches('.').to_ascii_lowercase();
+    name.parse::<std::net::IpAddr>().is_ok()
+        || name.ends_with(".in-addr.arpa")
+        || name.ends_with(".ip6.arpa")
+}
+
 pub fn unknown_tld_message(tld: &str) -> String {
     format!(".{tld} does not appear to be a TLD — check the spelling")
 }
@@ -507,6 +517,11 @@ async fn run_query(
             Payload::Status(Box::new(clients.status.check(&domain).await?))
         }
         Query::Reverse(ip) => {
+            if !is_reverse_target(&ip) {
+                return Err(seer_core::SeerError::InvalidInput(
+                    "reverse takes an IP address or an in-addr.arpa / ip6.arpa name".into(),
+                ));
+            }
             let _spinner = spinner(format!("Looking up PTR for {}", ip));
             // Honor the configured nameserver, like `dig`.
             let nameserver = config.nameserver.as_deref();
@@ -1166,6 +1181,35 @@ mod tests {
             "{:?}",
             outcome.errors
         );
+    }
+
+    /// Regression: `reverse example.com` sent a PTR query at the name and
+    /// showed "no PTR records" as if an address had been looked up.
+    #[tokio::test]
+    async fn reverse_takes_only_an_address_or_a_reverse_name() {
+        for ok in [
+            "192.0.2.1",
+            "2001:db8::1",
+            "1.2.0.192.in-addr.arpa",
+            "1.0.0.0.IP6.ARPA.",
+        ] {
+            assert!(is_reverse_target(ok), "{ok}");
+        }
+        for bad in ["example.com", "in-addr.arpa.example.com", ""] {
+            assert!(!is_reverse_target(bad), "{bad}");
+        }
+        let config = SeerConfig::default();
+        let clients = Clients::from_config(&config);
+        let err = run(
+            Query::Reverse("example.com".into()),
+            &clients,
+            &config,
+            false,
+        )
+        .await
+        .err()
+        .expect("a domain is refused before any query");
+        assert!(matches!(err, SeerError::InvalidInput(_)), "{err:?}");
     }
 
     /// Every type failing is the first failure, like the core's ANY rule.

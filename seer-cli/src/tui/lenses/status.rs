@@ -13,16 +13,27 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
         return None;
     };
     let code = or_dash(s.http_status);
+    // Coloured by class, as `format_status` does; no answer is a failure.
+    let color = match s.http_status {
+        Some(200..=299) => theme.green,
+        Some(300..=399) => theme.yellow,
+        _ => theme.red,
+    };
     let mut text = sanitize_line(s.http_status_text.as_deref().unwrap_or_default());
     if let Some(meaning) = s.http_status.and_then(status_meaning) {
         text.push_str(&format!(" — {meaning}"));
     }
+    if s.http_status.is_none() {
+        let cause = s.errors.iter().find(|e| e.check == "http");
+        text = match cause {
+            Some(e) => format!("HTTPS failed: {}", sanitize_line(&e.message)),
+            None => "HTTPS failed".to_string(),
+        };
+    }
     let headline = Line::from(vec![
         Span::styled(
             format!("{code} "),
-            Style::default()
-                .fg(theme.green)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(text, Style::default().fg(theme.subtext)),
     ]);
@@ -48,6 +59,17 @@ pub fn page(theme: &Theme, data: &LensData) -> Option<Page> {
     if let Some(dns) = &s.dns_resolution {
         let resolves = if dns.resolves { "yes" } else { "no" };
         rows.push(("resolves", resolves.to_string()));
+    }
+    // Every other failed sub-check, so a missing row is never read as fine
+    // (the HTTPS one is in the headline).
+    for e in s.errors.iter().filter(|e| e.check != "http") {
+        let key = match e.check.as_str() {
+            "ssl" => "ssl failed",
+            "dns" => "dns failed",
+            "registration" => "expiry failed",
+            _ => "check failed",
+        };
+        rows.push((key, sanitize_line(&e.message)));
     }
     Some(
         Page::new("Status", theme.green)
@@ -83,5 +105,52 @@ mod tests {
         let data = LensData::Status(Box::new(sr));
         let text = render_text(60, 8, |f| render(f, f.area(), &theme, &data));
         assert!(text.contains("200"));
+    }
+
+    /// Regression: every code was green, a failed HTTPS showed a green `—`
+    /// with no cause, and no failed sub-check was shown at all.
+    #[test]
+    fn codes_are_coloured_by_class_and_failures_are_shown() {
+        use seer_core::status::StatusError;
+        let theme = Theme::frappe();
+        let headline_color = |sr: StatusResponse| {
+            let p = page(&theme, &LensData::Status(Box::new(sr))).unwrap();
+            let Block::Lines(lines) = &p.blocks[0] else {
+                panic!("headline first");
+            };
+            lines[0].spans[0].style.fg
+        };
+        let with_code = |code| {
+            let mut sr = StatusResponse::new("example.com".into());
+            sr.http_status = Some(code);
+            sr
+        };
+        assert_eq!(headline_color(with_code(204)), Some(theme.green));
+        assert_eq!(headline_color(with_code(301)), Some(theme.yellow));
+        assert_eq!(headline_color(with_code(503)), Some(theme.red));
+
+        let mut sr = StatusResponse::new("example.com".into());
+        for (check, message) in [
+            ("http", "handshake failed"),
+            ("ssl", "refused"),
+            ("dns", "timed out"),
+        ] {
+            sr.errors.push(StatusError {
+                check: check.into(),
+                message: message.into(),
+            });
+        }
+        assert_eq!(headline_color(sr.clone()), Some(theme.red));
+        let data = LensData::Status(Box::new(sr));
+        let text = render_text(80, 12, |f| render(f, f.area(), &theme, &data));
+        for want in [
+            "HTTPS failed: handshake failed",
+            "ssl failed",
+            "refused",
+            "dns failed",
+            "timed out",
+        ] {
+            assert!(text.contains(want), "{want} missing:\n{text}");
+        }
     }
 }

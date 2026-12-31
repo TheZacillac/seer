@@ -57,10 +57,16 @@ type Term = Terminal<CrosstermBackend<Stdout>>;
 
 /// Entry point for the `seer tui` subcommand.
 pub async fn run(domain: Option<String>) -> Result<()> {
+    // A stderr line would garble the screen: store-reset notices are toasted
+    // instead (`run_loop`), and any still queued at exit printed after it.
+    seer_core::defer_store_notices();
     let mut terminal = setup_terminal()?;
     install_panic_hook();
     let res = run_loop(&mut terminal, domain).await;
     let restored = restore_terminal(&mut terminal);
+    for notice in seer_core::take_store_notices() {
+        eprintln!("{notice}");
+    }
     // The loop's own error explains the exit; a restore failure is reported
     // only when there is none.
     res.and(restored)
@@ -160,8 +166,20 @@ async fn run_loop(terminal: &mut Term, domain: Option<String>) -> Result<()> {
             Some(m) = rx.recv() => m,
         };
 
+        let notices = matches!(msg, Msg::Tick)
+            .then(seer_core::take_store_notices)
+            .filter(|n| !n.is_empty());
         for action in app.update(msg) {
             tasks.handle(action);
+        }
+        if let Some(notices) = notices {
+            let toast = Msg::Toast {
+                tone: Tone::Warn,
+                msg: notices.join("; "),
+            };
+            for action in app.update(toast) {
+                tasks.handle(action);
+            }
         }
 
         if app.should_quit {
