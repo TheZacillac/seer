@@ -186,8 +186,10 @@ pub(crate) fn assess_dnssec(domain: &str, r: &DnssecReport) -> Vec<Finding> {
 }
 
 /// A weak signing choice. Only an expired signature breaks resolution
-/// today (High); a deprecated algorithm or a signature about to lapse is
-/// one step from that (Medium); the rest are hygiene (Low).
+/// today: validators fail the zone as they do a broken DS, so it is
+/// Critical too, whatever the digest-only `status` says. A deprecated
+/// algorithm or a signature about to lapse is one step from that (Medium);
+/// the rest are hygiene (Low).
 fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) -> Finding {
     let new = |id, severity, title: &str| Finding::new(id, D, severity, domain, title);
     let expires = || {
@@ -239,7 +241,7 @@ fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) ->
         .fix("Sign with NSEC3 (0 iterations, no salt, RFC 9276), or use an online signer with compact denial (RFC 9824), so internal host names stay private."),
         DnssecWeakness::SignatureExpired => new(
             "dns.dnssec.signature-expired",
-            Severity::High,
+            Severity::Critical,
             "DNSSEC signature has expired",
         )
         .evidence(expires())
@@ -257,12 +259,20 @@ fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) ->
 fn status_findings(domain: &str, r: &DnssecReport) -> Vec<Finding> {
     let new = |id, severity, title: &str| Finding::new(id, D, severity, domain, title);
     match r.status.as_str() {
-        "misconfigured" => vec![new(
+        // Worded by cause: keys that no DS matches are the registrar's to
+        // fix; a DS with no readable key behind it is the zone's signer.
+        "misconfigured" if r.has_dnskey_records => vec![new(
             "dns.dnssec.broken",
             Severity::Critical,
             "DNSSEC is broken (DS matches no DNSKEY)",
         )
         .fix("Fix the DS at the registrar to match a published DNSKEY, or remove it.")],
+        "misconfigured" => vec![new(
+            "dns.dnssec.broken",
+            Severity::Critical,
+            "DNSSEC is broken (the zone serves no DNSKEY for its DS)",
+        )
+        .fix("Get the zone signed again so its nameservers serve the DNSKEY set, or remove the DS at the registrar.")],
         "unsigned" => vec![new(
             "dns.dnssec.unsigned",
             Severity::Low,
@@ -539,9 +549,17 @@ mod tests {
     #[test]
     fn dnssec_states() {
         assert!(assess_dnssec("example.com", &dnssec("signed")).is_empty());
-        let f = assess_dnssec("example.com", &dnssec("misconfigured"));
+        // Worded by cause: the registrar's DS, or the zone's missing keys.
+        let mut r = dnssec("misconfigured");
+        r.has_dnskey_records = true;
+        let f = assess_dnssec("example.com", &r);
         assert_eq!(ids(&f), vec!["dns.dnssec.broken"]);
         assert_eq!(f[0].severity, Severity::Critical);
+        assert!(f[0].title.contains("DS matches no DNSKEY"));
+        r.has_dnskey_records = false;
+        let f = assess_dnssec("example.com", &r);
+        assert_eq!(f[0].severity, Severity::Critical);
+        assert!(f[0].title.contains("serves no DNSKEY"), "{}", f[0].title);
         assert_eq!(
             ids(&assess_dnssec("example.com", &dnssec("unsigned"))),
             vec!["dns.dnssec.unsigned"]
@@ -583,7 +601,9 @@ mod tests {
             ]
         );
         assert_eq!(f[2].evidence.as_deref(), Some("iterations=20"));
-        assert_eq!(f[3].severity, Severity::High);
+        // Regression: High, so a lapsed signer (now read with CD, the DS
+        // matching) no longer failed the gate though validators fail it.
+        assert_eq!(f[3].severity, Severity::Critical);
         assert_eq!(
             f[3].evidence.as_deref(),
             Some("expires 2020-09-13T12:26:40Z")

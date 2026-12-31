@@ -257,6 +257,16 @@ impl NoResponse {
         }
     }
 
+    /// True when no server got to respond in time: each one asked timed
+    /// out, and the deadline (if it struck) left the rest unasked.
+    pub(crate) fn all_timed_out(&self) -> bool {
+        (!self.failures.is_empty() || self.unasked.is_some())
+            && self
+                .failures
+                .iter()
+                .all(|(_, reason)| reason == "timed out")
+    }
+
     /// The first reason, without its server address — for a caller that
     /// asked one server and names it itself (`timed out`).
     pub(crate) fn reason(&self) -> String {
