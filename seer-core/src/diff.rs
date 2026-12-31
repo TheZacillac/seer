@@ -4,8 +4,10 @@
 //! check (DNS resolution + TLS certificate) for each domain concurrently and
 //! lines the results up field by field in a [`DomainDiff`]. A leg that fails
 //! leaves its fields empty (`None` / no records) and records why in
-//! [`DomainDiff::errors`], so a failed check is never shown as a real answer
-//! (a status error used to read as "does not resolve").
+//! [`DomainDiff::errors`] (the registration lookup's error, and the status
+//! check's `dns` and `ssl` sub-check errors), so a failed check is never
+//! shown as a real answer (a status error used to read as "does not
+//! resolve").
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
@@ -102,12 +104,14 @@ impl DomainDiffer {
         let dns = build_dns_diff(status_a.as_ref().ok(), status_b.as_ref().ok());
         let ssl = build_ssl_diff(status_a.as_ref().ok(), status_b.as_ref().ok());
 
-        let errors = failures(&[
+        // `check` fails only on a name `compared_name` already accepted; its
+        // DNS and TLS failures are in the response's own `errors`.
+        let mut errors = failures(&[
             (&domain_a, "registration lookup", lookup_a.as_ref().err()),
             (&domain_b, "registration lookup", lookup_b.as_ref().err()),
-            (&domain_a, "status check", status_a.as_ref().err()),
-            (&domain_b, "status check", status_b.as_ref().err()),
         ]);
+        errors.extend(sub_check_failures(&domain_a, status_a.as_ref().ok()));
+        errors.extend(sub_check_failures(&domain_b, status_b.as_ref().ok()));
 
         debug!("Domain diff complete");
 
@@ -143,6 +147,19 @@ fn failures(legs: &[(&str, &str, Option<&SeerError>)]) -> Vec<String> {
             ))
         })
         .collect()
+}
+
+/// One line per failed sub-check that the diff shows (`dns`, `ssl`); the
+/// messages are already sanitized by the status check.
+fn sub_check_failures<'a>(
+    domain: &'a str,
+    status: Option<&'a StatusResponse>,
+) -> impl Iterator<Item = String> + 'a {
+    status
+        .into_iter()
+        .flat_map(|s| &s.errors)
+        .filter(|e| matches!(e.check.as_str(), "dns" | "ssl"))
+        .map(move |e| format!("{domain}: {} check failed: {}", e.check, e.message))
 }
 
 fn build_registration_diff(a: Option<&LookupResult>, b: Option<&LookupResult>) -> RegistrationDiff {
@@ -326,14 +343,14 @@ mod tests {
 
     #[test]
     fn failed_legs_are_reported_not_defaulted() {
-        let err = SeerError::Timeout("status check timed out".to_string());
+        let err = SeerError::Timeout("lookup timed out".to_string());
         let errors = failures(&[
             ("a.test", "registration lookup", None),
-            ("b.test", "status check", Some(&err)),
+            ("b.test", "registration lookup", Some(&err)),
         ]);
         assert_eq!(errors.len(), 1);
         assert!(
-            errors[0].starts_with("b.test: status check failed: "),
+            errors[0].starts_with("b.test: registration lookup failed: "),
             "{errors:?}"
         );
         // Serialized only when something failed.
@@ -350,6 +367,29 @@ mod tests {
         };
         assert!(json(Vec::new()).get("errors").is_none());
         assert_eq!(json(errors)["errors"].as_array().map(Vec::len), Some(1));
+    }
+
+    /// Regression: DNS and TLS failures sit in the status response's own
+    /// `errors`, which diff never read, so two failed sides showed as a match
+    /// with no reason given.
+    #[test]
+    fn failed_dns_and_tls_sub_checks_are_reported() {
+        let mut status = StatusResponse::new("a.test".into());
+        for (check, message) in [("dns", "timed out"), ("ssl", "refused"), ("http", "x")] {
+            status.errors.push(crate::status::StatusError {
+                check: check.into(),
+                message: message.into(),
+            });
+        }
+        let lines: Vec<String> = sub_check_failures("a.test", Some(&status)).collect();
+        assert_eq!(
+            lines,
+            [
+                "a.test: dns check failed: timed out",
+                "a.test: ssl check failed: refused"
+            ]
+        );
+        assert_eq!(sub_check_failures("b.test", None).count(), 0);
     }
 
     #[test]
