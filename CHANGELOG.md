@@ -19,13 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overview (lookup, WHOIS and RDAP clients, errors, domain info, bulk
   executor, the `seer` binary, the Python bindings) have one; and
   AGENTS.md lists the modules added since it was last revised.
-- **`dns.dnssec.signature-expired` is Critical** (was High). With the
-  DNSKEY set now read with CD, a zone whose signer stopped re-signing is
-  digest-consistent ("signed"), but validators fail it, so the finding
-  fails the gate as `dns.dnssec.broken` does.
+- **`dns.dnssec.signature-expired` is Critical** (was High): validators
+  fail the zone, as they do for `dns.dnssec.broken`.
 - **`dns.dnssec.broken` is worded by cause:** "DS matches no DNSKEY" (fix
-  the DS at the registrar) or "the zone serves no DNSKEY for its DS" (get
-  the zone signed again).
+  the DS at the registrar), "the zone serves no DNSKEY for its DS" (get
+  the zone signed again) or "validating resolvers reject the zone's
+  signatures" (re-sign it).
 - **JUnit has a `gate` test.** A last `gate` suite holds one `grade` test
   that fails, with the reason ("grade C is below B", "ungraded"), whenever
   the gate does, so the file agrees with the exit code. Test counts go up
@@ -34,16 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [example.com] mx1.example.net`), as SARIF fingerprints do; names of
   findings with subjects change once.
 - **More audit findings carry subjects** (`web.ports.risky-open`,
-  `web.exposure.cves`, `dns.delegation.out-of-sync`, `web.cookie.insecure`,
-  `web.cookie.flags`, `web.disclosure.banner`,
-  `email.dmarc.report-unauthorized`, `tls.protocol.legacy`), so a baseline
-  fails on a new open port, CVE, NS mismatch, cookie or TLS version. Their
+  `web.exposure.cves`, `dns.delegation.out-of-sync`,
+  `web.disclosure.banner`, `email.dmarc.report-unauthorized`,
+  `tls.protocol.legacy`), so a baseline fails on a new open port, CVE, NS
+  mismatch or TLS version. Their
   SARIF fingerprints change once, and a baseline recorded before this
   still accepts them all until it is recorded again.
   `dns.delegation.out-of-sync` now says which nameservers differ.
 - **`https-rr` follows an AliasMode record one hop** (RFC 9460 §2.4.2):
   HTTP/3 and ECH come from the target's records, with a note naming it.
 - hickory's TLS client config is built once and shared by every resolver.
+- The takeover check and `subdomains --resolve` ask for a host's A record
+  once, not twice.
 - **`status` no longer waits on a silent port 80.** The plain-HTTP probe
   now has a fixed 3 s budget of its own (the HTTP timeout still applies to
   HTTPS), so an HTTPS-only host whose port 80 drops packets is checked in
@@ -88,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DNSSEC on a broken zone.** The DNSKEY set (keys and signatures, now one
   DO+CD query) and the zone walk's SOA are read with CD, so a validating
   upstream no longer SERVFAILs them: a lapsed signature is reported as one
-  (not as "DS matches no DNSKEY"), a stale DS lists the zone's keys, a host
+  (not as "DS matches no DNSKEY"), a stale DS lists the zone's keys, a zone
+  whose signatures the upstream rejects stays `misconfigured` (exit 1), a host
   inside a broken zone gets a verdict, and `seer dnssec dnssec-failed.org`
   no longer times out on hosts with black-holed IPv6.
 - `seer audit --estate` no longer runs `[audit] with` opt-in checks

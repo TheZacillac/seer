@@ -551,7 +551,7 @@ fn grade_frame_options(
         v if v.contains(',') => (
             HeaderVerdict::Weak,
             Some(format!(
-                "Conflicting values '{v}' (browsers then block all framing); send one: DENY or SAMEORIGIN."
+                "Conflicting values '{v}'; send one: DENY or SAMEORIGIN."
             )),
         ),
         v if v.starts_with("ALLOW-FROM") => (

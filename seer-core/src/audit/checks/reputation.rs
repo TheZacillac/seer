@@ -49,8 +49,8 @@ fn run_blocklist<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 }
 
 /// Records the blocklist run: incomplete when no list answered, or when a
-/// failed A or MX lookup left addresses unasked and nothing was found among
-/// the rest. Pure.
+/// failed A or MX lookup or the address cap left addresses unasked and
+/// nothing was found among the rest. Pure.
 fn blocklist_output(out: &mut CheckOutput, report: &BlocklistReport) {
     if report.lists_checked == 0 {
         out.incomplete(BLOCKLIST_CHECK, Category::Email, "no blocklist answered");

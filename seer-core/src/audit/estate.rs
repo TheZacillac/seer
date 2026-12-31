@@ -188,8 +188,9 @@ impl Auditor {
                     if dangling {
                         options.only = vec!["takeover".to_string()];
                     }
+                    let below_domain = !is_own_www(&host, &domain);
                     async move {
-                        let outcome = self.audit_inner(&host, options, true).await;
+                        let outcome = self.audit_inner(&host, options, below_domain).await;
                         (host, outcome)
                     }
                 })
@@ -346,6 +347,12 @@ fn roll_up(
     }
 }
 
+/// The site's own `www`, which owes an HTTPS listener as the domain does; a
+/// mail or VPN host below it does not.
+fn is_own_www(host: &str, domain: &str) -> bool {
+    host.strip_prefix("www.") == Some(domain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +419,15 @@ mod tests {
         let dns = mock_dns_resolver_default(port);
         assert_eq!(liveness(&dns, "live.example.com").await, Liveness::Resolves);
         assert_eq!(cname_queries.load(Ordering::SeqCst), 0);
+    }
+
+    /// Regression: `www` was excused from serving HTTPS like a mail host.
+    #[test]
+    fn only_the_sites_own_www_owes_https() {
+        assert!(is_own_www("www.example.com", "example.com"));
+        for host in ["mail.example.com", "www.shop.example.com", "example.com"] {
+            assert!(!is_own_www(host, "example.com"), "{host}");
+        }
     }
 
     fn summary(host: &str, grade: Option<Letter>, findings: &[(&str, Severity)]) -> AuditSummary {

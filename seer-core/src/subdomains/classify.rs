@@ -179,7 +179,7 @@ async fn probe_parents(
     stream::iter(parents)
         .map(|parent| async move {
             let probe = format!("{}.{parent}", crate::dns::random_probe_label());
-            // Past the deadline the names are not resolved either.
+            // A probe cut by the deadline reads as no wildcard, like a failed one.
             let answer = tokio::time::timeout_at(deadline, resolve_host(resolver, &probe))
                 .await
                 .ok()
@@ -232,7 +232,10 @@ async fn classify_until(
         .filter_map(|n| parent_of(n))
         .map(str::to_string)
         .collect();
-    let wildcards = probe_parents(resolver, parents, concurrency, deadline).await;
+    // At most half the time, so slow parents cannot leave every name unasked.
+    let now = Instant::now();
+    let probe_deadline = now + deadline.saturating_duration_since(now) / 2;
+    let wildcards = probe_parents(resolver, parents, concurrency, probe_deadline).await;
     let wildcard_detected = wildcards.values().any(Option::is_some);
     let wildcards = &wildcards;
 
@@ -535,5 +538,25 @@ mod tests {
         let skipped = truncate_to_cap(&mut names, MAX_CLASSIFY_NAMES);
         assert_eq!(names.len(), 10);
         assert_eq!(skipped, 0);
+    }
+
+    /// Slow parents' wildcard probes leave time for the names themselves.
+    #[tokio::test]
+    async fn wildcard_probes_do_not_spend_the_whole_deadline() {
+        use crate::dns::test_support::{
+            a_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+        };
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "www.seer.test" => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            _ => MockReply::NoReply,
+        })
+        .await;
+        let mut names = vec!["www.seer.test".to_string()];
+        names.extend((0..20).map(|i| format!("a.l{i}.seer.test")));
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let resolver = mock_dns_resolver_default(port);
+        let report = classify_until(&resolver, "seer.test", names, 1, deadline).await;
+        let www = report.subdomains.iter().find(|s| s.name == "www.seer.test");
+        assert_eq!(www.map(|s| s.status), Some(SubdomainStatus::Live));
     }
 }

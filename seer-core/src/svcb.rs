@@ -114,10 +114,8 @@ impl ServiceChecker {
         let host = normalize_host(domain)?;
         let fetcher = fetcher(self.timeout);
         let url = format!("https://{host}/");
-        let (records, response) = tokio::join!(
-            self.dns.resolve(&host, RecordType::HTTPS, None),
-            alt_svc(&fetcher, &url),
-        );
+        let (answer, response) =
+            tokio::join!(self.records_and_alias(&host), alt_svc(&fetcher, &url));
         let mut notes = Vec::new();
         let alt_svc = match response {
             Ok(value) => value,
@@ -129,22 +127,29 @@ impl ServiceChecker {
                 None
             }
         };
-        let records = records?;
-        // One hop: the target's own aliases are not followed.
-        let alias = match alias_target(&bindings(&records)) {
-            Some(target) => {
-                let followed = self
-                    .dns
-                    .resolve(&target, RecordType::HTTPS, None)
-                    .await
-                    .map_err(|e| e.sanitized_message());
-                Some((target, followed))
-            }
-            None => None,
-        };
+        let (records, alias) = answer?;
         Ok(report(host, &records, alt_svc, notes, alias))
     }
+
+    /// The host's `HTTPS` records and, when they only alias another name,
+    /// that name with its records. One hop: the target's own aliases are not
+    /// followed.
+    async fn records_and_alias(&self, host: &str) -> Result<(Vec<DnsRecord>, Option<Alias>)> {
+        let records = self.dns.resolve(host, RecordType::HTTPS, None).await?;
+        let Some(target) = alias_target(&bindings(&records)) else {
+            return Ok((records, None));
+        };
+        let followed = self
+            .dns
+            .resolve(&target, RecordType::HTTPS, None)
+            .await
+            .map_err(|e| e.sanitized_message());
+        Ok((records, Some((target, followed))))
+    }
 }
+
+/// An AliasMode target with the outcome of its `HTTPS` lookup.
+type Alias = (String, std::result::Result<Vec<DnsRecord>, String>);
 
 /// The fetcher the `Alt-Svc` probe uses. It follows no redirect: the header
 /// speaks for the origin that sent it (RFC 7838 §2).
@@ -226,7 +231,7 @@ fn report(
     records: &[DnsRecord],
     alt_svc: Option<String>,
     mut notes: Vec<String>,
-    alias: Option<(String, std::result::Result<Vec<DnsRecord>, String>)>,
+    alias: Option<Alias>,
 ) -> ServiceReport {
     let bindings = bindings(records);
     // What the service advertises: the owner's records, or its alias
@@ -236,10 +241,12 @@ fn report(
         Some((target, Ok(records))) => {
             let mut service = self::bindings(&records);
             service.retain(|b| !b.is_alias());
+            notes.push(if service.is_empty() {
+                format!("AliasMode to {target}, which publishes no HTTPS service record.")
+            } else {
+                format!("AliasMode to {target}: HTTP/3 and ECH are read from its HTTPS records.")
+            });
             followed = Some(service);
-            notes.push(format!(
-                "AliasMode to {target}: HTTP/3 and ECH are read from its HTTPS records."
-            ));
         }
         Some((target, Err(why))) => notes.push(format!(
             "AliasMode to {target}: its HTTPS records could not be read ({why})."
@@ -360,6 +367,35 @@ mod tests {
 
     /// Regression: an AliasMode owner was read alone, so HTTP/3 and ECH
     /// published at its target read as absent.
+    /// The alias target is asked, once, and its own alias is not followed.
+    #[tokio::test]
+    async fn an_alias_is_followed_one_hop() {
+        use crate::dns::test_support::{
+            fq_name, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+        };
+        use hickory_resolver::proto::rr::rdata::{HTTPS, SVCB};
+        use hickory_resolver::proto::rr::RData;
+        let port = spawn_mock_dns_fn(|name, _| {
+            let next = match name {
+                "example.com" => "cdn.example.com.",
+                "cdn.example.com" => "deep.example.com.",
+                _ => panic!("{name} was asked"),
+            };
+            let svcb = SVCB::new(0, fq_name(next), Vec::new());
+            MockReply::Answer(vec![RData::HTTPS(HTTPS(svcb))])
+        })
+        .await;
+        let checker = ServiceChecker {
+            dns: mock_dns_resolver_default(port),
+            timeout: Duration::from_secs(1),
+        };
+        let (records, alias) = checker.records_and_alias("example.com").await.unwrap();
+        let (target, followed) = alias.unwrap();
+        assert_eq!(target.trim_end_matches('.'), "cdn.example.com");
+        assert_eq!(followed.unwrap().len(), 1);
+        assert_eq!(records.len(), 1);
+    }
+
     #[test]
     fn an_alias_targets_service_records_are_what_it_advertises() {
         let owner = [https(0, "cdn.example.net.", &[])];

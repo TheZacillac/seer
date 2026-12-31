@@ -294,7 +294,6 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
         out.push(
             new("web.cookie.insecure", severity, "Cookie set without Secure")
                 .evidence(names.join(", "))
-                .subjects(names)
                 .fix("Set the Secure flag on every cookie."),
         );
     }
@@ -318,7 +317,6 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Session cookie missing HttpOnly or SameSite",
             )
             .evidence(loose.join(", "))
-            .subjects(loose)
             .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies (CSRF cookies need SameSite only)."),
         );
     }
@@ -572,9 +570,9 @@ mod tests {
         assert_eq!(f[0].evidence.as_deref(), Some("sid"));
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[1].evidence.as_deref(), Some("sid_pref"));
-        // Baseline subjects: stable names, never the banner's version.
-        assert_eq!(f[0].subjects, ["sid"]);
-        assert_eq!(f[1].subjects, ["sid_pref"]);
+        // Baseline subjects: stable names, never the banner's version. Cookie
+        // names can carry a random part (`ASPSESSIONID…`), so they are none.
+        assert!(f[0].subjects.is_empty() && f[1].subjects.is_empty());
         assert_eq!(f[2].subjects, ["server"]);
     }
 

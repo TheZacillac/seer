@@ -429,15 +429,26 @@ fn dmarc_policy_findings(domain: &str, d: &DmarcPolicy) -> Vec<Finding> {
         None => f,
     };
     if !enforcing(d) {
+        let (title, fix) = if d.percent == Some(0) {
+            (
+                "DMARC enforces nothing (pct=0)",
+                "Remove pct=0, then move the DMARC policy to reject.",
+            )
+        } else {
+            (
+                "DMARC only monitors (policy none)",
+                "Move the DMARC policy to quarantine, then reject.",
+            )
+        };
         return vec![with_record(
             Finding::new(
                 "email.dmarc.policy-none",
                 E,
                 Severity::Medium,
                 domain,
-                "DMARC only monitors (policy none)",
+                title,
             )
-            .fix("Move the DMARC policy to quarantine, then reject."),
+            .fix(fix),
         )];
     }
     let partial_pct = d.percent.is_some_and(|pct| pct < 100);
