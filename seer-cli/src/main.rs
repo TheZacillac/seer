@@ -494,7 +494,9 @@ enum Commands {
         estate: bool,
         /// With --estate: audit at most this many subdomains (1-200)
         #[arg(long, value_name = "N", requires = "estate",
-              default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT)]
+              default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT,
+              value_parser = clap::builder::RangedU64ValueParser::<usize>::new()
+                  .range(1..=seer_core::audit::ESTATE_MAX_LIMIT as u64))]
         estate_limit: usize,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
@@ -509,7 +511,7 @@ enum Commands {
         /// Domain to scan (e.g. example.com)
         domain: String,
         /// Scan these hosts instead of enumerating via CT logs (repeatable)
-        #[arg(long = "host", value_name = "HOST")]
+        #[arg(long = "host", value_name = "HOST", value_parser = utils::parse_takeover_host)]
         hosts: Vec<String>,
     },
     /// Find registered typosquat / look-alike domains for a domain
@@ -1797,6 +1799,25 @@ mod feature_suite_cli_tests {
         assert!(hosts.is_empty());
     }
 
+    /// Regression: 0 and 5000 were clamped by core without a word.
+    #[test]
+    fn estate_limit_is_range_checked() {
+        let parse = |n: &str| {
+            Cli::try_parse_from([
+                "seer",
+                "audit",
+                "example.com",
+                "--estate",
+                "--estate-limit",
+                n,
+            ])
+        };
+        assert!(parse("0").is_err());
+        assert!(parse("201").is_err());
+        assert!(parse("1").is_ok());
+        assert!(parse("200").is_ok());
+    }
+
     #[test]
     fn takeover_host_flag_is_repeatable() {
         let cli = Cli::try_parse_from([
@@ -1813,6 +1834,11 @@ mod feature_suite_cli_tests {
             panic!("expected Takeover command");
         };
         assert_eq!(hosts, vec!["a.example.com", "b.example.com"]);
+        // Regression: a host that is no name ran as "inconclusive", exit 0.
+        for bad in ["", "not a host!"] {
+            let parsed = Cli::try_parse_from(["seer", "takeover", "example.com", "--host", bad]);
+            assert!(parsed.is_err(), "{bad:?} must be a usage error");
+        }
     }
 
     #[test]

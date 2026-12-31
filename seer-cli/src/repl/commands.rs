@@ -439,7 +439,7 @@ pub fn parse_takeover_args(args: &[&str]) -> Result<TakeoverArgs, String> {
             let Some(host) = args.get(i + 1) else {
                 return Err(format!("Missing value after --host\n{usage}"));
             };
-            hosts.push(host.to_string());
+            hosts.push(crate::utils::parse_takeover_host(host)?);
             i += 2;
             continue;
         }
@@ -447,7 +447,7 @@ pub fn parse_takeover_args(args: &[&str]) -> Result<TakeoverArgs, String> {
             if host.is_empty() {
                 return Err(format!("Missing value after --host\n{usage}"));
             }
-            hosts.push(host.to_string());
+            hosts.push(crate::utils::parse_takeover_host(host)?);
         } else {
             reject_unknown_flag(arg, &usage)?;
             if domain.is_some() {
@@ -506,8 +506,43 @@ pub fn parse_drift_args(args: &[&str]) -> Result<DriftArgs, String> {
 /// piped into `seer bulk … -`.
 pub fn parse_bulk_args(args: &[&str]) -> Result<crate::bulk::BulkRequest, String> {
     let usage = catalog::usage("bulk");
-    let (operation, file) = match args {
-        [operation, file, ..] => (operation.to_string(), file.to_string()),
+    let mut output: Option<String> = None;
+    let mut progress: Option<crate::bulk::ProgressMode> = None;
+    // Flags first, anywhere on the line (as `seer bulk` takes them), with
+    // `--flag=value` too; the positionals are what is left.
+    let mut positionals = Vec::new();
+    let mut rest = args.iter();
+    while let Some(&arg) = rest.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+            _ => (arg, None),
+        };
+        let mut value = |name: &str| match inline.or_else(|| rest.next().copied()) {
+            Some(v) if !v.is_empty() => Ok(v),
+            _ => Err(format!("Missing value after {name}")),
+        };
+        match flag {
+            "-o" | "--output" => output = Some(value("-o/--output")?.to_string()),
+            "--progress" => {
+                let value = value("--progress")?;
+                let mode = <crate::bulk::ProgressMode as clap::ValueEnum>::from_str(value, true)
+                    .map_err(|_| {
+                        format!("Unknown progress mode: {value}. Use: bar, verbose, failures, none")
+                    })?;
+                progress = Some(mode);
+            }
+            "-" => positionals.push(arg),
+            _ => {
+                reject_unknown_flag(arg, &usage)?;
+                positionals.push(arg);
+            }
+        }
+    }
+
+    let (operation, file, record_type) = match positionals[..] {
+        [operation, file] => (operation, file, None),
+        [operation, file, record_type] => (operation, file, Some(record_type)),
+        [_, _, _, extra, ..] => return Err(unexpected(extra, &usage)),
         _ => return Err(format!("{usage}\nType 'bulk -h' for detailed help.")),
     };
     if file == "-" {
@@ -517,43 +552,15 @@ pub fn parse_bulk_args(args: &[&str]) -> Result<crate::bulk::BulkRequest, String
                 .to_string(),
         );
     }
-    let mut record_type: Option<RecordType> = None;
-    let mut output: Option<String> = None;
-    let mut progress: Option<crate::bulk::ProgressMode> = None;
-
-    let mut rest = args[2..].iter();
-    while let Some(arg) = rest.next() {
-        match *arg {
-            "-o" | "--output" => {
-                let Some(value) = rest.next() else {
-                    return Err("Missing value after -o/--output".to_string());
-                };
-                output = Some(value.to_string());
-            }
-            "--progress" => {
-                let Some(value) = rest.next() else {
-                    return Err("Missing value after --progress".to_string());
-                };
-                let mode = <crate::bulk::ProgressMode as clap::ValueEnum>::from_str(value, true)
-                    .map_err(|_| {
-                        format!("Unknown progress mode: {value}. Use: bar, verbose, failures, none")
-                    })?;
-                progress = Some(mode);
-            }
-            other => {
-                reject_unknown_flag(other, &usage)?;
-                if record_type.is_some() {
-                    return Err(unexpected(other, &usage));
-                }
-                record_type = Some(crate::try_parse_record_type(other)?);
-            }
-        }
-    }
+    let record_type = match record_type {
+        Some(t) => crate::try_parse_record_type(t)?,
+        None => RecordType::A,
+    };
 
     Ok(crate::bulk::BulkRequest {
-        operation,
-        input: file,
-        record_type: record_type.unwrap_or(RecordType::A),
+        operation: operation.to_string(),
+        input: file.to_string(),
+        record_type,
         output,
         progress,
     })
@@ -648,6 +655,38 @@ mod tests {
             assert_eq!(got.output.as_deref(), Some("out.csv"));
             assert_eq!(got.progress, Some(crate::bulk::ProgressMode::Failures));
         }
+        // Regression: flags before the file, and `--flag=value`, as
+        // `seer bulk` takes them. `-o out.csv` first used to make `-o` the
+        // file and `out.csv` a record type.
+        for args in [
+            &[
+                "dig",
+                "-o",
+                "out.csv",
+                "d.txt",
+                "TXT",
+                "--progress",
+                "failures",
+            ][..],
+            &[
+                "--output=out.csv",
+                "--progress=failures",
+                "dig",
+                "d.txt",
+                "TXT",
+            ],
+        ] {
+            let got = bulk(args);
+            assert_eq!(
+                (got.operation.as_str(), got.input.as_str()),
+                ("dig", "d.txt")
+            );
+            assert_eq!(got.record_type, RecordType::TXT);
+            assert_eq!(got.output.as_deref(), Some("out.csv"));
+            assert_eq!(got.progress, Some(crate::bulk::ProgressMode::Failures));
+        }
+        assert!(parse_bulk_args(&["lookup", "d.txt", "--output="]).is_err());
+        assert!(parse_bulk_args(&["dig", "d.txt", "TXT", "MX"]).is_err());
     }
 
     #[test]
@@ -981,6 +1020,9 @@ mod tests {
         let err = parse_takeover_args(&["example.com", "--hots", "a.x"]).expect_err("typo");
         assert!(err.contains("--hots"), "got: {err}");
         assert!(parse_takeover_args(&[]).is_err());
+        // Regression: a host that is no name ran as "inconclusive", exit 0.
+        assert!(parse_takeover_args(&["example.com", "--host", "not a host!"]).is_err());
+        assert!(parse_takeover_args(&["example.com", "--host=a b"]).is_err());
     }
 
     #[test]

@@ -176,16 +176,20 @@ impl FollowKeyListener {
 /// unique name: a fixed name could be a pre-planted symlink the write would
 /// follow, and two concurrent writers would truncate each other's bytes.
 /// `rename` replaces a symlink at `path` itself rather than writing through
-/// it. Unlike the owner-only `~/.seer` stores (core's `fsutil`), the file
-/// keeps default permissions — it is the user's own output, in their chosen
-/// directory, whose mode must not change.
+/// it. Unlike the owner-only `~/.seer` stores (core's `fsutil`), a new file
+/// gets the default permissions, and a file it replaces keeps its own mode
+/// (a `chmod 600` report stays 0600) — it is the user's own output.
 pub fn atomic_write<P: AsRef<Path>>(path: P, content: &str) -> std::io::Result<()> {
     use std::io::Write;
 
     let path = path.as_ref();
     let (mut file, tmp_path) = create_sibling_temp(path)?;
-    let written = file
-        .write_all(content.as_bytes())
+    let mode = match std::fs::metadata(path) {
+        Ok(old) => file.set_permissions(old.permissions()),
+        Err(_) => Ok(()),
+    };
+    let written = mode
+        .and_then(|()| file.write_all(content.as_bytes()))
         .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&tmp_path, path));
     if written.is_err() {
@@ -311,6 +315,13 @@ pub fn read_bulk_stdin<R: std::io::Read>(reader: R) -> Result<String, String> {
         ));
     }
     String::from_utf8(buf).map_err(|e| format!("reading domains from stdin: {e}"))
+}
+
+/// A `takeover --host` value, normalized as the probe will use it. The CLI
+/// and REPL both refuse one that is no host name: kept as given, a typo was
+/// reported "inconclusive" and the command exited 0.
+pub fn parse_takeover_host(host: &str) -> Result<String, String> {
+    seer_core::validation::normalize_host(host).map_err(|e| e.to_string())
 }
 
 /// Expands a leading `~` or `~/...` in a path to the user's home directory.
@@ -498,6 +509,22 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("out.csv")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Regression: replacing a `chmod 600` file left it at the umask's 0644.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_a_replaced_files_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("atomic-mode");
+        let out = dir.join("out.csv");
+        std::fs::write(&out, "old\n").unwrap();
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600)).unwrap();
+        atomic_write(&out, "new\n").unwrap();
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
