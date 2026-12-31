@@ -558,8 +558,11 @@ steps:
 
 Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
 (the Seer release to install: a tag, or `latest`). Used at a release tag, the
-action installs that same release. Used at a branch or a commit it installs
-the latest one, so set `version` as well when you pin a commit. Outputs: `sarif-file`, `passed`.
+action installs that same release. Used at a commit (or a branch) it installs
+the release named in that commit's `Cargo.toml`, or the latest one when that
+release has not been published yet. It calls the binary by its full path, and
+puts it on `PATH` for later steps, on Linux, macOS and Windows runners.
+Outputs: `sarif-file`, `passed`.
 It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
