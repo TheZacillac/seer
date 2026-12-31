@@ -37,8 +37,9 @@ inputs:
   version:
     description: >
       Seer release to install, as a tag (v0.35.0) or "latest". Empty for the
-      release this action was pinned to (uses: TheZacillac/seer@vX.Y.Z), or the
-      latest one when it was not pinned to a release tag. Needs a release with
+      release this action was pinned to (uses: TheZacillac/seer@vX.Y.Z, or a
+      commit SHA: the version in that commit's Cargo.toml), or the latest one
+      when that release does not exist. Needs a release with
       `seer audit --sarif`.
     required: false
     default: ""
@@ -55,6 +56,7 @@ runs:
   using: composite
   steps:
     - name: Install seer
+      id: install
       shell: bash
       env:
         SEER_VERSION: ${{ inputs.version }}
@@ -71,8 +73,15 @@ runs:
           if [[ "$SEER_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             SEER_VERSION="$SEER_ACTION_REF"
           else
-            SEER_VERSION=latest
-            echo "::notice::installing the latest seer release; set 'version' to pin one"
+            # A SHA or branch pin: the release this checkout's workspace names.
+            pinned=v$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s&&/^version *=/{gsub(/"/,"",$3);print $3;exit}' "$GITHUB_ACTION_PATH/Cargo.toml" 2>/dev/null || true)
+            if [[ "$pinned" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+              && gh api "repos/$repo/releases/tags/$pinned" --silent 2>/dev/null; then
+              SEER_VERSION="$pinned"
+            else
+              SEER_VERSION=latest
+              echo "::notice::no seer release $pinned for this action ref; installing the latest release; set 'version' to pin one"
+            fi
           fi
         fi
         if [ "$SEER_VERSION" = "latest" ]; then
@@ -120,8 +129,17 @@ runs:
         fi
         find out -type f \( -name seer -o -name seer.exe \) -exec cp {} "$bin/" \;
         chmod +x "$bin"/seer* 2>/dev/null || true
-        echo "$bin" >> "$GITHUB_PATH"
-        "$bin"/seer* --version
+        if [ "$RUNNER_OS" = Windows ]; then
+          # The runner reads GITHUB_PATH as Windows paths, not Git Bash's /c/... form.
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+          seer="$bin/seer.exe"
+        else
+          echo "$bin" >> "$GITHUB_PATH"
+          seer="$bin/seer"
+        fi
+        "$seer" --version
+        # The Audit step runs this path, so it does not depend on PATH.
+        echo "seer=$seer" >> "$GITHUB_OUTPUT"
 
     - name: Audit
       id: audit
@@ -135,6 +153,7 @@ runs:
         SEER_NO_THIRD_PARTY: ${{ inputs.no-third-party }}
         SEER_BASELINE: ${{ inputs.baseline }}
         SEER_SARIF: ${{ inputs.sarif-file }}
+        SEER_BIN: ${{ steps.install.outputs.seer }}
       run: |
         set -uo pipefail
         args=(audit "$SEER_DOMAIN" --sarif "$SEER_SARIF")
@@ -142,7 +161,7 @@ runs:
         [ -n "$SEER_SKIP" ] && args+=(--skip "$SEER_SKIP")
         [ "$SEER_NO_THIRD_PARTY" = "true" ] && args+=(--no-third-party)
         [ -n "$SEER_BASELINE" ] && args+=(--baseline "$SEER_BASELINE")
-        seer --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        "$SEER_BIN" --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
         code=${PIPESTATUS[0]}
         echo "sarif-file=$SEER_SARIF" >> "$GITHUB_OUTPUT"
         # Tested here, not with hashFiles(), which sees only the workspace.

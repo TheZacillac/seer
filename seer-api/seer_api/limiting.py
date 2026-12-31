@@ -154,7 +154,7 @@ def get_client_ip(request: Request) -> str:
 #   export SEER_RATE_LIMIT_STORAGE="redis://localhost:6379"
 _storage_uri = rate_limit_storage_uri()
 # No default limit: every REST route declares its own `@limiter.limit(...)`,
-# and SEER_RATE_LIMIT governs only the raw POST /mcp route (`guards._mcp_rate_ok`).
+# and SEER_RATE_LIMIT governs only the raw POST /mcp route (`guards._mcp_retry_after`).
 limiter = Limiter(
     key_func=get_client_ip,
     storage_uri=_storage_uri,

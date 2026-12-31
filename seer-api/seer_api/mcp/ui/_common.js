@@ -108,6 +108,15 @@ function expiryTone(days) {
   return "success";
 }
 
+/** Tone for an HTTP status code; not a number (no answer) is danger. */
+function httpTone(code) {
+  if (typeof code !== "number") return "danger";
+  if (code < 300) return "success";
+  if (code < 400) return "info";
+  if (code < 500) return "warning";
+  return "danger";
+}
+
 /** A labelled value row for a definition list. Skipped when empty. */
 function fact(label, ...value) {
   const shown = value.flat().filter((v) => v !== null && v !== undefined && v !== "");

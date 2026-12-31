@@ -23,6 +23,7 @@ import seer
 from seer_api._contract import (
     AUDIT_CHECKS_MAX_LENGTH,
     BULK_LIMIT,
+    CONCURRENCY_DEFAULT,
     HEAVY_LIMIT,
     LIGHT_LIMIT,
     MAX_CONCURRENCY,
@@ -94,7 +95,7 @@ async def subdomains(
     resolve: bool = Query(
         False, description="Resolve and classify each name (live/dead + takeover risk)"
     ),
-    concurrency: int = Query(10, ge=1, le=MAX_CONCURRENCY),
+    concurrency: int = Query(CONCURRENCY_DEFAULT, ge=1, le=MAX_CONCURRENCY),
 ):
     """Enumerate subdomains via Certificate Transparency logs.
 
@@ -323,7 +324,7 @@ takeover_router = APIRouter()
 async def takeover(
     request: Request,
     domain: Domain,
-    concurrency: int = Query(10, ge=1, le=MAX_CONCURRENCY),
+    concurrency: int = Query(CONCURRENCY_DEFAULT, ge=1, le=MAX_CONCURRENCY),
 ):
     """Scan a domain's subdomains for takeover exposure.
 
@@ -347,7 +348,7 @@ confusables_router = APIRouter()
 async def confusables(
     request: Request,
     domain: Domain,
-    concurrency: int = Query(10, ge=1, le=MAX_CONCURRENCY),
+    concurrency: int = Query(CONCURRENCY_DEFAULT, ge=1, le=MAX_CONCURRENCY),
 ):
     """Find registered typosquat / look-alike domains for a domain."""
     return await as_http(run_bulk(seer.confusables, domain, concurrency), "Confusables scan failed")

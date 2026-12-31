@@ -162,6 +162,36 @@ def test_audit_card_tones_match_the_cli(audit_html):
     }
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_bulk_status_cell_matches_the_status_card():
+    """Regression: the bulk table showed red "Down" for a site that only
+    HTTPS failed on (plain HTTP answered), and every 4xx/5xx in red."""
+    html = asyncio.run(server.read_ui_resource("ui://seer/bulk.html")).contents[0].text
+    tone_fn = re.search(r"^function httpTone\(.*?^}$", html, re.S | re.M).group(0)
+    cell = re.search(
+        r'label: "HTTP", num: true,.*?cell: (\(d\) => .*?chip\("Down", "danger"\)\))', html, re.S
+    ).group(1)
+    probe = f"""{tone_fn}
+      const el = (_tag, props, text) => [text, props.class];
+      const chip = (text, tone) => [text, tone];
+      const cell = {cell};
+      console.log(JSON.stringify([
+        {{ http_status: 200 }}, {{ http_status: 404 }}, {{ http_status: 503 }},
+        {{ http_status: null, plain_http: {{ status: 200 }} }}, {{ http_status: null }},
+      ].map(cell)));
+    """
+    out = subprocess.run(
+        ["node", "-e", probe], capture_output=True, text=True, timeout=30, check=True
+    ).stdout
+    assert json.loads(out.strip().splitlines()[-1]) == [
+        ["200", "tone success"],
+        ["404", "tone warning"],
+        ["503", "tone danger"],
+        ["HTTPS failed", "warning"],
+        ["Down", "danger"],
+    ]
+
+
 def test_every_view_file_holds_each_shared_marker_once():
     # The server pastes _common.css / _common.js in place of these, so every
     # view gets the one copy of the safe-text helpers and the host code.

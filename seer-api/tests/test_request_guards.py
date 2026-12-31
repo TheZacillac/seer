@@ -322,6 +322,20 @@ def test_own_rate_limit_uses_the_detail_shape_with_retry_after(monkeypatch, clie
     assert int(limited[0].headers["retry-after"]) >= 1
 
 
+def test_an_upstream_rate_limit_carries_retry_after(monkeypatch, client):
+    """Regression: the 429 passed on for a registry's own limit had no
+    Retry-After. 60, as seer-server sends."""
+    _no_key(monkeypatch)
+
+    def _limited(_domain):
+        raise seer.RateLimitedError("registry rate limit")
+
+    monkeypatch.setattr(seer, "whois", _limited, raising=False)
+    resp = client.get("/whois/example.com")
+    assert resp.status_code == 429
+    assert resp.headers["retry-after"] == "60"
+
+
 def test_control_characters_never_reach_the_logs(monkeypatch, client, caplog):
     """Regression: `%0A` in a domain forged a second log record, and ESC in
     the path reached the request log raw."""

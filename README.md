@@ -558,8 +558,11 @@ steps:
 
 Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
 (the Seer release to install: a tag, or `latest`). Used at a release tag, the
-action installs that same release. Used at a branch or a commit it installs
-the latest one, so set `version` as well when you pin a commit. Outputs: `sarif-file`, `passed`.
+action installs that same release. Used at a commit (or a branch) it installs
+the release named in that commit's `Cargo.toml`, or the latest one when that
+release has not been published yet. It calls the binary by its full path, and
+puts it on `PATH` for later steps, on Linux, macOS and Windows runners.
+Outputs: `sarif-file`, `passed`.
 It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
@@ -1002,10 +1005,13 @@ makes a good one) of printable ASCII; any other key stops the server. A client t
 ten wrong keys in a minute gets a 429 until the minute ends. A connection
 that does not send a complete request within `header_timeout_secs` is
 closed, and so is one that leaves a response unread for
-`write_timeout_secs`. At most `max_connections` are open at once, and
+`write_timeout_secs`. A request head over 32 KiB gets a 431. At most `max_connections` are open at once, and
 `max_connections_per_client` from one address (an IPv6 client is its /64);
 connections from `trusted_proxies` and from this machine are not counted
-per client.
+per client. These caps make a connection flood cost more addresses, not
+stop it: a listener exposed straight to the internet (above all over IPv6,
+where one allocation holds many /64s) belongs behind a proxy that limits
+connections.
 
 Configure it in `~/.seer/config.toml`:
 
@@ -1023,7 +1029,7 @@ cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
 write_timeout_secs = 30                  # close a connection that reads none of a response for this long (1-300)
 max_connections = 1024                   # connections open at once (16-65536)
-max_connections_per_client = 128         # ... per client address (1-65536)
+max_connections_per_client = 32          # ... per client address (1-65536)
 metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
 ```
 
@@ -1151,7 +1157,7 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `SEER_DISPATCH_THREADS` | Max threads in the pool running blocking core calls (REST + `/mcp`); at least `3` | `50` |
 | `SEER_MAX_CONCURRENT_BULK` | Max in-flight bulk jobs per worker process, shared by every `/bulk` and `/bulk/stream` route and the MCP `seer_bulk_*` tools; clamped to `SEER_DISPATCH_THREADS` − 2 so single-domain requests always keep a thread. `SEER_MAX_CONCURRENT_STREAMS` (its old, streams-only name) is still read when this is unset | `8` |
 | `SEER_MAX_CONCURRENT_STREAMS` | Former name of `SEER_MAX_CONCURRENT_BULK`; still read when that is unset | — |
-| `SEER_TRUST_PROXY` | Trust `X-Forwarded-For` from `SEER_TRUSTED_PROXY_IPS` | `false` |
+| `SEER_TRUST_PROXY` | Trust `X-Forwarded-For` from `SEER_TRUSTED_PROXY_IPS`. Started other than as `seer-api`, pass `--no-proxy-headers` (uvicorn) or `--forwarded-allow-ips ''` (gunicorn), or the server rewrites the client address from the header before seer-api sees it | `false` |
 | `SEER_TRUSTED_PROXY_IPS` | Comma-separated IPs allowed to set `X-Forwarded-For` (compared in canonical form: `::ffff:10.0.0.1` is `10.0.0.1`) | — |
 | `SEER_MCP_ALLOWED_HOSTS` | Comma-separated `Host:` values for the MCP `/mcp` endpoint — setting this turns on DNS-rebinding protection | — |
 | `SEER_MCP_ALLOWED_ORIGINS` | Comma-separated `Origin:` values for the MCP `/mcp` endpoint (browser hosts) | — |

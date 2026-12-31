@@ -97,6 +97,8 @@ def test_bulk_route_waits_for_a_slot_and_then_answers_503(path, one_bulk_slot):
 
     resp = asyncio.run(scenario())
     assert resp.status_code == 503, resp.text
+    # seer-server's value: a slot is a moment away.
+    assert resp.headers["retry-after"] == "1"
     assert "bulk" in resp.json()["detail"]
 
 

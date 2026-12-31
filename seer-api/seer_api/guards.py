@@ -10,6 +10,7 @@ order of the middleware stack is documented there.
 import hmac
 import ipaddress
 import os
+import time
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -47,8 +48,9 @@ def _api_key() -> str:
 _mcp_rate_values: list | None = None
 
 
-def _mcp_rate_ok(client_ip: str) -> bool:
-    """Record a hit for ``client_ip`` against the /mcp limits; False if over.
+def _mcp_retry_after(client_ip: str) -> int | None:
+    """Record a hit for ``client_ip`` against the /mcp limits; when one is
+    exhausted, the seconds until it resets (for ``Retry-After``), else None.
 
     ``SEER_RATE_LIMIT`` may hold several limits (``"30/minute;500/day"``, the
     same multi-limit syntax slowapi accepts); every one is enforced. Parsing
@@ -64,7 +66,11 @@ def _mcp_rate_ok(client_ip: str) -> bool:
             (os.environ.get("SEER_RATE_LIMIT") or "").strip() or "30/minute"
         )
     window = mcp_rate_limiter()
-    return all(window.hit(item, "mcp", client_ip) for item in _mcp_rate_values)
+    for item in _mcp_rate_values:
+        if not window.hit(item, "mcp", client_ip):
+            reset_at = window.get_window_stats(item, "mcp", client_ip)[0]
+            return max(1, int(reset_at - time.time()) + 1)
+    return None
 
 
 _LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -304,9 +310,12 @@ def auth_middleware(exempt_paths: frozenset[str]):
             # POST /mcp hardening (issue #55): rate-limit the raw /mcp route that
             # the @limiter.limit decorators miss, before auth, so an
             # unauthenticated flood is throttled too.
-            if not _mcp_rate_ok(get_client_ip(request)):
+            retry_after = _mcp_retry_after(get_client_ip(request))
+            if retry_after is not None:
                 return JSONResponse(
-                    {"detail": "rate limit exceeded"}, status_code=429
+                    {"detail": "rate limit exceeded"},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
                 )
         elif _origin_blocked(origin, _csv_env("SEER_CORS_ORIGINS")) or _fetch_site_blocked(
             origin, request.headers.get("sec-fetch-site", "")

@@ -6,8 +6,12 @@ would hold the GIL while Tokio tasks waited on Python-owned state, and
 every additional worker would pile up behind the GIL. These tests run
 `bulk_lookup` with a callback that sleeps on every invocation and assert
 the operation still completes in bounded time.
+
+The hermetic tests use names that fail validation: each row fails at once,
+with no network, but still goes through the progress pipe and its drainer.
 """
 
+import threading
 import time
 
 import pytest
@@ -34,9 +38,56 @@ def test_bulk_with_slow_callback_completes():
         concurrency=2,
         progress=slow_cb,
     )
-    # At least one progress event must have fired. The drainer runs in a
-    # separate OS thread and may or may not have flushed the last event
-    # by the time bulk_lookup returns, so we allow a best-effort floor.
-    assert len(progress) >= 1, (
-        f"expected at least one progress event; got {progress}"
-    )
+    # `ProgressPipe::drop` joins the drainer, so every event has been
+    # delivered by the time bulk_lookup returns.
+    assert sorted(p[0] for p in progress) == [1, 2], progress
+
+
+_INVALID = ["bad domain!", "also bad?", "-x-"]
+
+
+def _within(seconds, fn):
+    """``fn()``'s result, failing (rather than hanging) if it takes longer."""
+    outcome = {}
+
+    def run():
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:  # re-raised below, on the test's thread
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    assert not worker.is_alive(), f"did not return within {seconds}s"
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def test_every_progress_event_arrives_before_the_call_returns():
+    """Hermetic C6 regression: a slow callback finishes in bounded time, and
+    each row is reported exactly once (1..N, the total, its name)."""
+    events = []
+
+    def slow_cb(completed, total, domain):
+        events.append((completed, total, domain))
+        time.sleep(0.05)
+
+    rows = _within(10, lambda: seer.bulk_dig(_INVALID, "A", 2, progress=slow_cb))
+    assert len(rows) == len(_INVALID)
+    assert sorted(e[0] for e in events) == [1, 2, 3], events
+    assert {e[1] for e in events} == {3}
+    assert sorted(e[2] for e in events) == sorted(_INVALID)
+
+
+def test_a_raising_callback_still_returns_every_row():
+    attempts = []
+
+    def raising_cb(_completed, _total, domain):
+        attempts.append(domain)
+        raise RuntimeError("intentional test failure")
+
+    rows = _within(10, lambda: seer.bulk_dig(_INVALID, "A", 2, progress=raising_cb))
+    assert len(rows) == len(_INVALID)
+    assert sorted(attempts) == sorted(_INVALID)

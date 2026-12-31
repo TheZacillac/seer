@@ -245,7 +245,7 @@ impl Default for ServerConfig {
             cache_ttl_secs: 60,
             header_timeout_secs: 10,
             max_connections: 1024,
-            max_connections_per_client: 128,
+            max_connections_per_client: 32,
             write_timeout_secs: 30,
             metrics: false,
         }
@@ -690,7 +690,7 @@ cors_origins = ["https://example.com"]
             (high.header_timeout_secs, high.max_connections),
             (60, 65_536)
         );
-        assert_eq!(server.max_connections_per_client, 128);
+        assert_eq!(server.max_connections_per_client, 32);
         assert_eq!(server.write_timeout_secs, 30);
         let low = parse("max_connections_per_client = 0\nwrite_timeout_secs = 0");
         assert_eq!(

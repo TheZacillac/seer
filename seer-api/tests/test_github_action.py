@@ -52,6 +52,8 @@ def _run(tmp_path: Path, step: str, stubs: dict[str, str], env: dict[str, str]):
             "GITHUB_PATH": str(tmp_path / "path"),
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            # The checked-out action; a test that wants a Cargo.toml writes one.
+            "GITHUB_ACTION_PATH": str(tmp_path),
             **env,
         },
         capture_output=True,
@@ -78,12 +80,16 @@ _INSTALL_STUBS = {
     ),
     "gh": textwrap.dedent(
         """\
-        case "$1" in
-          api) echo v0.70.0 ;;
-          attestation) echo "$*" >> "$HOME/attested"; exit "${SEER_TEST_ATTEST:-0}" ;;
+        case "$1/$2" in
+          api/*/releases/tags/*) [ -z "${SEER_TEST_NO_RELEASE:-}" ] ;;
+          api/*) echo v0.70.0 ;;
+          attestation/*) echo "$*" >> "$HOME/attested"; exit "${SEER_TEST_ATTEST:-0}" ;;
         esac"""
     ),
     "tar": 'mkdir -p out/d && printf "#!/bin/sh\\necho seer 1.0\\n" > out/d/seer',
+    "7z": 'mkdir -p "${3#-o}/d" && printf "#!/bin/sh\\necho seer 1.0\\n" > "${3#-o}/d/seer.exe"',
+    # Stands in for `cygpath -w`: marks the path it converted.
+    "cygpath": '[ "$1" = -w ] && echo "windows:$2"',
     "sha256sum": 'echo "good  $1"',
 }
 
@@ -91,12 +97,16 @@ _LINUX = {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
 
 
 def _install(tmp_path: Path, version: str, ref: str = "", **env: str):
-    done, _ = _run(
+    done, outputs = _run(
         tmp_path,
         "Install seer",
         _INSTALL_STUBS,
         {"SEER_VERSION": version, "SEER_ACTION_REF": ref, **_LINUX, **env},
     )
+    if done.returncode == 0:
+        # The Audit step runs the binary by this path, not through PATH.
+        exe = "seer.exe" if env.get("RUNNER_OS") == "Windows" else "seer"
+        assert outputs["seer"] == str(tmp_path / ".seer-action" / "bin" / exe)
     urls = (tmp_path / "urls").read_text().split() if (tmp_path / "urls").exists() else []
     attested = tmp_path / "attested"
     return done, urls, attested.read_text() if attested.exists() else ""
@@ -120,6 +130,47 @@ def test_the_installed_release_follows_the_pin(tmp_path, version, ref, tag):
     assert urls[0].endswith(f"/releases/download/{tag}/seer-cli-x86_64-unknown-linux-gnu.tar.xz")
     assert (tmp_path / ".seer-action" / "bin" / "seer").exists()
     assert (tmp_path / "path").read_text().strip() == str(tmp_path / ".seer-action" / "bin")
+
+
+def _cargo_toml(tmp_path: Path, version: str) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = []\n\n[workspace.package]\nversion = "{version}"\n'
+        '\n[workspace.dependencies]\nseer-core = { version = "9.9.9" }\n'
+    )
+
+
+def test_a_commit_pin_installs_the_release_its_cargo_toml_names(tmp_path):
+    """Regression: a SHA pin installed the latest release, not its own."""
+    _cargo_toml(tmp_path, "0.64.2")
+    done, urls, _ = _install(tmp_path, "", "0123456789abcdef0123456789abcdef01234567")
+    assert done.returncode == 0, done.stderr
+    assert "/releases/download/v0.64.2/" in urls[0]
+
+
+def test_a_commit_pin_without_its_release_falls_back_to_latest(tmp_path):
+    _cargo_toml(tmp_path, "0.71.0")
+    done, urls, _ = _install(tmp_path, "", "main", SEER_TEST_NO_RELEASE="1")
+    assert done.returncode == 0, done.stderr
+    assert "/releases/download/v0.70.0/" in urls[0]
+    assert "::notice::" in done.stdout and "v0.71.0" in done.stdout
+
+
+def test_a_cargo_toml_version_that_is_not_a_tag_is_not_used(tmp_path):
+    _cargo_toml(tmp_path, "1; rm -rf /")
+    done, urls, _ = _install(tmp_path, "", "main")
+    assert done.returncode == 0, done.stderr
+    assert "/releases/download/v0.70.0/" in urls[0]
+
+
+def test_on_windows_path_gets_a_windows_path(tmp_path):
+    """Regression: Git Bash's /c/... form went to GITHUB_PATH, which the
+    runner reads as a Windows path, so a bare `seer` was not found."""
+    done, urls, _ = _install(tmp_path, "v0.70.0", RUNNER_OS="Windows", RUNNER_ARCH="X64")
+    assert done.returncode == 0, done.stderr
+    assert urls[0].endswith("/seer-cli-x86_64-pc-windows-msvc.zip")
+    bin_dir = tmp_path / ".seer-action" / "bin"
+    assert (tmp_path / "path").read_text().strip() == f"windows:{bin_dir}"
+    assert (bin_dir / "seer.exe").exists()
 
 
 def test_an_attested_release_is_verified_before_it_runs(tmp_path):
@@ -166,6 +217,7 @@ def _audit(tmp_path: Path, seer: str, sarif: Path):
         "SEER_NO_THIRD_PARTY": "false",
         "SEER_BASELINE": "",
         "SEER_SARIF": str(sarif),
+        "SEER_BIN": str(tmp_path / "bin" / "seer"),
     }
     return _run(tmp_path, "Audit", {"seer": seer}, env)
 
