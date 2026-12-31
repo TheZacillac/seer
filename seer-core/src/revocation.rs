@@ -4,9 +4,16 @@
 //! Some CAs (Let's Encrypt since 2025) no longer run OCSP and publish only
 //! CRLs, so both are needed. Every answer is checked before it is believed:
 //!
-//! - A stapled or fetched OCSP response must be signed by the issuer, or
-//!   by a responder certificate the issuer signed for OCSP signing, and
-//!   must be current (`nextUpdate` not passed).
+//! - The issuer is the certificate the server sent whose subject is the
+//!   leaf's issuer; before any answer is read, the leaf must verify under
+//!   its key (so a look-alike "issuer" with the same name cannot vouch).
+//!   Chain trust above the issuer is not checked: like `ssl`, this reports,
+//!   it does not enforce (see `tls.rs`).
+//! - A stapled or fetched OCSP response must be signed by that issuer, or
+//!   by a responder certificate the issuer signed for OCSP signing, must
+//!   be current (`nextUpdate` not passed), and must name the leaf by serial
+//!   and by its issuer's name and key hashes (SHA-1 or SHA-256 CertIDs; any
+//!   other hash is not read).
 //! - A CRL is checked by rustls-webpki, which verifies the leaf against
 //!   the issuer and the CRL's signature, scope and expiry together.
 //!
@@ -41,6 +48,8 @@ const OID_OCSP_BASIC: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 
 const EKU_OCSP_SIGNING: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x09];
 /// id-sha1, the CertID hash every responder accepts (RFC 5019 §2.1.1).
 const OID_SHA1: &[u8] = &[0x2B, 0x0E, 0x03, 0x02, 0x1A];
+/// id-sha256, the other CertID hash seen in staples.
+const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
 
 /// Cap on a downloaded CRL. Sharded CRLs (Let's Encrypt) are small; one
 /// unsharded CA-wide list can run to several megabytes.
@@ -155,6 +164,10 @@ pub(crate) async fn check(
         return unknown("the issuer's certificate could not be parsed");
     };
     let now = UnixTime::now();
+    // The CRL path checks this itself; OCSP must not trust the issuer by name.
+    if !certifies(leaf, issuer, KeyUsage::server_auth(), now) {
+        return unknown("the issuer sent does not sign this certificate");
+    }
     let mut reasons = Vec::new();
 
     if let Some(response) = stapled {
@@ -318,23 +331,22 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sha1(data: &[u8]) -> Vec<u8> {
-    digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, data)
-        .as_ref()
-        .to_vec()
-}
-
-/// The issuer-name and issuer-key hashes of a CertID (SHA-1). Pure.
-fn cert_id_hashes(leaf: &X509Certificate<'_>, issuer: &X509Certificate<'_>) -> (Vec<u8>, Vec<u8>) {
+/// The issuer-name and issuer-key hashes of a CertID under `alg`. Pure.
+fn cert_id_hashes(
+    leaf: &X509Certificate<'_>,
+    issuer: &X509Certificate<'_>,
+    alg: &'static digest::Algorithm,
+) -> (Vec<u8>, Vec<u8>) {
+    let hash = |data: &[u8]| digest::digest(alg, data).as_ref().to_vec();
     (
-        sha1(leaf.issuer().as_raw()),
-        sha1(&issuer.public_key().subject_public_key.data),
+        hash(leaf.issuer().as_raw()),
+        hash(&issuer.public_key().subject_public_key.data),
     )
 }
 
 /// The DER OCSPRequest for `leaf`: one CertID, no nonce (RFC 5019). Pure.
 fn ocsp_request(leaf: &X509Certificate<'_>, issuer: &X509Certificate<'_>) -> Vec<u8> {
-    let (name_hash, key_hash) = cert_id_hashes(leaf, issuer);
+    let (name_hash, key_hash) = cert_id_hashes(leaf, issuer, &digest::SHA1_FOR_LEGACY_USE_ONLY);
     let algorithm = tlv(0x30, &[tlv(0x06, OID_SHA1), vec![0x05, 0x00]].concat());
     let cert_id = tlv(
         0x30,
@@ -513,8 +525,12 @@ fn ocsp_status(
             while !list.is_empty() {
                 let (_, _, der) = list.next()?;
                 let responder = CertificateDer::from(der);
-                if delegated_by(&responder, issuer_der)
-                    && verifies(&responder, tbs_whole, signature)
+                if certifies(
+                    &responder,
+                    issuer_der,
+                    KeyUsage::required(EKU_OCSP_SIGNING),
+                    now,
+                ) && verifies(&responder, tbs_whole, signature)
                 {
                     signed = true;
                     break;
@@ -534,7 +550,6 @@ fn ocsp_status(
     }
     data.expect(0x18)?; // producedAt
     let mut responses = Der(data.expect(0x30)?);
-    let (name_hash, key_hash) = cert_id_hashes(leaf, issuer);
     let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
     while !responses.is_empty() {
         let mut single = Der(responses.expect(0x30)?);
@@ -545,9 +560,16 @@ fn ocsp_status(
             cert_id.expect(0x04)?,
             cert_id.expect(0x02)?,
         );
-        if serial != leaf.raw_serial()
-            || (algorithm == OID_SHA1 && (n != name_hash || k != key_hash))
-        {
+        let alg = match algorithm {
+            OID_SHA1 => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+            OID_SHA256 => &digest::SHA256,
+            _ => continue,
+        };
+        if serial != leaf.raw_serial() {
+            continue;
+        }
+        let (name_hash, key_hash) = cert_id_hashes(leaf, issuer, alg);
+        if n != name_hash.as_slice() || k != key_hash.as_slice() {
             continue;
         }
         let (status_tag, status, _) = single.next()?;
@@ -574,11 +596,17 @@ fn ocsp_status(
     Err("the response does not name this certificate".into())
 }
 
-/// True when `responder` is certified by `issuer` for OCSP signing.
-fn delegated_by(responder: &CertificateDer<'_>, issuer: &CertificateDer<'_>) -> bool {
+/// True when `cert` verifies under `issuer`'s key for `usage` (and is
+/// within its dates at `now`).
+fn certifies(
+    cert: &CertificateDer<'_>,
+    issuer: &CertificateDer<'_>,
+    usage: KeyUsage,
+    now: UnixTime,
+) -> bool {
     let (Ok(anchor), Ok(end)) = (
         webpki::anchor_from_trusted_cert(issuer),
-        EndEntityCert::try_from(responder),
+        EndEntityCert::try_from(cert),
     ) else {
         return false;
     };
@@ -586,8 +614,8 @@ fn delegated_by(responder: &CertificateDer<'_>, issuer: &CertificateDer<'_>) -> 
         webpki::ALL_VERIFICATION_ALGS,
         &[anchor],
         &[],
-        UnixTime::now(),
-        KeyUsage::required(EKU_OCSP_SIGNING),
+        now,
+        usage,
         None,
         None,
     )
@@ -721,6 +749,33 @@ mod tests {
         );
         let status = check(&fetcher, &p.good, None, None, Duration::from_secs(1)).await;
         assert!(matches!(status, RevocationStatus::Unknown { .. }));
+    }
+
+    /// Regression: the OCSP path trusted the issuer by name alone. A sent
+    /// "issuer" that did not sign the leaf now settles nothing.
+    #[tokio::test]
+    async fn an_issuer_that_did_not_sign_the_leaf_settles_nothing() {
+        let p = pki();
+        assert!(certifies(
+            &p.good,
+            &p.ca,
+            KeyUsage::server_auth(),
+            UnixTime::now()
+        ));
+        let status = check(
+            &GuardedFetcher::new(),
+            &p.bad,
+            Some(&p.good),
+            Some(fixture!("bad.ca.ocsp")),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(
+            status,
+            RevocationStatus::Unknown {
+                reason: "the issuer sent does not sign this certificate".into()
+            }
+        );
     }
 
     #[tokio::test]

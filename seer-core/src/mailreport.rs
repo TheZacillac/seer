@@ -209,12 +209,10 @@ pub fn parse_mail_report(bytes: &[u8]) -> Result<MailReport> {
         )));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("the report is not UTF-8 text"))?;
-    match text
-        .trim_start_matches('\u{feff}')
-        .trim_start()
-        .chars()
-        .next()
-    {
+    // The parsers get what the sniff read: an XML declaration must be at
+    // byte 0, so a BOM or a leading blank line would refuse the report.
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    match text.chars().next() {
         Some('<') => parse_dmarc(text).map(MailReport::Dmarc),
         Some('{') => parse_tls_rpt(text).map(MailReport::TlsRpt),
         _ => Err(invalid(
@@ -242,7 +240,7 @@ fn epoch(text: Option<&str>) -> Option<Timestamp> {
 }
 
 fn parse_dmarc(text: &str) -> Result<DmarcAggregate> {
-    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
+    let doc = roxmltree::Document::parse(text)
         .map_err(|e| invalid(format!("the XML could not be parsed: {e}")))?;
     let root = doc.root_element();
     if !root.has_tag_name("feedback") {
@@ -394,7 +392,7 @@ struct RawFailure {
 }
 
 fn parse_tls_rpt(text: &str) -> Result<TlsReport> {
-    let raw: RawTlsReport = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+    let raw: RawTlsReport = serde_json::from_str(text)
         .map_err(|e| invalid(format!("the JSON is not an SMTP TLS report: {e}")))?;
     if raw.policies.is_empty() && raw.report_id.is_empty() {
         return Err(invalid(
@@ -627,6 +625,18 @@ mod tests {
         assert!(r.sources[2].passes());
         assert_eq!(r.sources[1].spf, vec!["spoofer.test pass"]);
         assert!(!r.sources[1].passes());
+    }
+
+    /// Regression: the sniff skipped a leading blank line and the XML
+    /// parser then refused the declaration it found past byte 0.
+    #[test]
+    fn a_blank_line_before_the_xml_declaration_is_accepted() {
+        for text in [format!("\n{DMARC}"), format!("\u{feff} \r\n{DMARC}")] {
+            assert!(matches!(
+                parse_mail_report(text.as_bytes()),
+                Ok(MailReport::Dmarc(_))
+            ));
+        }
     }
 
     #[test]

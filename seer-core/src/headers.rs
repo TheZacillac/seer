@@ -513,7 +513,7 @@ fn grade_frame_options(
             )
         }
         FrameAncestors::Restricted => {
-            return match value.map(|v| v.trim().to_ascii_uppercase()) {
+            return match value.map(xfo_value) {
                 Some(v) if v == "DENY" || v == "SAMEORIGIN" => (HeaderVerdict::Strict, None),
                 None => (
                     HeaderVerdict::Present,
@@ -546,8 +546,14 @@ fn grade_frame_options(
         );
     };
 
-    match value.trim().to_ascii_uppercase().as_str() {
+    match xfo_value(value).as_str() {
         "DENY" | "SAMEORIGIN" => (HeaderVerdict::Strict, None),
+        v if v.contains(',') => (
+            HeaderVerdict::Weak,
+            Some(format!(
+                "Conflicting values '{v}' (browsers then block all framing); send one: DENY or SAMEORIGIN."
+            )),
+        ),
         v if v.starts_with("ALLOW-FROM") => (
             HeaderVerdict::Weak,
             Some(
@@ -564,8 +570,31 @@ fn grade_frame_options(
     }
 }
 
+/// An X-Frame-Options value as the HTML spec reads it: comma-split,
+/// trimmed and upper-cased, so a proxy-plus-app duplicate
+/// (`SAMEORIGIN, SAMEORIGIN`) is the one value it repeats. Distinct values
+/// stay comma-joined (a conflict).
+fn xfo_value(value: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    for token in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let token = token.to_ascii_uppercase();
+        if !tokens.contains(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens.join(", ")
+}
+
 fn grade_content_type_options(value: Option<&str>) -> (HeaderVerdict, Option<String>) {
-    match value.map(|v| v.trim().to_ascii_lowercase()) {
+    // Fetch's "determine nosniff" reads the first value: `nosniff, nosniff`
+    // is nosniff.
+    match value.map(|v| {
+        v.split(',')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    }) {
         None => (
             HeaderVerdict::Absent,
             Some(
@@ -1428,6 +1457,24 @@ mod tests {
             HeaderVerdict::Weak
         );
         assert_eq!(grade_content_type_options(None).0, HeaderVerdict::Absent);
+        // A proxy-plus-app duplicate is the first value, as Fetch reads it.
+        assert_eq!(
+            grade_content_type_options(Some("nosniff, nosniff")).0,
+            HeaderVerdict::Strict
+        );
+    }
+
+    #[test]
+    fn a_duplicated_frame_options_value_is_that_value() {
+        let grade = |v| grade_frame_options(Some(v), &[]).0;
+        assert_eq!(grade("SAMEORIGIN, SAMEORIGIN"), HeaderVerdict::Strict);
+        assert_eq!(grade("deny,DENY"), HeaderVerdict::Strict);
+        assert_eq!(grade("DENY, SAMEORIGIN"), HeaderVerdict::Weak);
+        let restricted = csp(&["frame-ancestors 'self'"]);
+        assert_eq!(
+            grade_frame_options(Some("SAMEORIGIN, SAMEORIGIN"), &restricted).0,
+            HeaderVerdict::Strict
+        );
     }
 
     #[test]

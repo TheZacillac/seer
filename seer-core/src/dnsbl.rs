@@ -6,9 +6,12 @@
 //! an address in `127.0.0.0/8` when listed and NXDOMAIN when not.
 //! [`check_blocklists`] asks every list in [`BLOCKLISTS`] about:
 //!
-//! - the domain's own IPv4 addresses (its A records),
-//! - the IPv4 addresses of its first `MAX_MX_HOSTS` MX hosts, and
+//! - the IPv4 addresses of its first `MAX_MX_HOSTS` MX hosts,
+//! - the domain's own IPv4 addresses (its A records), and
 //! - the registrable domain itself, on the domain lists.
+//!
+//! An address is checked once, under the first role that names it: mail
+//! first, so a mail server sharing the web address is graded as mail.
 //!
 //! **Refusals are not listings.** Several lists refuse queries that arrive
 //! through a large public resolver — seer's default upstream is one — and
@@ -22,9 +25,10 @@
 //! IPv6 addresses are not checked: most lists publish IPv4 data only.
 //!
 //! **Bounds:** DNS only — nothing connects to the addresses. At most
-//! `MAX_ADDRESSES` addresses are checked, `CONCURRENCY` queries at a
-//! time, each under the resolver's per-query timeout. Single attempt per
-//! query, like every probe.
+//! `MAX_ADDRESSES` addresses are checked (mail first; a role cut by the cap
+//! is listed in [`BlocklistReport::unchecked`]), `CONCURRENCY` queries at a
+//! time. Each query goes through [`DnsResolver::resolve`]: at most two
+//! sends (see `resolver::RESOLVER_ATTEMPTS`), each under the DNS timeout.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -190,9 +194,9 @@ pub struct BlocklistReport {
     pub unavailable: Vec<UnavailableBlocklist>,
     /// True when `listings` is non-empty.
     pub listed: bool,
-    /// Roles whose addresses could not all be looked up (a failed A or MX
-    /// lookup): some of their targets were never asked about, so a clean
-    /// result says nothing about them.
+    /// Roles whose addresses were not all checked (a failed A or MX lookup,
+    /// or an address cut by the address cap): some of their targets were
+    /// never asked about, so a clean result says nothing about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchecked: Vec<TargetRole>,
     /// Advisory notes (targets skipped, lookups that failed).
@@ -266,7 +270,7 @@ fn ipv4_addresses(records: &[crate::dns::DnsRecord]) -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// Collects what to check: the domain's addresses, its MX hosts' addresses
+/// Collects what to check: its MX hosts' addresses, the domain's addresses
 /// and the domain name. A failed lookup is a note; nothing is guessed.
 async fn collect_targets(
     resolver: &DnsResolver,
@@ -292,24 +296,13 @@ async fn collect_targets(
         });
     };
 
+    // MX addresses are pushed first: an address shared by the web and mail
+    // hosts is recorded as Mx (the graver role), and the address cap cuts
+    // web addresses before mail ones.
     let (web, mx) = tokio::join!(
         resolver.resolve(domain, RecordType::A, nameserver),
         resolver.resolve(domain, RecordType::MX, nameserver),
     );
-    match web {
-        Ok(records) => {
-            for ip in ipv4_addresses(&records) {
-                push(&mut targets, ip, TargetRole::Web, domain);
-            }
-        }
-        Err(e) => {
-            notes.push(format!(
-                "The domain's addresses could not be looked up ({}), so they were not checked.",
-                e.sanitized_message()
-            ));
-            unchecked.push(TargetRole::Web);
-        }
-    }
     match mx {
         Ok(records) => {
             let hosts = crate::routing::role_hosts(&records);
@@ -346,12 +339,32 @@ async fn collect_targets(
             unchecked.push(TargetRole::Mx);
         }
     }
+    match web {
+        Ok(records) => {
+            for ip in ipv4_addresses(&records) {
+                push(&mut targets, ip, TargetRole::Web, domain);
+            }
+        }
+        Err(e) => {
+            notes.push(format!(
+                "The domain's addresses could not be looked up ({}), so they were not checked.",
+                e.sanitized_message()
+            ));
+            unchecked.push(TargetRole::Web);
+        }
+    }
     if targets.len() > MAX_ADDRESSES {
         notes.push(format!(
             "Checked the first {MAX_ADDRESSES} of {} addresses.",
             targets.len()
         ));
-        targets.truncate(MAX_ADDRESSES);
+        // A role whose address was cut was not fully checked: a clean
+        // result says nothing about it.
+        for target in targets.drain(MAX_ADDRESSES..) {
+            if !unchecked.contains(&target.role) {
+                unchecked.push(target.role);
+            }
+        }
     }
     // The domain lists key on the registrable domain.
     let registrable = crate::psl::registrable_domain(domain).unwrap_or(domain);
@@ -591,12 +604,12 @@ mod tests {
         assert_eq!(
             targets,
             vec![
-                ("93.184.216.7", TargetRole::Web),
                 ("93.184.216.25", TargetRole::Mx),
+                ("93.184.216.7", TargetRole::Web),
                 ("shop.example", TargetRole::Domain),
             ]
         );
-        assert_eq!(report.targets[1].host.as_deref(), Some("mail.shop.example"));
+        assert_eq!(report.targets[0].host.as_deref(), Some("mail.shop.example"));
         assert!(report.listed);
         assert_eq!(
             report.listings,
@@ -613,6 +626,40 @@ mod tests {
         assert!(report.unavailable[1].reason.contains("refused"));
         assert_eq!(report.lists_checked, BLOCKLISTS.len() - 2);
         assert!(report.unchecked.is_empty());
+    }
+
+    /// Regression: a mail host sharing the web address was recorded as Web
+    /// (graded Low), and eight web addresses cut every MX address with the
+    /// check still counted complete.
+    #[tokio::test]
+    async fn mail_addresses_come_first_and_a_capped_role_is_unchecked() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => {
+                MockReply::Answer((1..=9).map(|d| a_rdata([93, 184, 216, d])).collect())
+            }
+            ("shop.example", WireType::MX) => MockReply::Answer(vec![mx(10, "mail.shop.example.")]),
+            ("mail.shop.example", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([93, 184, 216, 1])])
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report = check_blocklists(&mock_dns_resolver_default(port), "shop.example", None)
+            .await
+            .unwrap();
+        let roles: Vec<(&str, TargetRole)> = report
+            .targets
+            .iter()
+            .map(|t| (t.value.as_str(), t.role))
+            .collect();
+        // The shared address is the mail host's; the ninth web address
+        // falls past the cap.
+        assert_eq!(roles[0], ("93.184.216.1", TargetRole::Mx));
+        assert_eq!(roles.len(), MAX_ADDRESSES + 1);
+        assert!(roles[1..MAX_ADDRESSES]
+            .iter()
+            .all(|(_, r)| *r == TargetRole::Web));
+        assert_eq!(report.unchecked, vec![TargetRole::Web]);
     }
 
     /// A failed A or MX lookup leaves those targets unasked: the report
@@ -632,7 +679,7 @@ mod tests {
         assert_eq!(report.targets.len(), 1, "only the domain itself");
         assert!(report.lists_checked > 0);
         assert!(!report.listed);
-        assert_eq!(report.unchecked, vec![TargetRole::Web, TargetRole::Mx]);
+        assert_eq!(report.unchecked, vec![TargetRole::Mx, TargetRole::Web]);
     }
 
     /// A reserved address is never sent to a list, and a domain with no

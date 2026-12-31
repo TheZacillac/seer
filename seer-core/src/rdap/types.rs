@@ -90,16 +90,16 @@ pub struct RdapResponse {
     #[serde(default)]
     pub unicode_name: Option<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub status: Vec<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub events: Vec<RdapEvent>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub entities: Vec<RdapEntity>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub nameservers: Vec<RdapNameserver>,
 
     /// DNSSEC delegation data. RFC 9083 spells the member `secureDNS` (all
@@ -115,7 +115,7 @@ pub struct RdapResponse {
     )]
     pub secure_dns: Option<SecureDns>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 
     /// Lenient (see `lenient_vec`): a malformed remark is dropped.
@@ -195,7 +195,7 @@ pub struct RdapEntity {
     #[serde(default)]
     pub handle: Option<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub roles: Vec<String>,
 
     /// Lenient (see `lenient_vec`): a malformed identifier is dropped.
@@ -205,20 +205,20 @@ pub struct RdapEntity {
     #[serde(default)]
     pub vcard_array: Option<Value>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub entities: Vec<RdapEntity>,
 
     /// Lenient (see `lenient_vec`): a malformed remark is dropped.
     #[serde(default, deserialize_with = "lenient_vec")]
     pub remarks: Vec<RdapRemark>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub events: Vec<RdapEvent>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub status: Vec<String>,
 }
 
@@ -401,19 +401,19 @@ pub struct RdapNameserver {
     #[serde(default, deserialize_with = "lenient_ip_addresses")]
     pub ip_addresses: Option<IpAddresses>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub status: Vec<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 }
 
 /// IPv4 and IPv6 addresses associated with a nameserver.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpAddresses {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub v4: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub v6: Vec<String>,
 }
 
@@ -524,7 +524,7 @@ pub struct RdapRemark {
     /// Lenient (see `lenient_lines`): a bare string is one line.
     #[serde(default, deserialize_with = "lenient_lines")]
     pub description: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 }
 
@@ -536,7 +536,7 @@ pub struct RdapNotice {
     /// Lenient (see `lenient_lines`): a bare string is one line.
     #[serde(default, deserialize_with = "lenient_lines")]
     pub description: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 }
 
@@ -890,6 +890,29 @@ impl ContactInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_array_or_a_bad_element_keeps_the_rest_of_the_record() {
+        let body = r#"{"objectClassName":"domain","ldhName":"x.com",
+            "status":["active"],"links":null,"nameservers":null,
+            "events":[{"eventDate":"2020-01-01T00:00:00Z"},
+                      {"eventAction":"registration","eventDate":"2020-01-01T00:00:00Z"}],
+            "entities":[{"roles":null,"handle":"R1","status":null,"links":null,"events":null}]}"#;
+        let r: RdapResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(r.ldh_name.as_deref(), Some("x.com"));
+        assert_eq!(r.status, ["active"]);
+        assert!(r.links.is_empty() && r.nameservers.is_empty());
+        assert_eq!(
+            r.events.len(),
+            1,
+            "the event without eventAction is dropped"
+        );
+        assert_eq!(r.entities[0].handle.as_deref(), Some("R1"));
+        assert!(r.entities[0].roles.is_empty());
+
+        let r: RdapResponse = serde_json::from_str(r#"{"status":null}"#).unwrap();
+        assert!(r.status.is_empty());
+    }
 
     #[test]
     fn has_info_suppresses_redacted_only_contacts() {
