@@ -524,18 +524,43 @@ async fn cname_of(
 
 /// Resolves the addresses of `host` and reads its CNAME chain for a provider.
 ///
-/// The chain is read from an A answer's own CNAME chain, as a recursive
-/// resolver relays it (it keeps the chain on NXDOMAIN, the dangling case).
+/// One raw A answer gives both the IPv4 addresses and the CNAME chain, as a
+/// recursive resolver relays it (it keeps the chain on NXDOMAIN, the
+/// dangling case); a truncated answer is repeated over TCP there too.
 /// Asking for the CNAME type instead is not reliable: Exchange Online's
 /// servers answer that query with SERVFAIL. Only when the A answer is
 /// neither NOERROR nor NXDOMAIN — a SERVFAIL at the chain's last zone
-/// usually carries no chain — is the chain walked one CNAME query per hop.
+/// usually carries no chain — is the chain walked one CNAME query per hop,
+/// beside an A lookup through `resolve` with its re-send.
 pub(crate) async fn resolve_host(resolver: &DnsResolver, host: &str) -> HostResolution {
-    let (a, aaaa, chained) = tokio::join!(
-        Box::pin(resolver.resolve(host, RecordType::A, None)),
-        Box::pin(resolver.resolve(host, RecordType::AAAA, None)),
+    let (answer, aaaa) = tokio::join!(
         Box::pin(resolver.query_unprobed(host, RecordType::A, None)),
+        Box::pin(resolver.resolve(host, RecordType::AAAA, None)),
     );
+    let answer = answer
+        .ok()
+        .filter(|r| matches!(r.status, DnsStatus::NoError | DnsStatus::NxDomain));
+
+    let (a, (cname, provider, cname_error)) = match answer {
+        Some(answer) => {
+            let hops: Vec<String> = answer
+                .cname_chain()
+                .filter_map(|r| match &r.data {
+                    RecordData::CNAME { target } => Some(target.clone()),
+                    _ => None,
+                })
+                .collect();
+            let provider = hops
+                .iter()
+                .find_map(|hop| match_provider(hop).map(|p| (p, hop.clone())));
+            let records = answer.records().cloned().collect();
+            (Ok(records), (hops.into_iter().next(), provider, None))
+        }
+        None => tokio::join!(
+            Box::pin(resolver.resolve(host, RecordType::A, None)),
+            Box::pin(walk_cname_chain(resolver, host)),
+        ),
+    };
 
     let mut addresses = Vec::new();
     let mut lookup_error = None;
@@ -554,27 +579,6 @@ pub(crate) async fn resolve_host(resolver: &DnsResolver, host: &str) -> HostReso
     if !addresses.is_empty() {
         lookup_error = None;
     }
-
-    let chain: Option<Vec<String>> = chained.ok().and_then(|answer| {
-        matches!(answer.status, DnsStatus::NoError | DnsStatus::NxDomain).then(|| {
-            answer
-                .cname_chain()
-                .filter_map(|r| match &r.data {
-                    RecordData::CNAME { target } => Some(target.clone()),
-                    _ => None,
-                })
-                .collect()
-        })
-    });
-    let (cname, provider, cname_error) = match chain {
-        Some(hops) => {
-            let provider = hops
-                .iter()
-                .find_map(|hop| match_provider(hop).map(|p| (p, hop.clone())));
-            (hops.into_iter().next(), provider, None)
-        }
-        None => walk_cname_chain(resolver, host).await,
-    };
 
     HostResolution {
         addresses,
@@ -1485,5 +1489,43 @@ mod tests {
         .await;
         let r = resolve_host(&resolver, "a.example.com").await;
         assert!(r.provider.is_none());
+    }
+
+    /// A host that answers costs one A query, not two; one whose A answer is
+    /// an error is still asked again through `resolve`.
+    #[tokio::test]
+    async fn an_answered_host_is_asked_for_a_once() {
+        use crate::dns::test_support::{
+            a_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+        };
+        use hickory_resolver::proto::op::ResponseCode;
+        use hickory_resolver::proto::rr::RecordType as WireType;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = asked.clone();
+        let port = spawn_mock_dns_fn(move |name, rtype| match (name, rtype) {
+            ("www.example.com", WireType::A) => {
+                seen.fetch_add(1, Ordering::SeqCst);
+                MockReply::Answer(vec![a_rdata([93, 184, 216, 7])])
+            }
+            // SERVFAIL once, then an address: only a second ask finds it.
+            ("flaky.example.com", WireType::A) if seen.fetch_add(1, Ordering::SeqCst) == 1 => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            ("flaky.example.com", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([93, 184, 216, 8])])
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+        let resolver = mock_dns_resolver_default(port);
+        let r = resolve_host(&resolver, "www.example.com").await;
+        assert_eq!(r.addresses, ["93.184.216.7"]);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let r = resolve_host(&resolver, "flaky.example.com").await;
+        assert_eq!(r.addresses, ["93.184.216.8"]);
+        assert!(r.lookup_error.is_none());
     }
 }
