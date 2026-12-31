@@ -1,3 +1,12 @@
+//! RDAP client for domains, IP addresses and AS numbers.
+//!
+//! Base URLs come from IANA's bootstrap registries (DNS, IPv4, IPv6, ASN),
+//! cached for 24 hours; a partial load (one registry file failed) is kept
+//! for five minutes, and refreshes are throttled so an IANA outage is not
+//! hammered. Queries retry through `retry.rs`, follow at most
+//! `MAX_RDAP_REDIRECTS` validated redirect hops (RFC 7480 referrals), and
+//! cap bodies at 10 MB, like the bootstrap files.
+
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1004,7 +1013,7 @@ fn resolve_redirect_target(current: &str, location: &str) -> Result<String> {
 /// validation and connect); see [`send_rdap_request`].
 ///
 /// Redirects (RFC 7480 §5.2 — e.g. ARIN 303 → RIPE for an address it doesn't
-/// hold) are followed manually for up to [`MAX_RDAP_REDIRECTS`] hops. Each
+/// hold) are followed manually for up to `MAX_RDAP_REDIRECTS` hops. Each
 /// hop re-enters `send_rdap_request`, so an http:// (downgrade) or
 /// reserved/internal target is refused exactly like a bootstrap URL would
 /// be; a URL seen twice aborts the chain as a loop.

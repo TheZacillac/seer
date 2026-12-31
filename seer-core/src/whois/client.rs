@@ -1,3 +1,15 @@
+//! WHOIS over TCP port 43.
+//!
+//! The server comes from the static table in `servers.rs` (most specific
+//! zone first), else from IANA's `whois.iana.org` (cached for a day, a
+//! definite "no server" for an hour). The registry answer is kept when it
+//! has core data; a thin one follows the registrar referral, at most
+//! `MAX_REFERRAL_DEPTH` servers with loops refused, and a referral that
+//! fails or carries no registration data never replaces the registry
+//! record. The registry query retries through `retry.rs`; a referral hop is
+//! one attempt. Every server is SSRF-vetted before connecting, and
+//! responses are capped at 1 MB.
+
 use std::collections::HashSet;
 use std::time::Duration;
 

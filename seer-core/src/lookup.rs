@@ -1,3 +1,18 @@
+//! Smart registration lookup: RDAP and WHOIS raced concurrently.
+//!
+//! [`SmartLookup`] starts both protocols at once. Once one answers with
+//! usable data, the other gets `PROTOCOL_GRACE_PERIOD` to finish; a leg
+//! that failed grants no such cut, so the other runs to its own timeout.
+//! When neither has registry data, `availability::classify_fallback` turns
+//! what is known (DNS presence, a registry refusal) into a verdict. A
+//! WHOIS-only answer is cross-checked against the parent zone's NS
+//! delegation.
+//!
+//! Results are cached per normalized domain for five minutes (30 seconds
+//! for degraded or DNS-inferred verdicts, see `is_degraded_result`), and
+//! concurrent lookups of one domain are coalesced into a single race.
+//! Public error text has IP literals redacted.
+
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
@@ -275,7 +290,7 @@ enum LegOutcome<T> {
     Completed(T),
     /// The leg was abandoned because the other protocol answered first with
     /// usable data and this leg did not finish within
-    /// [`PROTOCOL_GRACE_PERIOD`] of that answer.
+    /// `PROTOCOL_GRACE_PERIOD` of that answer.
     GraceTruncated,
 }
 
@@ -284,7 +299,7 @@ enum LegOutcome<T> {
 /// Whichever leg finishes first is inspected with its `*_has_data` predicate:
 ///
 /// * Winner brought usable data → the still-running leg is merely
-///   supplementary, so it gets [`PROTOCOL_GRACE_PERIOD`] to finish before
+///   supplementary, so it gets `PROTOCOL_GRACE_PERIOD` to finish before
 ///   being truncated.
 /// * Winner came back empty-handed (an error, or a response the caller's
 ///   predicate rejects) → the other leg is now the only possible source of

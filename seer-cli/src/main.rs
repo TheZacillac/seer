@@ -1,3 +1,9 @@
+//! The `seer` binary: the clap command tree, dispatch of each command
+//! (single-shot ones through `query::run`, bulk, watch and the other stores
+//! through their modules), and `exit_code`, the one table of check-style
+//! exit codes. With no command it opens the REPL; `seer tui` the TUI.
+//! `main` installs the raw-mode panic hook first and returns `ExitCode`.
+
 mod bulk;
 mod bulk_csv;
 mod clipboard;

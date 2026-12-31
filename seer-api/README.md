@@ -110,7 +110,7 @@ Available only when `SEER_DOCS_ENABLED=true`:
 | `/dns/trace/{domain}` | GET | Delegation trace from the root servers, like `dig +trace` (`?record_type=`, default `A`) |
 | `/dns/compare/{domain}` | GET | Compare records across nameservers |
 | `/propagation/{domain}/{record_type}` | GET | DNS propagation check |
-| `/status/{domain}` | GET | Domain status check |
+| `/status/{domain}` | GET | Domain status check: HTTPS after redirects (`final_url`) and plain HTTP side by side, certificate and registration expiry, DNS |
 | `/ssl/{domain}` | GET | SSL certificate chain inspection |
 | `/availability/{domain}` | GET | Domain availability check |
 | `/info/{domain}` | GET | Merged RDAP + WHOIS domain info |
@@ -308,7 +308,7 @@ All 35 tools, on both transports:
 | `seer_dns_trace` | Delegation trace from the root servers, like `dig +trace` |
 | `seer_dns_compare` | Compare records across nameservers |
 | `seer_propagation` | DNS propagation check |
-| `seer_status` | Domain status check |
+| `seer_status` | Domain status check: HTTPS and plain HTTP side by side, certificate and registration expiry |
 | `seer_ssl` | SSL certificate chain inspection |
 | `seer_availability` | Domain availability check |
 | `seer_info` | Merged RDAP + WHOIS domain info |
@@ -365,7 +365,7 @@ interactive cards instead of plain text:
 | `ui://seer/registration.html` | `seer_lookup`, `seer_info`, `seer_whois`, `seer_rdap_domain` | Registrar, a registered-to-expiry timeline with days left, status codes, DNSSEC, abuse contact and nameservers |
 | `ui://seer/posture.html` | `seer_posture` | A verdict tile for each of SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE, the DMARC policy, SPF lookups against the limit of ten, mail servers and Seer's notes |
 | `ui://seer/certificate.html` | `seer_ssl` | Trust and name match, days left, warnings, TLS 1.0/1.1 and weak ciphers, the chain up to its root, covered names and CAA |
-| `ui://seer/status.html` | `seer_status` | HTTP status and page title, days left on the certificate and the registration, and what the name resolves to |
+| `ui://seer/status.html` | `seer_status` | HTTPS and HTTP status side by side (with where HTTPS ended up) and page title, days left on the certificate and the registration, and what the name resolves to |
 | `ui://seer/propagation.html` | `seer_propagation` | One tile per resolver, grouped by region and coloured by the answer it gave |
 | `ui://seer/trace.html` | `seer_dns_trace` | Each step from the root to the zone that answers |
 | `ui://seer/delegation.html` | `seer_delegation` | Each nameserver: listed by the parent, by the zone, its probe result and addresses |

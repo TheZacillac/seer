@@ -680,8 +680,8 @@ mod tests {
         assert_eq!((info.title, info.final_url), (None, None));
     }
 
-    /// When HTTPS fails, plain HTTP is asked once and its redirect is
-    /// reported, not followed (remax.web: HTTPS refused, HTTP 301 to
+    /// Plain HTTP is asked once and its redirect is reported, not
+    /// followed (remax.web: HTTPS refused, HTTP 301 to
     /// remax.com, whose own answer is another site's).
     #[tokio::test]
     async fn plain_http_reports_a_redirect_without_following_it() {

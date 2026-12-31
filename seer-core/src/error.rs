@@ -1,3 +1,8 @@
+//! [`SeerError`], the one error type of seer-core, and [`ErrorCategory`],
+//! the classification every external surface maps from (seer-py's
+//! exception classes, the HTTP servers' status codes). External messages
+//! go through [`SeerError::sanitized_message`].
+
 use thiserror::Error;
 
 /// Central error type for all seer-core operations.

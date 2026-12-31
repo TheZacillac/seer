@@ -1,3 +1,49 @@
+//! Seer's core library: every lookup, probe and check behind the `seer`
+//! CLI, the Python bindings and both HTTP servers — WHOIS, RDAP, DNS
+//! (dig, trace, propagation, DNSSEC, delegation), TLS, HTTP status and
+//! headers, email posture, subdomain takeover and the graded security
+//! [`audit`].
+//!
+//! Each area has a client built with `new()` or `from_config()` (timeouts
+//! from [`SeerConfig`]) whose async methods return serializable result
+//! types; failures are [`SeerError`]. Every outbound connection passes
+//! the SSRF guards in [`net`].
+//!
+//! The default `cli` feature adds the CLI-only modules (formatters,
+//! history, watchlist, logging, …); build with `default-features = false`
+//! for the library alone.
+//!
+//! ```no_run
+//! use seer_core::{SmartLookup, DnsResolver, RecordType, StatusClient};
+//!
+//! #[tokio::main]
+//! async fn main() -> seer_core::Result<()> {
+//!     // Smart lookup (RDAP and WHOIS raced; RDAP preferred)
+//!     let lookup = SmartLookup::new();
+//!     let result = lookup.lookup("example.com").await?;
+//!     println!("registrar: {:?}", result.registrar());
+//!
+//!     // DNS resolution
+//!     let resolver = DnsResolver::new();
+//!     let records = resolver.resolve("example.com", RecordType::MX, None).await?;
+//!     for record in records {
+//!         println!("{}: {}", record.record_type, record.data);
+//!     }
+//!
+//!     // The whole response, as dig reports it: status, flags, CNAME chain, ...
+//!     let answer = resolver.query("www.example.com", RecordType::A, None).await?;
+//!     println!("{} with {} answers", answer.status, answer.answers.len());
+//!
+//!     // Domain status check: HTTPS after redirects, plain HTTP beside it
+//!     let client = StatusClient::new();
+//!     let status = client.check("example.com").await?;
+//!     println!("HTTPS: {:?} at {:?}", status.http_status, status.final_url);
+//!     println!("HTTP: {:?}", status.plain_http.map(|p| p.status));
+//!
+//!     Ok(())
+//! }
+//! ```
+
 /// Declares lazily compiled `static` regexes, one `NAME = r"pattern";` per
 /// entry (doc comments and a visibility may precede each). Patterns are
 /// literals, so an invalid one panics on first use — which every parser's

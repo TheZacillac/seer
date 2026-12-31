@@ -778,8 +778,9 @@ _TOOLS: dict[str, _Tool] = {
         ui=_PROPAGATION_VIEW,
     ),
     "seer_status": _Tool(
-        "Check the health status of a domain including HTTP accessibility, SSL "
-        "certificate validity, and domain expiration.",
+        "Check the health status of a domain: HTTPS (after redirects, with the URL "
+        "that answered) and plain HTTP side by side, SSL certificate validity, and "
+        "domain expiration.",
         _object("domain", domain=_string("Domain name to check (e.g., 'example.com')")),
         _single("status", guard=True),
         MODERATE_LIMIT,

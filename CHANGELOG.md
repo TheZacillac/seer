@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Docs brought up to date.** The status docs (module overview, seer-api
+  README, the `seer_status` MCP tool description) now say HTTPS and plain
+  HTTP are both asked on every check; seer-core has a crate overview on
+  docs.rs with a compiled example; the major files that lacked a module
+  overview (lookup, WHOIS and RDAP clients, errors, domain info, bulk
+  executor, the `seer` binary, the Python bindings) have one; and
+  AGENTS.md lists the modules added since it was last revised.
+
 ## [0.70.1] - 2026-12-30
 
 ### Changed

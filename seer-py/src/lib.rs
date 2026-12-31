@@ -1,3 +1,14 @@
+//! PyO3 bindings: the Python package `seer` (distribution `domain-seer`).
+//!
+//! Every call runs on one process-wide Tokio runtime (`OnceLock`) against
+//! clients held in `LazyLock` statics, so nothing is built per call. The
+//! `call_fn!` and `bulk_fn!` macros generate the one-core-call and bulk
+//! bindings; results return as Python dicts and lists. Errors become
+//! `ValueError`, `TimeoutError`, `ConnectionError` or a `seer.SeerError`
+//! subclass picked by `SeerError::category()` through `category_exceptions!`.
+//! A new binding also goes in the `#[pymodule_export]` list and in
+//! `python/seer/__init__.py` with its `__all__` entry.
+
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};

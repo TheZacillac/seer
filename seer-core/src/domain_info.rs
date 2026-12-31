@@ -1,3 +1,8 @@
+//! [`DomainInfo`]: one flat view of a domain's registration, merged from
+//! RDAP and WHOIS (RDAP wins where both have a field), plus the EPP status
+//! helpers the audit and formatters share: plain-English status
+//! descriptions, lock detection and the [`ExpiryStatus`] band.
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
