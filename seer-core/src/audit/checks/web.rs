@@ -123,15 +123,25 @@ fn run_headers<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             .await
             .as_ref()
             .map(|(head, _)| build_report(ctx.host.to_string(), head));
-        headers_output(ctx.host, fetched)
+        headers_output(ctx.host, fetched, ctx.below_domain)
     })
 }
 
-/// Maps the header fetch's outcome to the `web.headers` run. Pure.
-fn headers_output(host: &str, fetched: Result<HeaderReport, &SendError>) -> CheckOutput {
+/// Maps the header fetch's outcome to the `web.headers` run. A refused
+/// connection is a High on the audited domain, but on an estate host
+/// (`below_domain`: a mail or VPN host named in CT) it only means nothing
+/// serves HTTPS there. Pure.
+fn headers_output(
+    host: &str,
+    fetched: Result<HeaderReport, &SendError>,
+    below_domain: bool,
+) -> CheckOutput {
     let mut out = CheckOutput::default();
     match fetched {
         Ok(report) => out.ran(HEADERS_CHECK, W, assess_headers(host, &report)),
+        Err(SendError::Connect(_)) if below_domain => {
+            out.not_applicable(HEADERS_CHECK, W, "no HTTPS listener");
+        }
         Err(SendError::Connect(e)) => {
             tracing::debug!(host, error = %e, "audit: HTTPS connect failed");
             out.ran(HEADERS_CHECK, W, vec![unreachable(host, e)]);
@@ -284,6 +294,7 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
         out.push(
             new("web.cookie.insecure", severity, "Cookie set without Secure")
                 .evidence(names.join(", "))
+                .subjects(names)
                 .fix("Set the Secure flag on every cookie."),
         );
     }
@@ -307,13 +318,13 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Session cookie missing HttpOnly or SameSite",
             )
             .evidence(loose.join(", "))
+            .subjects(loose)
             .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies (CSRF cookies need SameSite only)."),
         );
     }
-    let banners: Vec<String> = r
-        .disclosures
+    let versioned: Vec<_> = r.disclosures.iter().filter(|d| d.versioned).collect();
+    let banners: Vec<String> = versioned
         .iter()
-        .filter(|d| d.versioned)
         .map(|d| format!("{}: {}", d.header, d.value))
         .collect();
     if !banners.is_empty() {
@@ -324,6 +335,8 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Server discloses software versions",
             )
             .evidence(banners.join("; "))
+            // The header, not its value: a version bump is not a new finding.
+            .subjects(versioned.iter().map(|d| d.header.clone()))
             .fix("Remove version numbers from Server / X-Powered-By headers."),
         );
     }
@@ -416,6 +429,22 @@ fn is_csrf_cookie(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a mail or VPN host under the domain, named in CT, got a
+    /// High `web.https.unreachable` in the estate and was capped at C.
+    #[test]
+    fn a_refused_connection_is_high_only_on_the_audited_domain() {
+        let refused = || SendError::Connect(SeerError::Timeout("connection refused".into()));
+        let domain = headers_output("example.com", Err(&refused()), false);
+        assert_eq!(domain.findings[0].id, "web.https.unreachable");
+        assert_eq!(domain.findings[0].severity, Severity::High);
+        let host = headers_output("smtp.example.com", Err(&refused()), true);
+        assert!(host.findings.is_empty());
+        assert!(matches!(
+            host.runs[0].status,
+            crate::audit::CheckStatus::NotApplicable { .. }
+        ));
+    }
 
     #[test]
     fn a_missing_https_record_is_info() {
@@ -543,6 +572,10 @@ mod tests {
         assert_eq!(f[0].evidence.as_deref(), Some("sid"));
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[1].evidence.as_deref(), Some("sid_pref"));
+        // Baseline subjects: stable names, never the banner's version.
+        assert_eq!(f[0].subjects, ["sid"]);
+        assert_eq!(f[1].subjects, ["sid_pref"]);
+        assert_eq!(f[2].subjects, ["server"]);
     }
 
     /// Regression: analytics and preference cookies (`_ga`, `GeoIP`) were
@@ -803,7 +836,11 @@ mod tests {
             .await
             .result
             .map(|h| build_report("example.com".into(), &h));
-        incomplete(&headers_output("example.com", head.as_ref().cloned()));
+        incomplete(&headers_output(
+            "example.com",
+            head.as_ref().cloned(),
+            false,
+        ));
 
         let txt = security_txt::fetch_url(
             &fetcher,

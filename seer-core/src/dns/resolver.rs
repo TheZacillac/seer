@@ -36,7 +36,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::future::{self, Either};
@@ -48,7 +48,7 @@ use hickory_resolver::lookup::Lookup;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::rr::{Name, RecordType as HickoryRecordType};
-use hickory_resolver::TokioResolver;
+use hickory_resolver::{TlsConfig, TokioResolver};
 use tracing::{debug, instrument};
 
 use super::names::{
@@ -145,14 +145,27 @@ pub(crate) fn apply_standard_opts(opts: &mut ResolverOpts, timeout: Duration) {
     opts.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
 }
 
+/// hickory's TLS client config for DoT and DoH, built once. Given none,
+/// `ResolverBuilder::build` makes its own, and seer builds a resolver per
+/// uncached or one-off lookup (propagation, follow, delegation probes). A
+/// clone shares the verifier and its root store.
+static TLS_CLIENT_CONFIG: LazyLock<rustls::ClientConfig> = LazyLock::new(|| {
+    TlsConfig::new()
+        .expect("TLS config cannot fail with the bundled webpki root store")
+        .config
+});
+
+/// A copy of [`TLS_CLIENT_CONFIG`], for a resolver builder or the transport.
+pub(crate) fn tls_client_config() -> rustls::ClientConfig {
+    TLS_CLIENT_CONFIG.clone()
+}
+
 /// Build a TokioResolver pre-configured with the given upstream config and
 /// our standard options (timeout, retries, no hosts-file consultation).
 ///
-/// Build only fails when hickory cannot construct its rustls TLS context
-/// (needed for DoT/DoH upstreams). With the `webpki-roots` feature supplying
-/// the root store, that construction is infallible in practice, but the
-/// fallible signature is kept honest so a future root-store change degrades
-/// to a typed error instead of a panic.
+/// hickory's build is fallible only for its own rustls TLS context, which
+/// is passed in ([`tls_client_config`]); the signature stays fallible so a
+/// future hickory change degrades to a typed error instead of a panic.
 fn build_resolver(config: ResolverConfig, timeout: Duration) -> Result<TokioResolver> {
     build_resolver_with(config, |opts| apply_standard_opts(opts, timeout))
 }
@@ -162,7 +175,8 @@ fn build_resolver_with(
     config: ResolverConfig,
     configure: impl FnOnce(&mut ResolverOpts),
 ) -> Result<TokioResolver> {
-    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+        .with_tls_config(tls_client_config());
     configure(builder.options_mut());
     builder
         .build()
@@ -997,14 +1011,17 @@ impl DnsResolver {
 
     /// [`resolve_uncached`](Self::resolve_uncached) for a name already
     /// prepared, which it must not prepare again (see [`PreparedName`]):
-    /// `follow` prepares its name once, before the first iteration.
+    /// `follow` prepares its name once, before the first iteration. Unlike
+    /// `resolve`, an ANY with any failed sub-query is an error: `follow`
+    /// diffs each round, and a type left out would read as its records
+    /// removed, then added back.
     pub(crate) async fn resolve_uncached_prepared(
         &self,
         domain: &PreparedName,
         record_type: RecordType,
         nameserver: Option<&str>,
     ) -> Result<Vec<DnsRecord>> {
-        self.resolve_prepared(domain, record_type, nameserver, true)
+        self.resolve_prepared(domain, record_type, nameserver, true, true)
             .await
     }
 
@@ -1019,17 +1036,19 @@ impl DnsResolver {
     ) -> Result<Vec<DnsRecord>> {
         // Input first: a bad name must not cost a nameserver-hostname lookup.
         let domain = prepare_query(domain, record_type)?;
-        self.resolve_prepared(&domain, record_type, nameserver, fresh)
+        self.resolve_prepared(&domain, record_type, nameserver, fresh, false)
             .await
     }
 
-    /// [`resolve_on`](Self::resolve_on) past name preparation.
+    /// [`resolve_on`](Self::resolve_on) past name preparation; an ANY with
+    /// a failed sub-query fails as a whole when `whole_any`.
     async fn resolve_prepared(
         &self,
         domain: &PreparedName,
         record_type: RecordType,
         nameserver: Option<&str>,
         fresh: bool,
+        whole_any: bool,
     ) -> Result<Vec<DnsRecord>> {
         let target = self.upstream(nameserver, fresh).await?;
 
@@ -1049,7 +1068,7 @@ impl DnsResolver {
                 // as an input error (permanent), not a transient DNS failure.
                 None => Err(srv_format_error()),
             },
-            RecordType::ANY => self.resolve_any(&target, domain).await,
+            RecordType::ANY => self.resolve_any(&target, domain, whole_any).await,
             single => self.resolve_type(&target, domain, single).await,
         }
     }
@@ -1162,6 +1181,7 @@ impl DnsResolver {
         &self,
         target: &ResolveTarget<'_>,
         domain: &str,
+        whole_any: bool,
     ) -> Result<Vec<DnsRecord>> {
         // Query the ANY types concurrently — previously these ran serially,
         // making `ANY` ~7x slower than a single query (#61). `join_all`
@@ -1176,9 +1196,12 @@ impl DnsResolver {
         .await;
 
         // An empty answer still counts as success; only when every type
-        // errored is that error surfaced. A record list has nowhere to carry
-        // the failed types — `query()` reports them.
-        let (record_sets, _failed) = fold_any(results)?;
+        // errored is that error surfaced (or any, for `whole_any`). A record
+        // list has nowhere to carry the failed types — `query()` reports them.
+        let (record_sets, failed) = fold_any(results)?;
+        if let Some((_, e)) = failed.into_iter().next().filter(|_| whole_any) {
+            return Err(e);
+        }
         Ok(dedupe_records(record_sets.into_iter().flatten()))
     }
 }
@@ -1369,6 +1392,15 @@ mod tests {
     use hickory_resolver::proto::rr::rdata::svcb::{SvcParamValue, SVCB};
     use hickory_resolver::proto::rr::rdata::CAA;
     use hickory_resolver::proto::rr::{RData as HickoryRData, Record};
+
+    /// DNS-5: every resolver build used to make its own rustls client config
+    /// (root store, verifier). The copies handed out now share one.
+    #[test]
+    fn resolvers_share_one_tls_client_config() {
+        let (a, b) = (tls_client_config(), tls_client_config());
+        assert!(Arc::ptr_eq(a.crypto_provider(), b.crypto_provider()));
+        build_resolver(google_or_pinned(None), DEFAULT_DNS_TIMEOUT).unwrap();
+    }
 
     /// Regression: an intermittent 5-second stall on every default-resolver
     /// lookup, and an outright `seer doctor` FAIL, on hosts that advertise an

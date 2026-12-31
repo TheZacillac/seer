@@ -383,7 +383,28 @@ where
     F: FnMut(&str, HickoryRecordType) -> MockReply + Send + 'static,
 {
     let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind mock DNS");
+    serve_udp(socket, ignoring_cd(handler))
+}
+
+/// Like [`spawn_mock_dns_fn`], but `handler` also sees the query's CD
+/// (checking disabled) bit — e.g. a validating resolver that SERVFAILs a
+/// broken zone unless CD is set. Returns the bound port.
+pub(crate) async fn spawn_mock_dns_cd_fn<F>(handler: F) -> u16
+where
+    F: FnMut(&str, HickoryRecordType, bool) -> MockReply + Send + 'static,
+{
+    let socket = UdpSocket::bind("127.0.0.1:0").await.expect("bind mock DNS");
     serve_udp(socket, handler)
+}
+
+/// A two-argument handler as the three-argument one [`serve_udp`] calls.
+fn ignoring_cd<F>(
+    mut handler: F,
+) -> impl FnMut(&str, HickoryRecordType, bool) -> MockReply + Send + 'static
+where
+    F: FnMut(&str, HickoryRecordType) -> MockReply + Send + 'static,
+{
+    move |qname, qtype, _| handler(qname, qtype)
 }
 
 /// Like [`spawn_mock_dns_fn`], but the same port also takes DNS over TCP:
@@ -396,7 +417,7 @@ where
     F: FnMut(&str, HickoryRecordType) -> MockReply + Send + 'static,
 {
     let (socket, listener) = bind_shared_port().await;
-    let port = serve_udp(socket, handler);
+    let port = serve_udp(socket, ignoring_cd(handler));
     tokio::spawn(relay_tcp(listener, port));
     port
 }
@@ -414,7 +435,7 @@ where
     // TCP queries are relayed to a UDP loop of their own, on another port.
     let tcp_backend = spawn_mock_dns_fn(tcp).await;
     let (socket, listener) = bind_shared_port().await;
-    let port = serve_udp(socket, udp);
+    let port = serve_udp(socket, ignoring_cd(udp));
     tokio::spawn(relay_tcp(listener, tcp_backend));
     port
 }
@@ -495,11 +516,11 @@ async fn relay_connection(mut stream: TcpStream, udp_port: u16) {
 }
 
 /// The UDP server loop behind every spawner: answers each query on `socket`
-/// with `handler(qname, qtype)` until the test runtime shuts down. Returns
-/// the bound port.
+/// with `handler(qname, qtype, cd)` until the test runtime shuts down.
+/// Returns the bound port.
 fn serve_udp<F>(socket: UdpSocket, mut handler: F) -> u16
 where
-    F: FnMut(&str, HickoryRecordType) -> MockReply + Send + 'static,
+    F: FnMut(&str, HickoryRecordType, bool) -> MockReply + Send + 'static,
 {
     let port = socket.local_addr().expect("mock DNS local addr").port();
     tokio::spawn(async move {
@@ -515,7 +536,8 @@ where
             if let Some(query) = request.queries.first() {
                 let qname = query.name.to_ascii().to_ascii_lowercase();
                 let owned = |rdata| Record::from_rdata(query.name.clone(), 300, rdata);
-                match handler(qname.trim_end_matches('.'), query.query_type) {
+                let cd = request.metadata.checking_disabled;
+                match handler(qname.trim_end_matches('.'), query.query_type, cd) {
                     MockReply::Answer(answers) => {
                         response.add_answers(answers.into_iter().map(owned));
                     }

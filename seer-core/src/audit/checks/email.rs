@@ -82,8 +82,16 @@ fn dmarc_policy(d: &DmarcPolicy) -> Option<String> {
     d.effective_policy.as_deref().map(str::to_ascii_lowercase)
 }
 
+/// `quarantine` with `pct=0` enforces nothing: mail outside `pct` gets the
+/// next lower policy, `none` (RFC 7489 §6.6.4). `reject` drops to
+/// `quarantine`, which still enforces.
 fn enforcing(d: &DmarcPolicy) -> bool {
-    d.present && matches!(dmarc_policy(d).as_deref(), Some("reject" | "quarantine"))
+    d.present
+        && match dmarc_policy(d).as_deref() {
+            Some("reject") => true,
+            Some("quarantine") => d.percent != Some(0),
+            _ => false,
+        }
 }
 
 /// Maps a posture report to per-mechanism runs and findings. Pure.
@@ -386,6 +394,7 @@ fn dmarc_findings(domain: &str, d: &DmarcPolicy) -> Vec<Finding> {
                 "DMARC reports go to a domain that has not authorized them",
             )
             .evidence(unauthorized.join(", "))
+            .subjects(unauthorized)
             .fix("Have the report receiver publish `v=DMARC1` at <your-domain>._report._dmarc.<their-domain> (RFC 7489 §7.1), or send reports to an address in your own domain."),
         );
     }
@@ -693,6 +702,18 @@ mod tests {
         let mut p = hardened();
         p.dmarc.percent = Some(50);
         assert_eq!(ids(&assess("example.com", &p)), vec!["email.dmarc.partial"]);
+
+        // Regression: `quarantine; pct=0` applies `none` to all mail
+        // (RFC 7489 §6.6.4), but was graded as partial. `reject` stays so.
+        let mut p = hardened();
+        p.dmarc.percent = Some(0);
+        assert_eq!(ids(&assess("example.com", &p)), vec!["email.dmarc.partial"]);
+        p.dmarc.policy = Some("quarantine".into());
+        p.dmarc.effective_policy = Some("quarantine".into());
+        assert_eq!(
+            ids(&assess("example.com", &p)),
+            vec!["email.dmarc.policy-none"]
+        );
     }
 
     /// Only a destination known to lack the authorization record is a
@@ -721,6 +742,7 @@ mod tests {
             out.findings[0].evidence.as_deref(),
             Some("reports.example.org")
         );
+        assert_eq!(out.findings[0].subjects, ["reports.example.org"]);
         assert!(IDS.contains(&out.findings[0].id));
     }
 

@@ -120,7 +120,13 @@ fn resources(body: &str) -> Vec<Resource> {
 /// that do not change, but each is a way for someone else to change what
 /// the page runs. Pure.
 pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Finding> {
+    // First-party is the audited domain's site or the page's: after a
+    // redirect to a brand domain, that page's own files are not foreign.
     let site = registrable_domain(domain).unwrap_or(domain);
+    let page_host = page.host_str().map(str::to_ascii_lowercase);
+    let page_site = page_host
+        .as_deref()
+        .map(|h| registrable_domain(h).unwrap_or(h));
     let mut mixed = Vec::new();
     let mut unpinned = Vec::new();
     for r in resources(body) {
@@ -134,7 +140,8 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
         }
         let foreign = url.host_str().is_some_and(|h| {
             let h = h.to_ascii_lowercase();
-            registrable_domain(&h).unwrap_or(&h) != site
+            let h = registrable_domain(&h).unwrap_or(&h);
+            h != site && Some(h) != page_site
         });
         if (r.tag == "script" || r.stylesheet)
             && foreign
@@ -219,6 +226,19 @@ mod tests {
             )
         );
         assert!(ids(&f).iter().all(|id| IDS.contains(id)));
+    }
+
+    /// Regression: after a redirect to a brand domain, that page's own
+    /// script read as "another site" because only the audited domain counted.
+    #[test]
+    fn the_redirected_page_and_the_audited_domain_are_both_first_party() {
+        let page = Url::parse("https://www.example-brand.com/").unwrap();
+        let body = r#"<script src="/app.js"></script>
+            <script src="https://cdn.example.com/lib.js"></script>
+            <script src="https://cdn.other.net/x.js"></script>"#;
+        let f = assess("example.com", "example.com", &page, body);
+        assert_eq!(ids(&f), ["web.content.no-sri"]);
+        assert_eq!(f[0].evidence.as_deref(), Some("https://cdn.other.net/x.js"));
     }
 
     #[test]

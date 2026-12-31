@@ -173,6 +173,7 @@ pub(crate) fn assess(host: &str, r: &SslReport) -> CheckOutput {
                 "Server accepts a deprecated TLS version",
             )
             .evidence(legacy.join(", "))
+            .subjects(legacy)
             .fix("Disable TLS 1.0 and 1.1 (RFC 8996); every current client speaks TLS 1.2 or 1.3."),
         );
     }
@@ -338,6 +339,7 @@ mod tests {
         assert_eq!(ids(&out), vec!["tls.protocol.legacy"]);
         assert_eq!(out.findings[0].severity, Severity::Medium);
         assert_eq!(out.findings[0].evidence.as_deref(), Some("TLSv1.0"));
+        assert_eq!(out.findings[0].subjects, ["TLSv1.0"]);
         assert!(IDS.contains(&out.findings[0].id));
 
         // Nothing accepted, one version unanswered: not known, no finding.
