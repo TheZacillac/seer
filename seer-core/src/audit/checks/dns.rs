@@ -187,7 +187,7 @@ pub(crate) fn assess_dnssec(domain: &str, r: &DnssecReport) -> Vec<Finding> {
 
 /// A weak signing choice. Only an expired signature breaks resolution
 /// today: validators fail the zone as they do a broken DS, so it is
-/// Critical too, whatever the digest-only `status` says. A deprecated
+/// Critical too. A deprecated
 /// algorithm or a signature about to lapse is one step from that (Medium);
 /// the rest are hygiene (Low).
 fn weakness_finding(domain: &str, r: &DnssecReport, weakness: DnssecWeakness) -> Finding {
@@ -261,6 +261,20 @@ fn status_findings(domain: &str, r: &DnssecReport) -> Vec<Finding> {
     match r.status.as_str() {
         // Worded by cause: keys that no DS matches are the registrar's to
         // fix; a DS with no readable key behind it is the zone's signer.
+        // Matching digests mean the signatures are at fault, and
+        // `signature-expired` already says so for a lapsed one.
+        "misconfigured"
+            if r.chain_digest_matches()
+                && r.weaknesses.contains(&DnssecWeakness::SignatureExpired) =>
+        {
+            Vec::new()
+        }
+        "misconfigured" if r.chain_digest_matches() => vec![new(
+            "dns.dnssec.broken",
+            Severity::Critical,
+            "DNSSEC is broken (validating resolvers reject the zone's signatures)",
+        )
+        .fix("Re-sign the zone and check the signer's clock: the DNSKEY signature is not yet valid, wrong or missing.")],
         "misconfigured" if r.has_dnskey_records => vec![new(
             "dns.dnssec.broken",
             Severity::Critical,
@@ -568,6 +582,39 @@ mod tests {
             ids(&assess_dnssec("example.com", &dnssec("partial"))),
             vec!["dns.dnssec.partial"]
         );
+    }
+
+    /// A misconfigured zone is worded by cause, and a lapsed signature is
+    /// one Critical, not two, unless its DS is wrong as well.
+    #[test]
+    fn a_rejected_signature_is_told_from_a_wrong_ds() {
+        let mut r = dnssec("misconfigured");
+        r.has_dnskey_records = true;
+        r.ds_records = vec![crate::dns::DsInfo {
+            key_tag: 1,
+            algorithm: 13,
+            algorithm_name: "ECDSAP256SHA256".into(),
+            digest_type: 2,
+            digest_type_name: "SHA-256".into(),
+            digest: "ab".into(),
+            matched_key: true,
+            digest_verified: true,
+        }];
+        let f = assess_dnssec("example.com", &r);
+        assert_eq!(ids(&f), vec!["dns.dnssec.broken"]);
+        assert!(f[0].title.contains("signatures"), "{}", f[0].title);
+
+        r.weaknesses = vec![DnssecWeakness::SignatureExpired];
+        let f = assess_dnssec("example.com", &r);
+        assert_eq!(ids(&f), vec!["dns.dnssec.signature-expired"]);
+
+        r.ds_records[0].digest_verified = false;
+        let f = assess_dnssec("example.com", &r);
+        assert_eq!(
+            ids(&f),
+            vec!["dns.dnssec.broken", "dns.dnssec.signature-expired"]
+        );
+        assert!(f[0].title.contains("DS matches no DNSKEY"));
     }
 
     #[test]

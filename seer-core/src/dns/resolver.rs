@@ -49,7 +49,7 @@ use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::rr::{Name, RecordType as HickoryRecordType};
 use hickory_resolver::{TlsConfig, TokioResolver};
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use super::names::{
     parse_srv_query, prepare_query, ptr_query_name, srv_format_error, srv_query_name,
@@ -1199,7 +1199,8 @@ impl DnsResolver {
         // errored is that error surfaced (or any, for `whole_any`). A record
         // list has nowhere to carry the failed types — `query()` reports them.
         let (record_sets, failed) = fold_any(results)?;
-        if let Some((_, e)) = failed.into_iter().next().filter(|_| whole_any) {
+        if let Some((record_type, e)) = failed.into_iter().next().filter(|_| whole_any) {
+            warn!(%domain, %record_type, error = %e, "ANY lookup incomplete: one type failed");
             return Err(e);
         }
         Ok(dedupe_records(record_sets.into_iter().flatten()))
