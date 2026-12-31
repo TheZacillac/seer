@@ -160,7 +160,9 @@ WHOIS server for the TLD, `429` rate limited (this API's own limit, or an
 upstream registry's), `502` an upstream (WHOIS, RDAP, DNS, HTTP, TLS)
 failure, `503` a deployment fault or a bulk request that found every bulk
 slot busy until `SEER_REQUEST_TIMEOUT` (nothing ran; retry later), `504` a
-timeout (including `SEER_REQUEST_TIMEOUT`), `500` anything else. A bulk
+timeout (including `SEER_REQUEST_TIMEOUT`), `500` anything else. Every
+429 carries `Retry-After` (the reset of the limit hit; `60` for an upstream
+registry's), and so does the busy-slot 503 (`1`), as in seer-server. A bulk
 stream that fails or outlives `SEER_REQUEST_TIMEOUT` ends with an `error`
 event.
 

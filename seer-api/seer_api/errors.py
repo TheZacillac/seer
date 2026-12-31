@@ -12,6 +12,7 @@ Three responsibilities:
 3. ``http_status_for(exc)`` / ``http_error(exc, message)`` — classify the
    exception and pick the HTTP status code: invalid input 400, a rate-limited
    upstream 429, an unsupported TLD 404, upstream failures 502, no free bulk slot 503, timeouts 504.
+   The 503 and the upstream 429 carry ``Retry-After``.
    Route handlers wrap their core call in ``as_http``, which applies it.
    The statuses for the binding's exceptions are seer-core's table
    (``_core.ERROR_STATUS_TABLE``); only seer-api's own exceptions are
@@ -50,6 +51,11 @@ class ServerBusy(Exception):
     seer-api itself and is safe to surface.
     """
 
+
+# `Retry-After` seconds, seer-server's values: a free slot is a moment away,
+# and registries count by the minute or longer (core has retried sooner).
+BUSY_RETRY_AFTER = 1
+UPSTREAM_RETRY_AFTER = 60
 
 # (exception type, HTTP status) in match order: the first isinstance wins.
 # seer-api's own exceptions, then seer-core's table for everything the
@@ -109,7 +115,16 @@ def http_error(exc: Exception, message: str = "Request failed") -> HTTPException
         logger.warning("API request failed (%d): %s", status, text)
     else:
         logger.exception("API request failed: %s", text)
-    return HTTPException(status_code=status, detail=safe_error_message(exc, message))
+    retry_after = (
+        BUSY_RETRY_AFTER if isinstance(exc, ServerBusy)
+        else UPSTREAM_RETRY_AFTER if status == 429
+        else None
+    )
+    return HTTPException(
+        status_code=status,
+        detail=safe_error_message(exc, message),
+        headers={"Retry-After": str(retry_after)} if retry_after else None,
+    )
 
 
 async def as_http(call: Awaitable[T], message: str) -> T | JSONResponse:
