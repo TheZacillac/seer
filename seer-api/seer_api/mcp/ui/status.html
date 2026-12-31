@@ -25,14 +25,6 @@
 
 const CHECKS = { http: "HTTP", ssl: "Certificate", dns: "DNS", registration: "Registration" };
 
-function httpTone(code) {
-  if (typeof code !== "number") return "danger";
-  if (code < 300) return "success";
-  if (code < 400) return "info";
-  if (code < 500) return "warning";
-  return "danger";
-}
-
 function certGauge(c) {
   if (!isObject(c)) return el("div", { class: "gauge danger" }, ring(null, 1, "danger"),
     el("div", {}, el("div", { class: "big" }, "No certificate"), el("div", { class: "summary" }, "HTTPS could not be checked.")));
