@@ -54,6 +54,8 @@ def test_mcp_stdio_entry_point_still_configures_logging(monkeypatch):
     calls: list[dict] = []
     monkeypatch.setattr(logging, "basicConfig", lambda **kw: calls.append(kw))
     monkeypatch.setattr(server.asyncio, "run", lambda coro: coro.close())
+    # Leaves the shared dispatch pool running for the other tests.
+    monkeypatch.setattr(server, "stop_dispatch", lambda wait: True)
     server.run()
     assert len(calls) == 1
     assert calls[0]["level"] == logging.INFO

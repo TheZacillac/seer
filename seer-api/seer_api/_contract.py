@@ -23,6 +23,8 @@ HEAVY_SLOTS: int = CONTRACT["heavy_slots"]
 # The widest fan-out a caller may ask for: seer-core's ceiling, shared with
 # seer-server and the bindings.
 MAX_CONCURRENCY: int = CONTRACT["concurrency_max"]
+# The fan-out a caller gets by not asking: seer-core's, as for seer-server.
+CONCURRENCY_DEFAULT: int = CONTRACT["concurrency_default"]
 # Days left below which a certificate or registration is "expiring soon".
 EXPIRING_SOON_DAYS: int = CONTRACT["expiring_soon_days"]
 
@@ -95,7 +97,7 @@ class BulkRequest(BaseModel):
     """Request body for the bulk endpoints: domains plus optional concurrency."""
 
     domains: _DomainList
-    concurrency: _Concurrency = 10
+    concurrency: _Concurrency = CONCURRENCY_DEFAULT
 
 
 class BulkRecordRequest(BaseModel):
@@ -103,7 +105,7 @@ class BulkRecordRequest(BaseModel):
 
     domains: _DomainList
     record_type: _RecordType = "A"
-    concurrency: _Concurrency = 10
+    concurrency: _Concurrency = CONCURRENCY_DEFAULT
 
 
 class BulkPropagationRequest(BulkRecordRequest):

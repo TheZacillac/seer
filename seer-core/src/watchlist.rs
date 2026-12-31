@@ -615,8 +615,28 @@ fn apply_audit(
     if let Some(previous) = previous {
         // A check that did not finish cannot re-report its findings: keep
         // the ones the baseline had, so they are not "new" again next run.
+        // An entry without subjects (recorded by an older seer) accepts any
+        // port or CVE, so it gives way to the fresh one that names them.
+        // An accepted broken chain accepts every DNSSEC finding, so it goes
+        // once that check ran again.
         if !complete {
-            fresh.findings.extend(previous.findings.iter().cloned());
+            let dnssec_ran = report.runs.iter().any(|run| {
+                run.check == "dns.dnssec" && run.status == crate::audit::CheckStatus::Ran
+            });
+            let kept: Vec<_> = previous
+                .findings
+                .iter()
+                .filter(|old| !(dnssec_ran && old.id.starts_with("dns.dnssec.")))
+                .filter(|old| {
+                    !old.subjects.is_empty()
+                        || !fresh
+                            .findings
+                            .iter()
+                            .any(|f| f.id == old.id && f.host == old.host && !f.subjects.is_empty())
+                })
+                .cloned()
+                .collect();
+            fresh.findings.extend(kept);
         }
         if let Ok(compared) = report.with_baseline(&previous) {
             if let Some(diff) = &compared.baseline {
@@ -1075,6 +1095,55 @@ mod tests {
         assert!(audit.new.is_empty());
         assert!(result.issues.is_empty());
         assert_eq!(baselines.domains["x.test"].findings.len(), 1);
+    }
+
+    /// Regression: an incomplete run kept the old entry without subjects next
+    /// to the new one that names its ports, so a port opened later was
+    /// never reported.
+    #[test]
+    fn an_incomplete_run_does_not_keep_an_entry_that_accepts_anything() {
+        use crate::audit::checks::CheckOutput;
+        use crate::audit::{Category, Finding};
+        const ID: &str = "web.ports.risky-open";
+        let run = |ports: &[&str], baselines: &mut AuditBaselines| {
+            let mut output = CheckOutput::default();
+            let finding = Finding::new(ID, Category::Web, Severity::Medium, "x.test", "Open");
+            let finding = finding.subjects(ports.iter().copied());
+            output.ran("web.ports", Category::Web, vec![finding]);
+            output.incomplete("tls.certificate", Category::Tls, "timed out");
+            let report = AuditReport::assemble("x.test".into(), "x.test".into(), output, None);
+            let mut result = result_with(None, None, &[]);
+            apply_audit(&mut result, Ok(report), baselines);
+            result.audit.unwrap().new.len()
+        };
+        let mut baselines = AuditBaselines::default();
+        audited(&[(ID, Severity::Medium)], true, &mut baselines);
+        assert_eq!(run(&["21"], &mut baselines), 0);
+        assert_eq!(run(&["21", "6379"], &mut baselines), 1);
+    }
+
+    /// Regression: on a network where no audit completes, a repaired chain
+    /// stayed in the baseline and accepted every later DNSSEC finding.
+    #[test]
+    fn a_repaired_dnssec_chain_leaves_an_incomplete_baseline() {
+        use crate::audit::checks::CheckOutput;
+        use crate::audit::{Category, Finding};
+        let mut baselines = AuditBaselines::default();
+        let mut run = |ids: &[&'static str]| {
+            let find = |id: &&'static str| {
+                Finding::new(id, Category::Dns, Severity::Medium, "x.test", "DNSSEC")
+            };
+            let mut output = CheckOutput::default();
+            output.ran("dns.dnssec", Category::Dns, ids.iter().map(find).collect());
+            output.incomplete("email.smtp-tls", Category::Email, "port 25 blocked");
+            let report = AuditReport::assemble("x.test".into(), "x.test".into(), output, None);
+            let mut result = result_with(None, None, &[]);
+            apply_audit(&mut result, Ok(report), &mut baselines);
+            result.audit.unwrap().new.len()
+        };
+        assert_eq!(run(&["dns.dnssec.broken"]), 0);
+        assert_eq!(run(&[]), 0);
+        assert_eq!(run(&["dns.dnssec.signature-expiring"]), 1);
     }
 
     #[test]

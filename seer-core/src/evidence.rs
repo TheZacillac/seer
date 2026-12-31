@@ -107,7 +107,7 @@ impl EvidenceBundle {
         let file: Value = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
         match unknown_member(&file, &serde_json::to_value(&bundle)?) {
             Some(path) => Err(invalid(format!(
-                "the member {path:?} is not part of one; the file was changed"
+                "{path:?} is not as Seer writes it; the file was changed"
             ))),
             None => Ok(bundle),
         }
@@ -263,13 +263,18 @@ fn http_capture(url: String, head: ResponseHead, body: &[u8]) -> Result<HttpCapt
     })
 }
 
-/// The path of the first member of `file` that `known` (the same bundle as
-/// Seer writes it) does not have. A `null` stands for an absent member.
+/// The path of the first place `file` differs from `known` (the same bundle
+/// as Seer writes it). A `null` stands for an absent member. A member
+/// missing from `file` is not looked for: `known` has it, so the digest does.
 fn unknown_member(file: &Value, known: &Value) -> Option<String> {
+    let join = |key: &str, rest: &str| match rest {
+        "" => key.to_string(),
+        rest => format!("{key}.{rest}"),
+    };
     match (file, known) {
         (Value::Object(file), Value::Object(known)) => {
             file.iter().find_map(|(key, value)| match known.get(key) {
-                Some(known) => unknown_member(value, known).map(|rest| format!("{key}.{rest}")),
+                Some(known) => unknown_member(value, known).map(|rest| join(key, &rest)),
                 None => (!value.is_null()).then(|| key.clone()),
             })
         }
@@ -278,10 +283,12 @@ fn unknown_member(file: &Value, known: &Value) -> Option<String> {
                 .zip(known)
                 .enumerate()
                 .find_map(|(i, (file, known))| {
-                    unknown_member(file, known).map(|rest| format!("{i}.{rest}"))
+                    unknown_member(file, known).map(|rest| join(&i.to_string(), &rest))
                 })
+                // What the lenient RDAP reader dropped leaves `known` shorter.
+                .or_else(|| (file.len() != known.len()).then(|| known.len().to_string()))
         }
-        _ => None,
+        _ => (file != known).then(String::new),
     }
 }
 
@@ -360,6 +367,45 @@ mod tests {
         file["http"]["injected"] = "x".into();
         let error = EvidenceBundle::from_json(&file.to_string()).unwrap_err();
         assert!(error.to_string().contains("http.injected"), "{error}");
+    }
+
+    /// Regression: what the lenient RDAP reader drops is outside the digest,
+    /// so a file with it added still verified.
+    #[test]
+    fn a_registration_with_entries_the_reader_drops_is_refused() {
+        let mut captured = bundle();
+        captured.registration = Some(LookupResult::Rdap {
+            data: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "objectClassName": "domain",
+                    "events": [{"eventAction": "registration", "eventDate": "2020-01-01T00:00:00Z"}],
+                    "nameservers": [{"ldhName": "ns1.example.test",
+                                     "ipAddresses": {"v4": ["192.0.2.1"]}}],
+                    "entities": [{"roles": ["registrar"], "vcardArray": ["vcard", [["fn", {}, "text", "R"]]]}]
+                }))
+                .unwrap(),
+            ),
+            whois_fallback: None,
+        });
+        let text = serde_json::to_string_pretty(&captured.seal().unwrap()).unwrap();
+        assert!(EvidenceBundle::from_json(&text).unwrap().verify());
+        let file: Value = serde_json::from_str(&text).unwrap();
+
+        let mut longer = file.clone();
+        let events = longer["registration"]["data"]["events"]
+            .as_array_mut()
+            .unwrap();
+        events.push(serde_json::json!({"note": "transferred"}));
+        let mut retyped = file.clone();
+        retyped["registration"]["data"]["entities"] = "Registrant: Mallory".into();
+        let mut secure = file;
+        secure["registration"]["data"]["secureDNS"] = "x".into();
+        for changed in [longer, retyped, secure] {
+            assert!(
+                EvidenceBundle::from_json(&changed.to_string()).is_err(),
+                "{changed}"
+            );
+        }
     }
 
     /// Regression: the hash was of the body re-encoded as UTF-8, which

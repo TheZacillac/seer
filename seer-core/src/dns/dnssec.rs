@@ -15,6 +15,18 @@
 //!
 //! **No verdict without evidence:** when both the DS and the DNSKEY read fail
 //! the check fails too, rather than read the empty result as "unsigned".
+//!
+//! **Checking disabled:** the DNSKEY read (keys and their RRSIGs in one
+//! DO+CD transport query) and the SOA walk set CD, because a validating
+//! upstream SERVFAILs every name in a zone whose chain is broken; without
+//! CD a lapsed signature and a stale DS looked alike, and neither showed
+//! its keys. The DS comes from the healthy parent and needs no CD.
+//!
+//! **The upstream's verdict:** this module verifies no signature, so a zone
+//! whose digests match is also asked for its SOA *without* CD, which needs
+//! the key set's signature and the zone data's to stand. If the validating
+//! upstream SERVFAILs that, or the DNSKEY signature has expired, the zone is
+//! "misconfigured": the names in it do not resolve for anyone who validates.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -24,7 +36,7 @@ use hickory_resolver::lookup::Lookup;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::dnssec::rdata::{DNSSECRData, DNSKEY, DS};
 use hickory_resolver::proto::dnssec::{DigestType, PublicKey};
-use hickory_resolver::proto::op::{Message, ResponseCode};
+use hickory_resolver::proto::op::{DnsRequest, Message, ResponseCode};
 use hickory_resolver::proto::rr::{Name, RData, Record, RecordType as HickoryRecordType};
 use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
@@ -60,23 +72,26 @@ pub struct DnssecReport {
     /// validator needs (RFC 4035 §5.2), so a DS left over from a key
     /// rollover (RFC 7583) is an issue, not a failure. "misconfigured" is a
     /// DS set validators would use in which no DS matches a DNSKEY, or such a
-    /// DS at the parent with no (or an unobtainable) DNSKEY behind it —
-    /// validating resolvers fail the zone. "partial" is a DNSKEY with no DS
+    /// DS at the parent with no (or an unobtainable) DNSKEY behind it, or a
+    /// matching DS whose DNSKEY signature has expired or whose signatures the
+    /// validating upstream rejects — validating resolvers fail the zone.
+    /// "partial" is a DNSKEY with no DS
     /// (an island of security), or a DS set validators ignore entirely
     /// (unsupported algorithms or digest types), which leaves the zone
     /// unsigned in their eyes.
     ///
     /// IMPORTANT: this reflects DS↔DNSKEY *digest consistency* (RFC 4509)
-    /// observed over plain, unauthenticated DNS. It does NOT verify any RRSIG
-    /// signatures, signature validity periods, or a chain of trust to the root
-    /// anchor. "signed" therefore means "the published DS and DNSKEY are
+    /// observed over plain, unauthenticated DNS, plus the DNSKEY signature's
+    /// expiry and the upstream resolver's own verdict. It does NOT verify any
+    /// RRSIG signature itself, or a chain of trust to the root anchor. "signed" therefore means "the published DS and DNSKEY are
     /// digest-consistent", NOT "the records are cryptographically
     /// authenticated" — an on-path or spoofing attacker can fabricate a
     /// self-consistent DS+DNSKEY pair. Do not treat this as proof of
     /// authenticity.
     pub status: String,
     /// Whether at least one DS record's digest matches a published DNSKEY
-    /// (RFC 4509 digest consistency) — the link a validator follows. DS
+    /// (RFC 4509 digest consistency) — the link a validator follows — and
+    /// neither an expired signature nor the upstream fails the zone. DS
     /// records that match nothing are listed in `issues`. This is NOT
     /// signature / chain-of-trust validation — see the caveat on `status`.
     pub chain_valid: bool,
@@ -97,9 +112,20 @@ pub struct DnssecReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SignatureValidity>,
     /// Signing choices that still validate today but put the zone at risk
-    /// (each is also spelled out in `issues`). Never affects `status`.
+    /// (each is also spelled out in `issues`). Only `signature-expired`, which
+    /// fails the zone, affects `status`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weaknesses: Vec<DnssecWeakness>,
+}
+
+impl DnssecReport {
+    /// Whether a DS record's digest matches a published key, whatever became
+    /// of the signatures (`chain_valid` also needs those to stand).
+    pub(crate) fn chain_digest_matches(&self) -> bool {
+        self.ds_records
+            .iter()
+            .any(|ds| ds.matched_key && ds.digest_verified)
+    }
 }
 
 /// A zone's NSEC3 parameters (its NSEC3PARAM record, RFC 5155 §4).
@@ -156,8 +182,9 @@ pub enum DnssecWeakness {
 pub enum AuthenticationTier {
     /// No DNSSEC records are published.
     Unsigned,
-    /// Only DS↔DNSKEY digest consistency (RFC 4509) was checked. Does NOT
-    /// inspect RRSIG signatures or their validity windows.
+    /// DS↔DNSKEY digest consistency (RFC 4509) was checked, with the DNSKEY
+    /// signature's dates and the validating upstream's answer. No RRSIG
+    /// signature was verified here.
     DigestOnly,
 }
 
@@ -251,6 +278,9 @@ impl Default for DnssecChecker {
 struct ReadFailure {
     detail: String,
     timed_out: bool,
+    /// The upstream answered, with an error code: evidence about the zone,
+    /// which a read nothing answered is not.
+    answered: bool,
 }
 
 impl From<&NetError> for ReadFailure {
@@ -258,6 +288,7 @@ impl From<&NetError> for ReadFailure {
         Self {
             detail: e.to_string(),
             timed_out: matches!(e, NetError::Timeout),
+            answered: false,
         }
     }
 }
@@ -266,6 +297,13 @@ impl std::fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.detail)
     }
+}
+
+/// A zone's DNSKEY set and the signatures over it, from one answer.
+#[derive(Default)]
+struct DnskeyRead {
+    keys: Vec<(DNSKEY, Option<u16>)>,
+    signatures: Vec<(u16, SignatureValidity)>,
 }
 
 impl DnssecChecker {
@@ -338,39 +376,88 @@ impl DnssecChecker {
     }
 
     /// Queries the DNSKEY RRset for `zone`, pairing each key with its
-    /// RFC 4034 key tag (`None` when the tag cannot be computed). This one
-    /// answer feeds both the report's key list and the DS digest checks —
-    /// they used to come from two independent queries, so a failure of only
-    /// the second silently turned every DS into "no matching DNSKEY".
-    async fn lookup_dnskeys(
-        &self,
-        zone: &str,
-    ) -> std::result::Result<Vec<(DNSKEY, Option<u16>)>, ReadFailure> {
-        match self.lookup(zone, HickoryRecordType::DNSKEY).await {
-            Ok(lookup) => Ok(lookup
-                .answers()
-                .iter()
-                .filter_map(|record| match &record.data {
-                    RData::DNSSEC(DNSSECRData::DNSKEY(key)) => {
-                        Some((key.clone(), key.calculate_key_tag().ok()))
-                    }
-                    _ => None,
+    /// RFC 4034 key tag (`None` when the tag cannot be computed), with the
+    /// signatures over the set: the signing key's tag and the validity
+    /// window of each. This one answer feeds the report's key list, the DS
+    /// digest checks and the signature advisories — split over several
+    /// queries, a failure of only one turned every DS into "no matching
+    /// DNSKEY".
+    ///
+    /// One transport query with the DO bit (so the RRSIGs come back) and
+    /// the CD bit: a validating upstream SERVFAILs the DNSKEY set of a zone
+    /// whose chain is broken (a stale DS, a lapsed signature) unless CD is
+    /// set, which would hide the very keys and signature that say why. The
+    /// transport repeats a truncated reply over TCP (a set mid-rollover). A
+    /// SERVFAIL counts only when a second server agrees
+    /// ([`agreed_answer`](Self::agreed_answer)).
+    async fn lookup_dnskeys(&self, zone: &str) -> std::result::Result<DnskeyRead, ReadFailure> {
+        let qname = Name::from_ascii(fqdn(zone)).map_err(|e| ReadFailure {
+            detail: format!("invalid name {zone}: {e}"),
+            timed_out: false,
+            answered: false,
+        })?;
+        let request = self
+            .transport
+            .dnssec_request(qname, HickoryRecordType::DNSKEY);
+        let message = self.agreed_answer(&request).await?;
+        match message.metadata.response_code {
+            ResponseCode::NoError => {}
+            ResponseCode::NXDomain => return Ok(DnskeyRead::default()),
+            code => {
+                return Err(ReadFailure {
+                    detail: code.to_string(),
+                    timed_out: false,
+                    answered: true,
                 })
-                .collect()),
-            Err(e) if e.is_no_records_found() => Ok(Vec::new()),
-            Err(e) => Err(ReadFailure::from(&e)),
+            }
         }
+        let mut read = DnskeyRead::default();
+        for record in &message.answers {
+            match &record.data {
+                RData::DNSSEC(DNSSECRData::DNSKEY(key)) => {
+                    read.keys.push((key.clone(), key.calculate_key_tag().ok()));
+                }
+                RData::DNSSEC(DNSSECRData::RRSIG(sig))
+                    if sig.input().type_covered == HickoryRecordType::DNSKEY =>
+                {
+                    let at = |serial: u32| jiff::Timestamp::from_second(i64::from(serial)).ok();
+                    if let (Some(inception), Some(expiration)) = (
+                        at(sig.input().sig_inception.get()),
+                        at(sig.input().sig_expiration.get()),
+                    ) {
+                        read.signatures.push((
+                            sig.input().key_tag,
+                            SignatureValidity {
+                                inception,
+                                expiration,
+                            },
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(read)
     }
 
     /// The zone's NSEC3 parameters. `None` when it publishes no NSEC3PARAM
     /// record or the read failed: unknown, never a fault.
     async fn lookup_nsec3(&self, zone: &str) -> Option<Nsec3Params> {
-        let lookup = self
-            .lookup(zone, HickoryRecordType::NSEC3PARAM)
+        let qname = Name::from_ascii(fqdn(zone)).ok()?;
+        let request = self
+            .transport
+            .dnssec_request(qname, HickoryRecordType::NSEC3PARAM);
+        let message = self
+            .transport
+            .query(
+                self.config.name_servers(),
+                &request,
+                self.transport.deadline(),
+            )
             .await
             .ok()?;
-        lookup
-            .answers()
+        message
+            .answers
             .iter()
             .find_map(|record| match &record.data {
                 RData::DNSSEC(DNSSECRData::NSEC3PARAM(param)) => Some(Nsec3Params {
@@ -381,44 +468,71 @@ impl DnssecChecker {
             })
     }
 
-    /// The signatures over `zone`'s DNSKEY RRset: the signing key's tag and
-    /// the validity window of each. One query with the DO bit (so the RRSIGs
-    /// come back) and the CD bit (so a validating upstream still hands over
-    /// a set whose signature has expired). `None` when the read failed.
-    async fn lookup_dnskey_signatures(&self, zone: &str) -> Option<Vec<(u16, SignatureValidity)>> {
-        let qname = Name::from_ascii(fqdn(zone)).ok()?;
-        let request = self
-            .transport
-            .dnssec_request(qname, HickoryRecordType::DNSKEY);
-        let message = self
-            .transport
-            .query(
-                self.config.name_servers(),
-                &request,
-                self.transport.deadline(),
-            )
+    /// Whether the (validating) upstream SERVFAILs the zone's SOA when CD is
+    /// clear: its own verdict on the signatures over the keys and the zone
+    /// data, which this module does not verify. A failed read is no verdict,
+    /// nor is one server's SERVFAIL ([`agreed_answer`](Self::agreed_answer)).
+    async fn upstream_rejects(&self, zone: &str) -> bool {
+        let Ok(qname) = Name::from_ascii(fqdn(zone)) else {
+            return false;
+        };
+        let request = self.transport.request(qname, HickoryRecordType::SOA, true);
+        self.agreed_answer(&request)
             .await
-            .ok()?;
-        let signatures = message
-            .answers
-            .iter()
-            .filter_map(|record| match &record.data {
-                RData::DNSSEC(DNSSECRData::RRSIG(sig))
-                    if sig.input().type_covered == HickoryRecordType::DNSKEY =>
-                {
-                    let at = |serial: u32| jiff::Timestamp::from_second(i64::from(serial)).ok();
-                    Some((
-                        sig.input().key_tag,
-                        SignatureValidity {
-                            inception: at(sig.input().sig_inception.get())?,
-                            expiration: at(sig.input().sig_expiration.get())?,
-                        },
-                    ))
+            .is_ok_and(|m| m.metadata.response_code == ResponseCode::ServFail)
+    }
+
+    /// Asks the upstream servers in turn, each once, under one deadline. The
+    /// first NOERROR or NXDOMAIN wins; SERVFAIL is the answer only when two
+    /// servers give it (or the only one configured), so one server's passing
+    /// fault does not condemn a healthy zone. Any other code (REFUSED) is
+    /// about the server, not the zone.
+    async fn agreed_answer(
+        &self,
+        request: &DnsRequest,
+    ) -> std::result::Result<Message, ReadFailure> {
+        let servers = self.config.name_servers();
+        let deadline = self.transport.deadline();
+        let mut servfails = 0;
+        let mut failures = Vec::new();
+        let mut timed_out = true;
+        for server in servers {
+            let asked = std::slice::from_ref(server);
+            match self.transport.query(asked, request, deadline).await {
+                Ok(m) if m.metadata.response_code == ResponseCode::ServFail => {
+                    servfails += 1;
+                    if servfails == servers.len().min(2) {
+                        return Ok(m);
+                    }
+                    timed_out = false;
+                    failures.push(format!("{}: SERVFAIL", server.ip));
                 }
-                _ => None,
-            })
-            .collect();
-        Some(signatures)
+                Ok(m)
+                    if matches!(
+                        m.metadata.response_code,
+                        ResponseCode::NoError | ResponseCode::NXDomain
+                    ) =>
+                {
+                    return Ok(m)
+                }
+                Ok(m) => {
+                    timed_out = false;
+                    failures.push(format!("{}: {}", server.ip, m.metadata.response_code));
+                }
+                Err(e) => {
+                    timed_out &= e.all_timed_out();
+                    failures.push(e.to_string());
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+        }
+        Err(ReadFailure {
+            detail: failures.join("; "),
+            timed_out,
+            answered: false,
+        })
     }
 
     /// Whether the zone's denial of a random name can be walked: `Some(true)`
@@ -461,11 +575,12 @@ impl DnssecChecker {
     /// exist", and a CNAME target's zone SOA was taken for the name's apex.
     /// A transport query also repeats a truncated reply over TCP itself.
     ///
-    /// A failed SOA query is not trusted blindly: a validating upstream
-    /// SERVFAILs every name in a zone with a broken chain, apex included —
-    /// but the DS RRset is served by the healthy parent, so a DS answer still
-    /// identifies the (broken) zone cut. Without one the walk stops rather
-    /// than guess past the failure.
+    /// The SOA queries set CD, so a validating upstream answers inside a
+    /// zone whose chain is broken instead of SERVFAILing every name in it.
+    /// A failed SOA query is still not trusted blindly: the DS RRset is
+    /// served by the healthy parent, so a DS answer still identifies the
+    /// zone cut. Without one the walk stops rather than guess past the
+    /// failure.
     async fn find_zone_apex(&self, name: &str) -> ZoneApex {
         let mut candidate = name;
         for step in 0..MAX_ZONE_WALK {
@@ -473,7 +588,10 @@ impl DnssecChecker {
                 Ok(qname) => qname,
                 Err(e) => return ZoneApex::Unknown(Some(format!("invalid name {candidate}: {e}"))),
             };
-            let request = self.transport.request(qname, HickoryRecordType::SOA, true);
+            // CD: a validating upstream SERVFAILs every name in a zone whose
+            // chain is broken unless the query says it validates itself.
+            let mut request = self.transport.request(qname, HickoryRecordType::SOA, true);
+            request.metadata.checking_disabled = true;
             let response = self
                 .transport
                 .query(
@@ -591,19 +709,19 @@ impl DnssecChecker {
         let out_of_time = || ReadFailure {
             detail: format!("timed out \u{2014} the check's {budget:?} budget ran out"),
             timed_out: true,
+            answered: false,
         };
         // The NSEC3 parameters and the DNSKEY signature ride along: they
         // only add advisories, so a failed or late read is simply `None`.
-        let (ds_result, dnskey_result, nsec3, signatures, walkable) = tokio::join!(
+        let (ds_result, dnskey_result, nsec3, walkable, rejected) = tokio::join!(
             tokio::time::timeout_at(deadline, self.lookup_ds(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_dnskeys(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_nsec3(&zone)),
-            tokio::time::timeout_at(deadline, self.lookup_dnskey_signatures(&zone)),
             tokio::time::timeout_at(deadline, self.lookup_zone_walkable(&zone)),
+            tokio::time::timeout_at(deadline, self.upstream_rejects(&zone)),
         );
         let nsec3 = nsec3.ok().flatten();
         let walkable = walkable.ok().flatten() == Some(true);
-        let signatures = signatures.ok().flatten().unwrap_or_default();
         let ds_result = ds_result.unwrap_or_else(|_| Err(out_of_time()));
         let dnskey_result = dnskey_result.unwrap_or_else(|_| Err(out_of_time()));
         // With neither record set read there is no evidence either way:
@@ -619,8 +737,8 @@ impl DnssecChecker {
         }
         // A failed DS read is never evidence that the parent has no DS, so
         // the chain cannot be judged at all. A DNSKEY read that timed out is
-        // likewise no evidence; only an answered failure (the SERVFAIL a
-        // validating upstream gives a broken chain) is judged below.
+        // likewise no evidence; only an answered failure (a SERVFAIL even
+        // with checking disabled) is judged below.
         if let Err(ds) = &ds_result {
             let detail = format!("DNSSEC check for {zone} could not read DS at the parent ({ds})");
             return Err(if ds.timed_out {
@@ -630,17 +748,23 @@ impl DnssecChecker {
             });
         }
         if let Err(dnskey) = &dnskey_result {
-            if dnskey.timed_out {
-                return Err(SeerError::Timeout(format!(
-                    "DNSSEC check for {zone} could not read DNSKEY ({dnskey})"
-                )));
+            if !dnskey.answered {
+                let detail = format!("DNSSEC check for {zone} could not read DNSKEY ({dnskey})");
+                return Err(if dnskey.timed_out {
+                    SeerError::Timeout(detail)
+                } else {
+                    SeerError::DnsError(detail)
+                });
             }
         }
         let ds_records = ds_result.unwrap_or_default();
         let dnskey_query_failed = dnskey_result.is_err();
-        let dnskeys = dnskey_result.unwrap_or_else(|e| {
+        let DnskeyRead {
+            keys: dnskeys,
+            signatures,
+        } = dnskey_result.unwrap_or_else(|e| {
             issues.push(format!("DNSKEY query failed: {e}"));
-            Vec::new()
+            DnskeyRead::default()
         });
 
         let has_ds = !ds_records.is_empty();
@@ -771,9 +895,8 @@ impl DnssecChecker {
             );
         } else if has_ds && !has_dnskey {
             issues.push(if dnskey_query_failed {
-                "DS records exist at the parent but the DNSKEY query failed \u{2014} a \
-                 validating upstream returns SERVFAIL when the chain is broken, so validating \
-                 resolvers are likely failing this zone"
+                "DS records exist at the parent but the DNSKEY query failed, even with \
+                 checking disabled \u{2014} validating resolvers are likely failing this zone"
                     .to_string()
             } else {
                 "DS records exist at the parent but the zone publishes no DNSKEY \u{2014} \
@@ -806,6 +929,24 @@ impl DnssecChecker {
             weaknesses.push(DnssecWeakness::NsecWalkable);
         }
         issues.extend(hygiene_issues(&weaknesses, nsec3, signature));
+
+        // The digests match, but validators fail the zone all the same: its
+        // signatures are expired, not yet valid, wrong or missing.
+        let expired = weaknesses.contains(&DnssecWeakness::SignatureExpired);
+        let (chain_valid, status) = if status == "signed" && (rejected.unwrap_or(false) || expired)
+        {
+            if !expired {
+                issues.push(
+                    "the DS matches a published DNSKEY, but a validating resolver rejects the \
+                     zone (SERVFAIL) \u{2014} its signatures are expired, not yet valid, wrong \
+                     or missing"
+                        .to_string(),
+                );
+            }
+            (false, "misconfigured")
+        } else {
+            (chain_valid, status)
+        };
 
         let enabled = has_ds || has_dnskey;
         let authentication_tier = if enabled {
@@ -978,13 +1119,14 @@ fn find_weaknesses(
         out.push(DnssecWeakness::DeprecatedAlgorithm);
     }
     let mut usable = ds_info.iter().filter(|ds| ds_is_validatable(ds)).peekable();
-    if usable.peek().is_some() && usable.all(|ds| ds.digest_type == 1) {
+    let linked = usable.peek().is_some();
+    if linked && usable.all(|ds| ds.digest_type == 1) {
         out.push(DnssecWeakness::Sha1Digest);
     }
     if nsec3.is_some_and(|params| params.iterations > 0) {
         out.push(DnssecWeakness::Nsec3Iterations);
     }
-    if let Some(validity) = signature {
+    if let Some(validity) = signature.filter(|_| linked) {
         let window = validity.expiration.as_second() - validity.inception.as_second();
         let left = validity.expiration.as_second() - now.as_second();
         if left <= 0 {
@@ -1525,6 +1667,9 @@ mod tests {
             find(&sound, &[], None, window(700_000, 1_000_000)),
             vec![SignatureExpired]
         );
+        // Regression: with no DS nothing validates, so a lapsed signature
+        // breaks nothing and was still reported as Critical.
+        assert!(find(&[], &[key_info(13)], None, window(700_000, 1_000_000)).is_empty());
         // A signature made on the fly lives a day or two and is never
         // "expiring" at its midpoint.
         assert!(find(&sound, &[], None, window(913_600, 1_086_400)).is_empty());
@@ -1575,7 +1720,7 @@ mod tests {
         .await;
 
         let report = mock_checker(port).check("old.test").await.unwrap();
-        assert_eq!(report.status, "signed", "{report:?}");
+        assert_eq!(report.status, "misconfigured", "{report:?}");
         assert_eq!(
             report.nsec3,
             Some(Nsec3Params {
@@ -1781,6 +1926,97 @@ mod tests {
             !report.issues.iter().any(|i| i.contains("not a zone apex")),
             "{:?}",
             report.issues
+        );
+    }
+
+    /// Regression (DNS-1, DNS-2): a validating upstream SERVFAILs every name
+    /// in a zone whose chain is broken unless the query sets CD. The DNSKEY
+    /// set was read without CD, so a lapsed signature read as "DS matches no
+    /// DNSKEY" (the wrong fix), a stale DS showed no key list, and a host
+    /// inside such a zone got no verdict at all. With CD on the DNSKEY read
+    /// and the SOA walk, all three are judged on the zone's real records.
+    #[tokio::test]
+    async fn a_validating_upstream_still_shows_a_broken_zone_its_keys() {
+        use crate::dns::test_support::{record, spawn_mock_dns_cd_fn};
+        use hickory_resolver::proto::dnssec::rdata::{SigInput, RRSIG};
+        use hickory_resolver::proto::rr::SerialNumber;
+
+        let key_tag = test_key().calculate_key_tag().unwrap();
+        let port = spawn_mock_dns_cd_fn(move |qname, qtype, cd| {
+            let zone = if qname.ends_with("lapsed.test") {
+                "lapsed.test"
+            } else {
+                "stale.test"
+            };
+            match (qname, qtype) {
+                // The parent is healthy: DS answers without CD.
+                (_, WireType::DS) if qname == zone => {
+                    let mut ds = ds_for(zone, &test_key());
+                    if zone == "stale.test" {
+                        ds = DS::new(
+                            key_tag.wrapping_add(1),
+                            Algorithm::ED25519,
+                            DigestType::SHA256,
+                            ds.digest().to_vec(),
+                        );
+                    }
+                    MockReply::Answer(vec![ds_rdata(ds)])
+                }
+                _ if !cd => MockReply::Rcode(ResponseCode::ServFail),
+                (_, WireType::SOA) if qname == zone => MockReply::Answer(vec![soa_rdata(zone)]),
+                (_, WireType::SOA) => MockReply::NoDataWithSoa("lapsed.test"),
+                (_, WireType::DNSKEY) => {
+                    let input = SigInput {
+                        type_covered: WireType::DNSKEY,
+                        algorithm: Algorithm::ED25519,
+                        num_labels: 2,
+                        original_ttl: 300,
+                        sig_expiration: SerialNumber::new(1_600_000_000),
+                        sig_inception: SerialNumber::new(1_590_000_000),
+                        key_tag,
+                        signer_name: Name::from_ascii(format!("{zone}.")).unwrap(),
+                    };
+                    let owner = format!("{zone}.");
+                    MockReply::Records(vec![
+                        record(&owner, 300, dnskey_rdata(test_key())),
+                        record(
+                            &owner,
+                            300,
+                            RData::DNSSEC(DNSSECRData::RRSIG(RRSIG::from_sig(input, vec![0; 64]))),
+                        ),
+                    ])
+                }
+                _ => MockReply::NoData,
+            }
+        })
+        .await;
+        let checker = mock_checker(port);
+        let started = std::time::Instant::now();
+
+        // A lapsed signer: the DS is fine, the signature has expired.
+        for name in ["lapsed.test", "api.lapsed.test"] {
+            let report = checker.check(name).await.unwrap();
+            assert!(report.has_dnskey_records, "{name}: {report:?}");
+            assert_eq!(report.status, "misconfigured", "{name}");
+            assert_eq!(report.weaknesses, vec![DnssecWeakness::SignatureExpired]);
+        }
+        // A stale DS: the keys are listed and the DS named as matching none.
+        let report = checker.check("stale.test").await.unwrap();
+        assert_eq!(report.status, "misconfigured");
+        assert_eq!(report.dnskey_records.len(), 1);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.contains("has no matching DNSKEY")),
+            "{:?}",
+            report.issues
+        );
+        // Each read is answered at once: nothing waits out a timeout.
+        assert!(
+            started.elapsed() < DEFAULT_DNS_TIMEOUT,
+            "{:?}",
+            started.elapsed()
         );
     }
 
@@ -2121,5 +2357,146 @@ mod tests {
             matches!(result, Err(SeerError::InvalidInput(_))),
             "{result:?}"
         );
+    }
+
+    /// Regression: read with CD, a zone validators reject (signature expired,
+    /// not yet valid, wrong, missing) came out "signed" with exit code 0.
+    #[tokio::test]
+    async fn a_zone_the_upstream_rejects_is_never_signed() {
+        use crate::dns::test_support::{record, spawn_mock_dns_cd_fn};
+        use hickory_resolver::proto::dnssec::rdata::{SigInput, RRSIG};
+        use hickory_resolver::proto::rr::SerialNumber;
+        let tag = test_key().calculate_key_tag().unwrap();
+        let now = jiff::Timestamp::now().as_second() as u32;
+        let day = 86_400;
+        for (case, window) in [
+            ("expired", Some((now - 30 * day, now - day))),
+            ("not-yet-valid", Some((now + day, now + 30 * day))),
+            ("bogus-sig", Some((now - day, now + 30 * day))),
+            ("no-rrsig", None),
+        ] {
+            let port = spawn_mock_dns_cd_fn(move |_, qtype, cd| match qtype {
+                WireType::DS => MockReply::Answer(vec![ds_rdata(ds_for("z.test", &test_key()))]),
+                _ if !cd => MockReply::Rcode(ResponseCode::ServFail),
+                WireType::SOA => MockReply::Answer(vec![soa_rdata("z.test")]),
+                WireType::DNSKEY => {
+                    let mut rs = vec![record("z.test.", 300, dnskey_rdata(test_key()))];
+                    if let Some((from, to)) = window {
+                        let input = SigInput {
+                            type_covered: WireType::DNSKEY,
+                            algorithm: Algorithm::ED25519,
+                            num_labels: 2,
+                            original_ttl: 300,
+                            sig_expiration: SerialNumber::new(to),
+                            sig_inception: SerialNumber::new(from),
+                            key_tag: tag,
+                            signer_name: Name::from_ascii("z.test.").unwrap(),
+                        };
+                        rs.push(record(
+                            "z.test.",
+                            300,
+                            RData::DNSSEC(DNSSECRData::RRSIG(RRSIG::from_sig(input, vec![0; 64]))),
+                        ));
+                    }
+                    MockReply::Records(rs)
+                }
+                _ => MockReply::NoData,
+            })
+            .await;
+            let r = mock_checker(port).check("z.test").await.unwrap();
+            assert_eq!(r.status, "misconfigured", "{case}: {r:?}");
+            assert!(!r.chain_valid, "{case}");
+            assert!(!r.issues.is_empty(), "{case}");
+        }
+    }
+
+    /// One SERVFAIL the next server does not repeat is an upstream fault, not
+    /// a verdict: the healthy zone stays "signed".
+    #[tokio::test]
+    async fn a_passing_servfail_does_not_condemn_a_healthy_zone() {
+        use crate::dns::test_support::spawn_mock_dns_cd_fn;
+        let healthy = |servfails: bool| {
+            move |_: &str, qtype, cd: bool| match qtype {
+                WireType::DS => MockReply::Answer(vec![ds_rdata(ds_for("z.test", &test_key()))]),
+                _ if servfails && !cd => MockReply::Rcode(ResponseCode::ServFail),
+                WireType::SOA => MockReply::Answer(vec![soa_rdata("z.test")]),
+                WireType::DNSKEY => MockReply::Answer(vec![dnskey_rdata(test_key())]),
+                _ => MockReply::NoData,
+            }
+        };
+        let faulty = spawn_mock_dns_cd_fn(healthy(true)).await;
+        let sound = spawn_mock_dns_cd_fn(healthy(false)).await;
+        let r = two_servers(faulty, sound).check("z.test").await.unwrap();
+        assert_eq!(r.status, "signed", "{r:?}");
+        // Regression: a silent second server left the one SERVFAIL standing.
+        let silent = spawn_mock_dns_fn(|_, _| MockReply::NoReply).await;
+        let r = two_servers(faulty, silent).check("z.test").await.unwrap();
+        assert_eq!(r.status, "signed", "{r:?}");
+    }
+
+    /// A checker whose upstream is the server on port `a`, then the one on `b`.
+    fn two_servers(a: u16, b: u16) -> DnssecChecker {
+        let mut checker = mock_checker(a).with_timeout(Duration::from_millis(300));
+        for server in mock_checker(b).config.name_servers().to_vec() {
+            checker.config.add_name_server(server);
+        }
+        checker
+    }
+
+    /// A sound zone but for its DNSKEY query, which gets `dnskey` (`None`:
+    /// the key).
+    async fn zone_with_dnskey_reply(dnskey: Option<fn() -> MockReply>) -> u16 {
+        spawn_mock_dns_fn(move |_, qtype| match (qtype, dnskey) {
+            (WireType::DS, _) => MockReply::Answer(vec![ds_rdata(ds_for("z.test", &test_key()))]),
+            (WireType::SOA, _) => MockReply::Answer(vec![soa_rdata("z.test")]),
+            (WireType::DNSKEY, Some(reply)) => reply(),
+            (WireType::DNSKEY, None) => MockReply::Answer(vec![dnskey_rdata(test_key())]),
+            _ => MockReply::NoData,
+        })
+        .await
+    }
+
+    /// Regression: one server's SERVFAIL for the DNSKEY set, or a read no
+    /// server answered, made a healthy zone "misconfigured".
+    #[tokio::test]
+    async fn a_dnskey_read_needs_two_servers_or_an_answer_for_a_verdict() {
+        let servfail = || zone_with_dnskey_reply(Some(|| MockReply::Rcode(ResponseCode::ServFail)));
+        let sound = zone_with_dnskey_reply(None).await;
+        let r = two_servers(servfail().await, sound).check("z.test").await;
+        assert_eq!(r.unwrap().status, "signed");
+        let r = two_servers(servfail().await, servfail().await)
+            .check("z.test")
+            .await;
+        assert_eq!(r.unwrap().status, "misconfigured");
+        // REFUSED is that server's policy, whatever the next one says.
+        let refused = || zone_with_dnskey_reply(Some(|| MockReply::Rcode(ResponseCode::Refused)));
+        let r = two_servers(refused().await, sound).check("z.test").await;
+        assert_eq!(r.unwrap().status, "signed");
+        let r = two_servers(servfail().await, refused().await)
+            .check("z.test")
+            .await;
+        assert!(matches!(r, Err(SeerError::DnsError(_))), "{r:?}");
+        // Truncated over UDP with nothing listening on TCP, which Windows
+        // reports as a timeout rather than a refusal.
+        let cut = || zone_with_dnskey_reply(Some(|| MockReply::Truncated));
+        let r = two_servers(cut().await, cut().await).check("z.test").await;
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    /// Regression: only the DNSKEY set was asked for without CD, so a zone
+    /// whose other signatures lapsed (ZSK, offline KSK) read as "signed".
+    #[tokio::test]
+    async fn a_zone_whose_data_signatures_are_rejected_is_misconfigured() {
+        use crate::dns::test_support::spawn_mock_dns_cd_fn;
+        let port = spawn_mock_dns_cd_fn(|_, qtype, cd| match qtype {
+            WireType::DS => MockReply::Answer(vec![ds_rdata(ds_for("z.test", &test_key()))]),
+            WireType::DNSKEY => MockReply::Answer(vec![dnskey_rdata(test_key())]),
+            _ if !cd => MockReply::Rcode(ResponseCode::ServFail),
+            WireType::SOA => MockReply::Answer(vec![soa_rdata("z.test")]),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let r = mock_checker(port).check("z.test").await.unwrap();
+        assert_eq!(r.status, "misconfigured", "{r:?}");
     }
 }

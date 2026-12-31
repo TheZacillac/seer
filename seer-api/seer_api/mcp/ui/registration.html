@@ -63,7 +63,7 @@ function drawUnregistered(r) {
   const blocked = isObject(a.block);
   return [
     el("header", { class: "head" }, el("h1", {}, r.domain),
-      chip(blocked ? "Blocked" : a.available ? "Not registered" : "Unknown", blocked ? "warning" : a.available ? "success" : "muted")),
+      unregisteredChip(a)),
     el("p", { class: "summary" },
       blocked ? "The registry blocks this name: nobody holds it, and it cannot be registered."
         : a.available ? "Neither RDAP nor WHOIS has a record for this name." : "Neither registry answered with a record."),

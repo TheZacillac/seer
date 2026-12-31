@@ -71,16 +71,21 @@ impl<'a> From<&'a DomainInfo> for Registration<'a> {
     }
 }
 
+/// The name to look up: registries know the registrable domain, not a host
+/// below it.
+fn registered_name(domain: &str) -> &str {
+    crate::psl::registrable_domain(domain).unwrap_or(domain)
+}
+
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         let mut out = CheckOutput::default();
-        match ctx.auditor.lookup.lookup(ctx.domain).await {
-            Ok(LookupResult::Available { data, .. }) => {
-                match availability_outcome(ctx.domain, &data) {
-                    Ok(findings) => out.ran(CHECK, Category::Registration, findings),
-                    Err(reason) => out.incomplete(CHECK, Category::Registration, reason),
-                }
-            }
+        let domain = registered_name(ctx.domain);
+        match ctx.auditor.lookup.lookup(domain).await {
+            Ok(LookupResult::Available { data, .. }) => match availability_outcome(domain, &data) {
+                Ok(findings) => out.ran(CHECK, Category::Registration, findings),
+                Err(reason) => out.incomplete(CHECK, Category::Registration, reason),
+            },
             Ok(result) => {
                 let info = DomainInfo::from_lookup_result(&result);
                 let facts = Registration::from(&info);
@@ -91,7 +96,7 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
                         "the registry returned no expiry, status or age",
                     );
                 } else {
-                    out.ran(CHECK, Category::Registration, findings(ctx.domain, &facts));
+                    out.ran(CHECK, Category::Registration, findings(domain, &facts));
                 }
             }
             Err(e) => out.failed(CHECK, Category::Registration, &e),
@@ -227,6 +232,14 @@ pub(crate) fn findings(domain: &str, reg: &Registration<'_>) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a host was looked up as if it were registered itself.
+    #[test]
+    fn a_host_is_judged_on_its_registrable_domain() {
+        assert_eq!(registered_name("app.example.co.uk"), "example.co.uk");
+        assert_eq!(registered_name("example.com"), "example.com");
+        assert_eq!(registered_name("localhost"), "localhost");
+    }
 
     /// Regression: a lookup that answered with nothing graded A+.
     #[test]

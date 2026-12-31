@@ -90,16 +90,16 @@ pub struct RdapResponse {
     #[serde(default)]
     pub unicode_name: Option<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub status: Vec<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub events: Vec<RdapEvent>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub entities: Vec<RdapEntity>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub nameservers: Vec<RdapNameserver>,
 
     /// DNSSEC delegation data. RFC 9083 spells the member `secureDNS` (all
@@ -115,7 +115,7 @@ pub struct RdapResponse {
     )]
     pub secure_dns: Option<SecureDns>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 
     /// Lenient (see `lenient_vec`): a malformed remark is dropped.
@@ -195,7 +195,7 @@ pub struct RdapEntity {
     #[serde(default)]
     pub handle: Option<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub roles: Vec<String>,
 
     /// Lenient (see `lenient_vec`): a malformed identifier is dropped.
@@ -205,20 +205,20 @@ pub struct RdapEntity {
     #[serde(default)]
     pub vcard_array: Option<Value>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub entities: Vec<RdapEntity>,
 
     /// Lenient (see `lenient_vec`): a malformed remark is dropped.
     #[serde(default, deserialize_with = "lenient_vec")]
     pub remarks: Vec<RdapRemark>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub events: Vec<RdapEvent>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub status: Vec<String>,
 }
 
@@ -247,18 +247,15 @@ fn strip_tel_scheme(s: &str) -> &str {
     }
 }
 
-/// Collects the non-empty text of one structured jCard component, which is
+/// Collects the real text of one structured jCard component, which is
 /// either a string or (for multi-valued components such as a multi-line
 /// street) an array of strings.
 fn push_component_text(component: &Value, out: &mut Vec<String>) {
     match component {
-        Value::String(s) => out.extend(non_empty_text(s)),
-        Value::Array(items) => out.extend(
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(non_empty_text),
-        ),
+        Value::String(s) => out.extend(real_text(s)),
+        Value::Array(items) => {
+            out.extend(items.iter().filter_map(Value::as_str).filter_map(real_text));
+        }
         _ => {}
     }
 }
@@ -279,9 +276,9 @@ impl RdapEntity {
             .map(Vec::as_slice)
     }
 
-    /// The entity handle, unless it is blank.
-    fn non_empty_handle(&self) -> Option<String> {
-        self.handle.as_deref().and_then(non_empty_text)
+    /// The entity handle, unless it is blank or a placeholder.
+    fn real_handle(&self) -> Option<String> {
+        self.handle.as_deref().and_then(real_text)
     }
 
     /// Display name (`fn`). A redacted `fn` (empty or a placeholder) reads
@@ -302,7 +299,11 @@ impl RdapEntity {
 
     pub fn get_email(&self) -> Option<String> {
         self.vcard_props("email")
-            .find_map(|prop| prop[3].as_str().and_then(non_empty_text))
+            // `privacy@example.com` holds a placeholder word but is an address.
+            .find_map(|prop| {
+                let email = non_empty_text(prop[3].as_str()?)?;
+                (email.contains('@') || real_text(&email).is_some()).then_some(email)
+            })
     }
 
     /// Phone number, with any `tel:` URI scheme removed — the common
@@ -310,12 +311,12 @@ impl RdapEntity {
     /// bare number, same as the `text` form.
     pub fn get_phone(&self) -> Option<String> {
         self.vcard_props("tel").find_map(|prop| match &prop[3] {
-            Value::String(s) => non_empty_text(strip_tel_scheme(s)),
+            Value::String(s) => real_text(strip_tel_scheme(s)),
             // Sometimes phone is {"uri": "tel:+1234567890"}
             Value::Object(obj) => obj
                 .get("uri")
                 .and_then(Value::as_str)
-                .and_then(|uri| non_empty_text(strip_tel_scheme(uri))),
+                .and_then(|uri| real_text(strip_tel_scheme(uri))),
             _ => None,
         })
     }
@@ -341,7 +342,7 @@ impl RdapEntity {
                     .map(|label| {
                         label
                             .lines()
-                            .filter_map(non_empty_text)
+                            .filter_map(real_text)
                             .collect::<Vec<_>>()
                             .join(", ")
                     })
@@ -365,7 +366,7 @@ impl RdapEntity {
                 prop[1]
                     .get("cc")
                     .and_then(Value::as_str)
-                    .and_then(non_empty_text)
+                    .and_then(real_text)
             })
         })
     }
@@ -401,19 +402,19 @@ pub struct RdapNameserver {
     #[serde(default, deserialize_with = "lenient_ip_addresses")]
     pub ip_addresses: Option<IpAddresses>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub status: Vec<String>,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 }
 
 /// IPv4 and IPv6 addresses associated with a nameserver.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpAddresses {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub v4: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub v6: Vec<String>,
 }
 
@@ -524,7 +525,7 @@ pub struct RdapRemark {
     /// Lenient (see `lenient_lines`): a bare string is one line.
     #[serde(default, deserialize_with = "lenient_lines")]
     pub description: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 }
 
@@ -536,7 +537,7 @@ pub struct RdapNotice {
     /// Lenient (see `lenient_lines`): a bare string is one line.
     #[serde(default, deserialize_with = "lenient_lines")]
     pub description: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub links: Vec<RdapLink>,
 }
 
@@ -725,7 +726,7 @@ impl RdapResponse {
     /// Name (else handle) of the first entity holding `role`.
     fn entity_name(&self, role: &str) -> Option<String> {
         let entity = self.get_entity_by_role(role)?;
-        entity.get_name().or_else(|| entity.non_empty_handle())
+        entity.get_name().or_else(|| entity.real_handle())
     }
 
     pub fn get_registrant_organization(&self) -> Option<String> {
@@ -890,6 +891,59 @@ impl ContactInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_array_or_a_bad_element_keeps_the_rest_of_the_record() {
+        let body = r#"{"objectClassName":"domain","ldhName":"x.com",
+            "status":["active"],"links":null,"nameservers":null,
+            "events":[{"eventDate":"2020-01-01T00:00:00Z"},
+                      {"eventAction":"registration","eventDate":"2020-01-01T00:00:00Z"}],
+            "entities":[{"roles":null,"handle":"R1","status":null,"links":null,"events":null}]}"#;
+        let r: RdapResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(r.ldh_name.as_deref(), Some("x.com"));
+        assert_eq!(r.status, ["active"]);
+        assert!(r.links.is_empty() && r.nameservers.is_empty());
+        assert_eq!(
+            r.events.len(),
+            1,
+            "the event without eventAction is dropped"
+        );
+        assert_eq!(r.entities[0].handle.as_deref(), Some("R1"));
+        assert!(r.entities[0].roles.is_empty());
+
+        let r: RdapResponse = serde_json::from_str(r#"{"status":null}"#).unwrap();
+        assert!(r.status.is_empty());
+    }
+
+    /// Regression: only the name and organization dropped placeholders, so
+    /// "REDACTED FOR PRIVACY" was the registrant, phone and address.
+    #[test]
+    fn placeholders_are_absent_from_every_contact_field() {
+        let redacted = "REDACTED FOR PRIVACY";
+        let entity: RdapEntity = serde_json::from_value(serde_json::json!({
+            "handle": redacted,
+            "roles": ["registrant"],
+            "vcardArray": ["vcard", [
+                ["fn", {}, "text", redacted],
+                ["email", {}, "text", redacted],
+                ["tel", {}, "uri", format!("tel:{redacted}")],
+                ["adr", {"cc": "NL"}, "text",
+                 [redacted, redacted, [redacted], "Utrecht", redacted, redacted, redacted]]
+            ]]
+        }))
+        .unwrap();
+        assert_eq!(entity.real_handle(), None);
+        assert_eq!(entity.get_email(), None);
+        assert_eq!(entity.get_phone(), None);
+        assert_eq!(entity.get_address().as_deref(), Some("Utrecht"));
+        assert_eq!(entity.get_country().as_deref(), Some("NL"));
+
+        let real: RdapEntity = serde_json::from_value(serde_json::json!({
+            "vcardArray": ["vcard", [["email", {}, "text", "privacy@example.com"]]]
+        }))
+        .unwrap();
+        assert_eq!(real.get_email().as_deref(), Some("privacy@example.com"));
+    }
 
     #[test]
     fn has_info_suppresses_redacted_only_contacts() {

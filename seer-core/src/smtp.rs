@@ -54,6 +54,9 @@ use crate::validation::normalize_domain;
 const SMTP_PORT: u16 = 25;
 /// Mail hosts probed per domain, in preference order.
 const MAX_HOSTS: usize = 5;
+/// Longest wait for the TCP connection. Many networks silently drop port 25,
+/// and the whole audit then waited out the full probe timeout.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest reply line read (RFC 5321 allows 512 octets).
 const MAX_LINE: usize = 1024;
 /// Most lines read of one reply.
@@ -548,7 +551,7 @@ async fn converse(
     timeout: Duration,
     tlsa: &[TlsaRecord],
 ) -> SmtpHost {
-    let tcp = match connect_any(addrs, timeout, TcpStream::connect).await {
+    let tcp = match connect_any(addrs, timeout.min(CONNECT_TIMEOUT), TcpStream::connect).await {
         Ok(tcp) => tcp,
         Err(ConnectError::TimedOut) => {
             return unanswered(host, SmtpState::Unreachable, "connection timed out".into());

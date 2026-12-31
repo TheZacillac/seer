@@ -297,6 +297,17 @@ impl Auditor {
     /// names no check; every check failure is reported inside the
     /// [`AuditReport`] as an incomplete check.
     pub async fn audit(&self, input: &str, options: AuditOptions) -> Result<AuditReport> {
+        self.audit_inner(input, options, false).await
+    }
+
+    /// [`Self::audit`], with `below_domain` telling the checks that this is
+    /// an estate host under the domain rather than the domain itself.
+    pub(crate) async fn audit_inner(
+        &self,
+        input: &str,
+        options: AuditOptions,
+        below_domain: bool,
+    ) -> Result<AuditReport> {
         let domain = normalize_domain(input)?;
         let host = normalize_host(input)?;
         let skip: Vec<String> = self.skip.iter().chain(&options.skip).cloned().collect();
@@ -310,7 +321,8 @@ impl Auditor {
         };
         selection.validate(checks::CHECKS)?;
         let output = {
-            let ctx = checks::AuditContext::new(self, &domain, &host);
+            let mut ctx = checks::AuditContext::new(self, &domain, &host);
+            ctx.below_domain = below_domain;
             checks::run_specs(checks::CHECKS, &ctx, self.deadline, selection).await
         };
         Ok(AuditReport::assemble(

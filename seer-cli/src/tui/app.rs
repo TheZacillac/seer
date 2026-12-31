@@ -3592,6 +3592,20 @@ mod tests {
         }
     }
 
+    /// The Reverse lens asks about the domain itself, whose addresses
+    /// `query::run` resolves: one known address would hide the others.
+    #[test]
+    fn reverse_asks_about_the_domain_even_when_an_address_is_known() {
+        let mut app = app_on_lens(Some("example.com"), "reverse");
+        app.panes.dns.resolved_ip = Some("192.0.2.1".into());
+        for target in ["example.com", "198.51.100.7"] {
+            assert_eq!(
+                app.default_req(LensKey::Reverse, target),
+                Some(FetchReq::Reverse(target.into()))
+            );
+        }
+    }
+
     #[test]
     fn records_and_trace_keep_their_own_record_type() {
         let mut app = app_on_lens(Some("example.com"), "dns");

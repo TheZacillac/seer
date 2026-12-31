@@ -50,7 +50,7 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   publicly, set both `SEER_HOST=0.0.0.0` **and** `SEER_API_KEY=<token>`;
   the server refuses to start on a non-loopback host without an auth key.
   A server started some other way (`uvicorn seer_api.main:app --host
-  0.0.0.0`) is covered too: without `SEER_API_KEY`, every request that
+  0.0.0.0 --no-proxy-headers`) is covered too: without `SEER_API_KEY`, every request that
   arrives on a non-loopback interface gets a 503 telling the operator to
   set the key.
 - **No cross-origin browser access without a key.** With no
@@ -68,6 +68,15 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   `Origin`). List other names the API may be reached by in
   `SEER_ALLOWED_HOSTS` (`host:*` matches any port), or set `SEER_API_KEY`.
   `/mcp` follows `SEER_MCP_ALLOWED_HOSTS` instead when that is set.
+- **`X-Forwarded-For` counts only from `SEER_TRUSTED_PROXY_IPS`.** The app
+  reads it only when `SEER_TRUST_PROXY` is on and the socket peer is a
+  listed proxy. `seer-api` turns uvicorn's own proxy-header handling off
+  for this; **any other launch must too**, or uvicorn (and gunicorn's
+  `UvicornWorker`) rewrites the client address from the header for every
+  loopback peer before the app sees it, and a caller behind a same-host
+  proxy picks its own rate-limit identity. Pass `--no-proxy-headers` to
+  `uvicorn` and `--forwarded-allow-ips ''` to `gunicorn`, as every command
+  here does.
 - **API documentation endpoints are off.** Set `SEER_DOCS_ENABLED=true`
   to serve `/docs`, `/redoc`, and `/openapi.json`.
 - **Multi-worker deployments need a shared rate-limit store.** Set
@@ -79,7 +88,8 @@ Server runs on `http://127.0.0.1:8000` (loopback-only by default).
   `WEB_CONCURRENCY>1` (which `seer-api`, `uvicorn` and `gunicorn` all use as
   their worker count) or `UVICORN_WORKERS>1`. **A count given any other way
   is invisible to the app and is not caught**: `uvicorn seer_api.main:app
-  --workers 3`, `gunicorn -w 3 …`, `uvicorn.run(…, workers=3)`, or several
+  --no-proxy-headers --workers 3`, `gunicorn -w 3 -k
+  uvicorn.workers.UvicornWorker --forwarded-allow-ips '' seer_api.main:app`, `uvicorn.run(…, workers=3)`, or several
   replicas behind a load balancer. Each worker process cannot tell how many
   siblings it has, so for those deployments setting a shared store is up to
   you.
@@ -150,7 +160,9 @@ WHOIS server for the TLD, `429` rate limited (this API's own limit, or an
 upstream registry's), `502` an upstream (WHOIS, RDAP, DNS, HTTP, TLS)
 failure, `503` a deployment fault or a bulk request that found every bulk
 slot busy until `SEER_REQUEST_TIMEOUT` (nothing ran; retry later), `504` a
-timeout (including `SEER_REQUEST_TIMEOUT`), `500` anything else. A bulk
+timeout (including `SEER_REQUEST_TIMEOUT`), `500` anything else. Every
+429 carries `Retry-After` (the reset of the limit hit; `60` for an upstream
+registry's), and so does the busy-slot 503 (`1`), as in seer-server. A bulk
 stream that fails or outlives `SEER_REQUEST_TIMEOUT` ends with an `error`
 event.
 
@@ -295,7 +307,7 @@ Optional env vars:
 
 ### Available Tools
 
-All 35 tools, on both transports:
+All tools, on both transports:
 
 | Tool | Description |
 |------|-------------|
@@ -364,7 +376,7 @@ interactive cards instead of plain text:
 | `ui://seer/audit.html` | `seer_audit` | Overall and per-category grades on Seer's letter bands, findings filterable by category and severity (each with evidence, fix and id), **Ask about this**, **Run again**, and the checks that could not run |
 | `ui://seer/registration.html` | `seer_lookup`, `seer_info`, `seer_whois`, `seer_rdap_domain` | Registrar, a registered-to-expiry timeline with days left, status codes, DNSSEC, abuse contact and nameservers |
 | `ui://seer/posture.html` | `seer_posture` | A verdict tile for each of SPF, DMARC, MTA-STS, TLS-RPT, BIMI and DANE, the DMARC policy, SPF lookups against the limit of ten, mail servers and Seer's notes |
-| `ui://seer/certificate.html` | `seer_ssl` | Trust and name match, days left, warnings, TLS 1.0/1.1 and weak ciphers, the chain up to its root, covered names and CAA |
+| `ui://seer/certificate.html` | `seer_ssl` | Dates and name match, days left, warnings, TLS 1.0/1.1 and weak ciphers, the chain up to its root, covered names and CAA |
 | `ui://seer/status.html` | `seer_status` | HTTPS and HTTP status side by side (with where HTTPS ended up) and page title, days left on the certificate and the registration, and what the name resolves to |
 | `ui://seer/propagation.html` | `seer_propagation` | One tile per resolver, grouped by region and coloured by the answer it gave |
 | `ui://seer/trace.html` | `seer_dns_trace` | Each step from the root to the zone that answers |
@@ -407,7 +419,7 @@ Add to `claude_desktop_config.json`:
 
 ```bash
 # REST API with auto-reload (loopback only)
-uvicorn seer_api.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn seer_api.main:app --reload --no-proxy-headers --host 127.0.0.1 --port 8000
 
 # MCP server
 python -m seer_api.mcp.server

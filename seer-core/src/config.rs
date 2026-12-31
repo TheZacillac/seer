@@ -17,7 +17,7 @@ pub(crate) const MAX_CT_SECS: u64 = 120;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SeerConfig {
-    /// Default output format ("human", "json", "yaml")
+    /// Default output format ("human", "json", "yaml", "markdown")
     pub output_format: String,
     /// Default DNS nameserver spec. Accepts a bare IP/hostname with an
     /// optional port (UDP, e.g. `"8.8.8.8"`, `"dns.google"`,
@@ -245,7 +245,7 @@ impl Default for ServerConfig {
             cache_ttl_secs: 60,
             header_timeout_secs: 10,
             max_connections: 1024,
-            max_connections_per_client: 128,
+            max_connections_per_client: 32,
             write_timeout_secs: 30,
             metrics: false,
         }
@@ -321,16 +321,10 @@ impl SeerConfig {
             return Self::default();
         };
 
-        if !path.exists() {
-            return Self::default();
-        }
-
         match std::fs::read_to_string(&path) {
             Ok(content) => Self::parse_or_default(&content, &path),
-            Err(e) => {
-                debug!(?path, error = %e, "Could not read config, using defaults");
-                Self::default()
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => Self::warn_and_default("unreadable", &path, &e),
         }
     }
 
@@ -398,23 +392,25 @@ impl SeerConfig {
                 }
                 config.clamped()
             }
-            Err(e) => {
-                tracing::warn!(?path, error = %e, "Failed to parse config, using defaults");
-                // Config loads several times per process (startup + per-command
-                // and per-client construction); warn on stderr only once — the
-                // CLI always loads first at startup, so the warning also lands
-                // before the TUI enters its alternate screen.
-                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-                WARN_ONCE.call_once(|| {
-                    eprintln!(
-                        "Warning: ignoring malformed config file {} (using defaults):\n{}",
-                        path.display(),
-                        e
-                    );
-                });
-                Self::default()
-            }
+            Err(e) => Self::warn_and_default("malformed", path, &e),
         }
+    }
+
+    /// The defaults, after saying that the file at `path` was ignored.
+    fn warn_and_default(what: &str, path: &std::path::Path, e: &dyn std::fmt::Display) -> Self {
+        tracing::warn!(?path, error = %e, "Ignoring {what} config, using defaults");
+        // Config loads several times per process (startup + per-command
+        // and per-client construction); warn on stderr only once — the
+        // CLI always loads first at startup, so the warning also lands
+        // before the TUI enters its alternate screen.
+        static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+        WARN_ONCE.call_once(|| {
+            eprintln!(
+                "Warning: ignoring {what} config file {} (using defaults):\n{e}",
+                path.display(),
+            );
+        });
+        Self::default()
     }
 
     /// The dotted paths of keys and tables in `content` that no setting
@@ -457,10 +453,11 @@ impl SeerConfig {
     /// task and hangs; `bulk.concurrency = 10000` would spawn thousands of
     /// concurrent connections. Timeouts of `0` would error every network call
     /// immediately. The bounds are per-protocol (a config file can't bypass
-    /// them): concurrency 1–50; whois/rdap timeouts 1–300s; dns 1–60s;
-    /// http and CT 1–120s; audit 10–300s; server: key multiplier 1–100,
-    /// request timeout 1–120s, in-flight 2–1024 (1–64 per client), cache
-    /// TTL 0–3600s, header timeout 1–60s, connections 16–65536; log
+    /// them): concurrency 1–50; bulk rate limit 0–60000 ms; whois/rdap
+    /// timeouts 1–300s; dns 1–60s; http and CT 1–120s; audit 10–300s;
+    /// server: key multiplier 1–100, request timeout 1–120s, in-flight
+    /// 2–1024 (1–64 per client), cache TTL 0–3600s, header timeout 1–60s,
+    /// connections 16–65536 (1–65536 per client), write timeout 1–300s; log
     /// retention 1–365 days.
     fn clamped(mut self) -> Self {
         self.bulk.concurrency = self
@@ -689,7 +686,7 @@ cors_origins = ["https://example.com"]
             (high.header_timeout_secs, high.max_connections),
             (60, 65_536)
         );
-        assert_eq!(server.max_connections_per_client, 128);
+        assert_eq!(server.max_connections_per_client, 32);
         assert_eq!(server.write_timeout_secs, 30);
         let low = parse("max_connections_per_client = 0\nwrite_timeout_secs = 0");
         assert_eq!(

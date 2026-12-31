@@ -82,7 +82,7 @@ function chain(certs) {
 function caa(c) {
   if (!isObject(c)) return null;
   const match = { permitted: ["Issuer allowed by CAA", "success"], mismatch: ["Issuer not in CAA", "warning"], nopolicy: ["No CAA policy", "muted"] };
-  const [words, tone] = match[c.issuer_match] || (c.has_policy ? ["CAA published", "muted"] : ["No CAA policy", "muted"]);
+  const [words, tone] = match[c.issuer_match] || (c.has_policy ? ["CAA published", "muted"] : c.lookup_failed ? ["CAA lookup failed", "warning"] : ["No CAA policy", "muted"]);
   const issuers = (Array.isArray(c.records) ? c.records : []).filter((r) => r?.tag === "issue").map((r) => line(r.value));
   return fact("CAA", chip(words, tone), issuers.length ? el("span", { class: "dim" }, `  ${issuers.join(", ")}`) : null);
 }
@@ -98,7 +98,7 @@ function draw(p) {
     el("header", { class: "head" },
       el("h1", {}, line(p.domain)),
       el("div", { class: "pills" },
-        chip(p.is_valid ? "Trusted" : "Not trusted", p.is_valid ? "success" : "danger"),
+        chip(p.is_valid ? "In date" : "Out of date", p.is_valid ? "success" : "danger"),
         chip(p.hostname_verified ? "Name matches" : "Name mismatch", p.hostname_verified ? "success" : "danger"))),
     el("div", { class: `gauge ${tone}`, style: { marginTop: "12px" } },
       ring(days, lifetime(leaf), tone),

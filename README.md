@@ -31,7 +31,7 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 - **WHOIS** — registrant, registrar, and expiration data
 - **RDAP** — modern protocol for domains, IPs, and ASNs
 - **Domain Info** — merged RDAP + WHOIS in a flat structure
-- **Reverse DNS** — PTR lookups for IP addresses
+- **Reverse DNS** — PTR lookups for IP addresses, or for a domain's addresses
 - **TLD Info** — WHOIS server, RDAP endpoint, and registry
 - **Subdomain Enumeration** — CT logs, with live/dead + takeover-risk classification and baseline diffing
 - **Domain Availability** — check if a domain is registered, or blocked from
@@ -191,7 +191,7 @@ The screen has four sections: **1 Domain** (the target, typed in place), **2 Fun
 
 Subdomains, Takeover, Audit, Bulk and Follow query CT logs, probe hosts or live streams, so they run only when you press `↵` on them in Function (a failed lookup retries the same way), or use their `:` command where one exists, never just by moving onto them. Follow and Bulk take their inputs from Options (3), then start with `↵` in Function or Details. Removing a watched domain (`d`) and clearing history (`c`) ask for a second press.
 
-**Commands (`:`):** `lookup`, `whois`, `rdap <domain|ip|AS####>`, `dig [@server] <name> [type] [+trace]`, `ssl`, `status`, `headers`, `takeover`, `audit`, `reverse <ip>`, `tld <.tld>`, `compare <domain> <nsA> <nsB>`, `diff <a> <b>`, `set output <human|json|yaml|markdown>`, `theme <frappe|latte>`, `copy`, `q`.
+**Commands (`:`):** `lookup`, `whois`, `rdap <domain|ip|AS####>`, `dig [@server] <name> [type] [+trace]`, `ssl`, `status`, `headers`, `takeover`, `audit`, `reverse <ip|domain>`, `tld <.tld>`, `compare <domain> <nsA> <nsB>`, `diff <a> <b>`, `set output <human|json|yaml|markdown>`, `theme <frappe|latte>`, `copy`, `q`.
 
 The startup theme comes from `[tui] theme` in `~/.seer/config.toml` (`"frappe"` — the default — or `"latte"`; unknown names fall back to Frappé). Switch live with `:theme latte`.
 
@@ -273,6 +273,7 @@ seer svcb example.com             # HTTPS record: ALPN, HTTP/3 and ECH advertise
 
 # Reverse DNS
 seer reverse 8.8.8.8
+seer reverse example.com         # PTR of each address it resolves to
 
 # Discovery
 seer avail example.com
@@ -348,7 +349,7 @@ unchanged. `seer bulk` does not warn.
 
 `seer blocklist` asks ten DNS blocklists (Spamhaus SBL/XBL and DBL, SpamCop, Barracuda, PSBL, Mailspike, UCEPROTECT level 1, DroneBL, SURBL, URIBL) about the domain, its web addresses and the addresses of its first mail hosts. Several lists refuse queries that arrive through a large public resolver; a list that refused or failed is reported under `unavailable` and never counted as clean. `seer routing` shows the origin AS and announced prefix of each web, mail and nameserver address (from Team Cymru's DNS service) and whether RPKI finds that route `valid`, `invalid`, `not-found` (no ROA) or `unknown` (from RIPEstat).
 
-`seer abuse` joins the registrar's abuse contact (RDAP, else the WHOIS text) with the abuse contact of the network holding the web address, the first nameserver and the first mail host (the RIR's RDAP answer for each address). `seer parked` reads the nameservers, where the web address leads and the page wording; the verdict is a classification with its evidence listed, not proof. `seer stack` names providers from NS, MX and CNAME host names and falls back to the announcing network's name. `seer sweep` and `seer portfolio` make one registry lookup per name, five at a time; only a high-confidence "available" counts as available.
+`seer abuse` joins the registrar's abuse contact (RDAP, else the WHOIS text) with the abuse contact of the network holding the web address, the first nameserver and the first mail host (the RIR's RDAP answer for each address). An IP address works too, and gives its network's contact. `seer parked` reads the nameservers, where the web address leads and the page wording; the verdict is a classification with its evidence listed, not proof. `seer stack` names providers from NS, MX and CNAME host names and falls back to the announcing network's name. `seer sweep` and `seer portfolio` make one registry lookup per name, five at a time; only a high-confidence "available" counts as available.
 
 `seer evidence` captures registration, DNS, the served certificate and the HTTP response (headers, title and a SHA-256 of the body) and seals the bundle with a SHA-256 over its JSON. `--verify` shows the file is unchanged since Seer wrote it; it is not a third-party timestamp. `seer zone` asks one nameserver for every RRset in a zone file and lists the ones that are missing or different, plus structural problems in the file; it cannot see records the server has that the file lacks, and it does not compare TTLs or the SOA. `seer report` reads DMARC aggregate reports (XML) and SMTP TLS reports (JSON), plain or gzipped — extract zip attachments first — and ranks the sources failing DMARC. `seer posture` now lists each record an SPF record includes with its own DNS-lookup cost.
 
@@ -418,7 +419,9 @@ longer fails it, whatever its severity, and any new finding above Info does
 (`--fail-under` still applies when given). The report gains a `baseline`
 object listing the `new` and `resolved` findings. The file is small JSON
 keyed by finding id and host, meant to be committed beside the pipeline
-that reads it; `--record` rewrites it after reporting. Finding
+that reads it; `--record` rewrites it after reporting. A baseline recorded by
+seer 0.70 or older holds no ports, CVEs or nameservers, so it accepts new ones
+too; the report says when that applies, and `--record` fixes it. Finding
 ids (`<category>.<check>.<condition>`) are stable, so they are safe to match
 on in scripts. The overall deadline is `timeouts.audit_secs` (see
 [Timeouts](#timeouts)).
@@ -532,9 +535,11 @@ addition to the normal output. SARIF has one rule per finding id and one
 result per finding (Critical and High are `error`, Medium `warning`, Low
 and Info `note`), with the host as its location. JUnit has one suite per
 category: each check is a test (skipped when it was incomplete or did not
-apply) and each finding is a test that fails when it is above Info. With
-`--baseline`, accepted findings are `unchanged` in SARIF and pass in JUnit,
-so both files agree with the exit code.
+apply) and each finding is a test that fails when it is above Info; a last
+`gate` suite has one test that fails, with the reason, whenever the gate
+does (a grade below `--fail-under`, an ungraded audit). With `--baseline`,
+accepted findings are `unchanged` in SARIF and pass in JUnit, so both files
+agree with the exit code.
 
 #### GitHub Action
 
@@ -558,8 +563,11 @@ steps:
 
 Other inputs: `no-third-party`, `sarif-file`, `upload-sarif`, `version`
 (the Seer release to install: a tag, or `latest`). Used at a release tag, the
-action installs that same release. Used at a branch or a commit it installs
-the latest one, so set `version` as well when you pin a commit. Outputs: `sarif-file`, `passed`.
+action installs that same release. Used at a commit (or a branch) it installs
+the release named in that commit's `Cargo.toml`, or the latest one when that
+release has not been published yet. It calls the binary by its full path, and
+puts it on `PATH` for later steps, on Linux, macOS and Windows runners.
+Outputs: `sarif-file`, `passed`.
 It needs a Seer release that has `seer audit --sarif`.
 
 ### DNS Queries
@@ -1002,10 +1010,13 @@ makes a good one) of printable ASCII; any other key stops the server. A client t
 ten wrong keys in a minute gets a 429 until the minute ends. A connection
 that does not send a complete request within `header_timeout_secs` is
 closed, and so is one that leaves a response unread for
-`write_timeout_secs`. At most `max_connections` are open at once, and
+`write_timeout_secs`. A request head over 32 KiB gets a 431. At most `max_connections` are open at once, and
 `max_connections_per_client` from one address (an IPv6 client is its /64);
 connections from `trusted_proxies` and from this machine are not counted
-per client.
+per client. These caps make a connection flood cost more addresses, not
+stop it: a listener exposed straight to the internet (above all over IPv6,
+where one allocation holds many /64s) belongs behind a proxy that limits
+connections.
 
 Configure it in `~/.seer/config.toml`:
 
@@ -1023,7 +1034,7 @@ cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
 write_timeout_secs = 30                  # close a connection that reads none of a response for this long (1-300)
 max_connections = 1024                   # connections open at once (16-65536)
-max_connections_per_client = 128         # ... per client address (1-65536)
+max_connections_per_client = 32          # ... per client address (1-65536)
 metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
 ```
 
@@ -1111,16 +1122,13 @@ curl -fsSL https://raw.githubusercontent.com/TheZacillac/seer/main/.claude/skill
 
 ## 🌏 Global DNS Propagation Servers
 
-Propagation checks query **30 nameservers** across **6 regions**:
+Propagation checks query **20 public resolvers** in **3 regions** (where the operator is based; most answer from the site nearest you):
 
 | Region | Servers |
 |--------|---------|
-| 🇺🇸 **North America** | Google `8.8.8.8` · Cloudflare `1.1.1.1` · OpenDNS · Quad9 · Level3 |
-| 🇪🇺 **Europe** | DNS.Watch · Mullvad · dns0.eu · Yandex · UncensoredDNS |
-| 🌏 **Asia Pacific** | AliDNS · 114DNS · Tencent DNSPod · TWNIC · HiNet |
-| 🌎 **Latin America** | Claro Brasil · Telefonica Brasil · Antel Uruguay · Telmex · CenturyLink |
-| 🌍 **Africa** | Liquid Telecom · SEACOM · Safaricom · MTN South Africa · Telecom Egypt |
-| 🌐 **Middle East** | Etisalat UAE · STC Saudi · Bezeq Israel · Turk Telekom · Ooredoo Qatar |
+| 🇺🇸 **North America** | Google `8.8.8.8` · Cloudflare `1.1.1.1` · OpenDNS · Level3 · Hurricane Electric · UltraDNS · Control D |
+| 🇪🇺 **Europe** | Quad9 `9.9.9.10` · DNS4EU · AdGuard · DNS.SB · CZ.NIC ODVR · Yandex |
+| 🌏 **Asia Pacific** | 114DNS · DNSPod · Volcengine · 360 DNS · HiNet · KT · LG U+ |
 
 ---
 
@@ -1151,7 +1159,7 @@ Propagation checks query **30 nameservers** across **6 regions**:
 | `SEER_DISPATCH_THREADS` | Max threads in the pool running blocking core calls (REST + `/mcp`); at least `3` | `50` |
 | `SEER_MAX_CONCURRENT_BULK` | Max in-flight bulk jobs per worker process, shared by every `/bulk` and `/bulk/stream` route and the MCP `seer_bulk_*` tools; clamped to `SEER_DISPATCH_THREADS` − 2 so single-domain requests always keep a thread. `SEER_MAX_CONCURRENT_STREAMS` (its old, streams-only name) is still read when this is unset | `8` |
 | `SEER_MAX_CONCURRENT_STREAMS` | Former name of `SEER_MAX_CONCURRENT_BULK`; still read when that is unset | — |
-| `SEER_TRUST_PROXY` | Trust `X-Forwarded-For` from `SEER_TRUSTED_PROXY_IPS` | `false` |
+| `SEER_TRUST_PROXY` | Trust `X-Forwarded-For` from `SEER_TRUSTED_PROXY_IPS`. Started other than as `seer-api`, pass `--no-proxy-headers` (uvicorn) or `--forwarded-allow-ips ''` (gunicorn), or the server rewrites the client address from the header before seer-api sees it | `false` |
 | `SEER_TRUSTED_PROXY_IPS` | Comma-separated IPs allowed to set `X-Forwarded-For` (compared in canonical form: `::ffff:10.0.0.1` is `10.0.0.1`) | — |
 | `SEER_MCP_ALLOWED_HOSTS` | Comma-separated `Host:` values for the MCP `/mcp` endpoint — setting this turns on DNS-rebinding protection | — |
 | `SEER_MCP_ALLOWED_ORIGINS` | Comma-separated `Origin:` values for the MCP `/mcp` endpoint (browser hosts) | — |
@@ -1175,8 +1183,9 @@ delivery, `audit = true` to audit every watched domain, `certs = true` to
 watch certificate issuance), an `[audit]` table (`skip`, `with`, `third_party`), a
 `[tui]` table (`theme = "frappe"` or `"latte"`), a `[repl]` table
 (`banner = "full"`, `"compact"` or `"off"`) and a `[logging]` table (below).
-Applies to the CLI and REPL; the TUI reads the output format, theme and
-`[logging]`.
+Applies to the CLI, REPL and TUI, except that the TUI always shows human
+output (it ignores `output_format`); `[tui]` and `[repl]` apply to their own
+interface.
 
 ### Logging
 

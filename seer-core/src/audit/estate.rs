@@ -6,8 +6,11 @@
 //! what a dangling record looks like),
 //! and audits each of those for what is theirs alone: the `web`, `tls` and
 //! `takeover` categories (registration, mail and DNS belong to the domain
-//! and are graded once, on it). [`EstateReport`] rolls the results up: the
-//! worst grade, each finding with the hosts that have it, and one gate.
+//! and are graded once, on it). Opt-in checks never run on a host, from
+//! `--with` or `[audit] with`, and a host that refuses HTTPS (a mail or VPN
+//! host named in CT) has `web.headers` not applicable rather than a High.
+//! [`EstateReport`] rolls the results up: the worst grade, each finding
+//! with the hosts that have it, and one gate.
 //!
 //! The number of hosts audited is capped ([`EstateOptions::limit`]); a
 //! capped or cut-short enumeration is said in the report, never hidden.
@@ -173,9 +176,7 @@ impl Auditor {
         }
         if hosts_live > limit {
             truncated = true;
-            notes.push(format!(
-                "{hosts_live} live hosts; the first {limit} were audited (raise the limit to cover more)."
-            ));
+            notes.push(cap_note(hosts_live, limit));
         }
         let host_options = host_options(&options.audit);
         let audited: Vec<(String, Result<super::AuditReport>)> =
@@ -185,8 +186,9 @@ impl Auditor {
                     if dangling {
                         options.only = vec!["takeover".to_string()];
                     }
+                    let below_domain = !is_own_www(&host, &domain);
                     async move {
-                        let outcome = self.audit(&host, options).await;
+                        let outcome = self.audit_inner(&host, options, below_domain).await;
                         (host, outcome)
                     }
                 })
@@ -224,12 +226,30 @@ impl Auditor {
     }
 }
 
-/// The options each host's audit runs with. The CT issuer check reads the
-/// whole domain's certificates, so the domain's own audit covers it once:
-/// it is skipped, since `[audit] with` in the config would turn it back on.
+/// The note for an estate with more live hosts than `limit`, which can be
+/// raised only below [`ESTATE_MAX_LIMIT`].
+fn cap_note(hosts_live: usize, limit: usize) -> String {
+    let advice = if limit < ESTATE_MAX_LIMIT {
+        "raise the limit to cover more"
+    } else {
+        "the most one estate audit covers"
+    };
+    format!("{hosts_live} live hosts; the first {limit} were audited ({advice}).")
+}
+
+/// The options each host's audit runs with. Opt-in checks are skipped by
+/// name: `[audit] with` in the config would otherwise turn them back on
+/// for every host (active probes included), and `--with` never reaches
+/// hosts either. The CT issuer check reads the whole domain's
+/// certificates, so the domain's own audit covers it once.
 fn host_options(audit: &AuditOptions) -> AuditOptions {
     let mut skip = audit.skip.clone();
-    skip.push(super::checks::ct::CHECK.to_string());
+    skip.extend(
+        super::checks::CHECKS
+            .iter()
+            .filter(|s| s.opt_in)
+            .flat_map(|s| s.checks.iter().map(|(c, _)| c.to_string())),
+    );
     AuditOptions {
         only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
         skip,
@@ -336,6 +356,12 @@ fn roll_up(
     }
 }
 
+/// The site's own `www`, which owes an HTTPS listener as the domain does; a
+/// mail or VPN host below it does not.
+fn is_own_www(host: &str, domain: &str) -> bool {
+    host.strip_prefix("www.") == Some(domain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +370,13 @@ mod tests {
     use hickory_resolver::proto::op::ResponseCode;
     use hickory_resolver::proto::rr::rdata::{A, AAAA, CNAME};
     use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
+
+    /// Regression: the note said to raise a limit already at its maximum.
+    #[test]
+    fn the_cap_note_advises_a_higher_limit_only_when_there_is_one() {
+        assert!(cap_note(30, 25).contains("raise the limit"));
+        assert!(!cap_note(300, ESTATE_MAX_LIMIT).contains("raise the limit"));
+    }
 
     /// Regression: a subdomain whose CNAME target is gone has no address, so
     /// it was dropped as dead before the takeover check could see it, and a
@@ -402,6 +435,15 @@ mod tests {
         let dns = mock_dns_resolver_default(port);
         assert_eq!(liveness(&dns, "live.example.com").await, Liveness::Resolves);
         assert_eq!(cname_queries.load(Ordering::SeqCst), 0);
+    }
+
+    /// Regression: `www` was excused from serving HTTPS like a mail host.
+    #[test]
+    fn only_the_sites_own_www_owes_https() {
+        assert!(is_own_www("www.example.com", "example.com"));
+        for host in ["mail.example.com", "www.shop.example.com", "example.com"] {
+            assert!(!is_own_www(host, "example.com"), "{host}");
+        }
     }
 
     fn summary(host: &str, grade: Option<Letter>, findings: &[(&str, Severity)]) -> AuditSummary {
@@ -470,14 +512,20 @@ mod tests {
         assert_eq!((report.hosts_found, report.hosts_live), (9, 3));
     }
 
-    /// Regression: a config `[audit] with = ["tls.ct-issuers"]` was chained
-    /// back into every host's audit, one crt.sh query per host.
+    /// Regression: a config `[audit] with` (`tls.ct-issuers`, then
+    /// `dns.guess`, `web.ports`, …) was chained back into every host's
+    /// audit, active probes included, dangling hosts too.
     #[test]
-    fn host_audits_never_run_the_ct_issuer_check() {
-        use crate::audit::checks::{ct, Selection};
-        use crate::audit::Category;
+    fn host_audits_never_run_an_opt_in_check() {
+        use crate::audit::checks::{Selection, CHECKS};
         let mut options = host_options(&AuditOptions::default());
-        let config_with = vec![ct::CHECK.to_string()];
+        let opt_ins: Vec<_> = CHECKS
+            .iter()
+            .filter(|s| s.opt_in)
+            .flat_map(|s| s.checks.iter().map(move |c| (s, c)))
+            .collect();
+        assert!(opt_ins.len() > 1);
+        let config_with: Vec<String> = opt_ins.iter().map(|(_, (c, _))| c.to_string()).collect();
         for only in [options.only.clone(), vec!["takeover".to_string()]] {
             options.only = only;
             let selection = Selection {
@@ -485,9 +533,11 @@ mod tests {
                 skip: &options.skip,
                 with: &config_with,
                 third_party: true,
-                allow_active: false,
+                allow_active: true,
             };
-            assert!(!selection.includes(&ct::SPEC, ct::CHECK, Category::Tls));
+            for (spec, (check, category)) in &opt_ins {
+                assert!(!selection.includes(spec, check, *category), "{check}");
+            }
         }
     }
 

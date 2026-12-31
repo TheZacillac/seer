@@ -24,6 +24,13 @@ use crate::validation::normalize_host;
 /// Balances responsiveness with allowing slow servers to respond.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Budget for the plain-HTTP side probe, capped below the HTTP timeout. It
+/// is a side signal whose failure is simply left out, and `check` waits for
+/// every sub-check: a port 80 that drops packets on an HTTPS-only host must
+/// not hold each check for the full HTTP timeout. A fixed bound, not a
+/// tunable; a port 80 slower than this reads as no answer.
+const PLAIN_HTTP_BUDGET: Duration = Duration::from_secs(3);
+
 static_regex! {
     /// Pre-compiled regex for extracting HTML title.
     TITLE_REGEX = r"(?i)<title[^>]*>([^<]+)</title>";
@@ -89,7 +96,8 @@ impl StatusClient {
 
         let mut response = StatusResponse::new(domain.clone());
 
-        // Fetch HTTP status, SSL cert info, domain expiration, DNS
+        // Fetch HTTPS status, plain HTTP (under its own short budget, see
+        // `PLAIN_HTTP_BUDGET`), SSL cert info, domain expiration, DNS
         // resolution, and CAA policy concurrently. HTTP and SSL checks
         // include SSRF protection internally; CAA never fails the request
         // (a resolver error yields an empty policy).
@@ -98,7 +106,7 @@ impl StatusClient {
         // (the registration lookup alone is 45 KB), and a future's bytes
         // are carried by every caller up the stack: a debug build
         // overflowed a 2 MiB Tokio worker stack and aborted the process.
-        // On the heap they cost this future five pointers. `boxed()` also
+        // On the heap they cost this future six pointers. `boxed()` also
         // erases each type, so a caller's `Send` proof stops here.
         let (http_result, plain_result, cert_result, expiry_result, dns_result, caa_policy) = tokio::join!(
             self.fetch_http_info(&domain).boxed(),
@@ -159,6 +167,26 @@ impl StatusClient {
         Ok(response)
     }
 
+    /// The certificate and DNS sub-checks of [`check`](Self::check) alone,
+    /// for `diff`: it shows nothing else of a status, and does its own
+    /// registration lookup. `domain` must already be normalized.
+    pub(crate) async fn check_certificate_and_dns(&self, domain: &str) -> StatusResponse {
+        let mut response = StatusResponse::new(domain.to_string());
+        let (cert_result, dns_result) = tokio::join!(
+            self.fetch_certificate_info(domain).boxed(),
+            self.fetch_dns_resolution(domain).boxed(),
+        );
+        match cert_result {
+            Ok((cert_info, _)) => response.certificate = Some(cert_info),
+            Err(e) => response.errors.push(sub_check_error("ssl", &e)),
+        }
+        match dns_result {
+            Ok(dns) => response.dns_resolution = Some(dns),
+            Err(e) => response.errors.push(sub_check_error("dns", &e)),
+        }
+        response
+    }
+
     /// Fetches the HTTP status code and page title of `https://{domain}/`.
     ///
     /// Goes through [`GuardedFetcher`], the SSRF-guarded GET shared with
@@ -184,10 +212,11 @@ impl StatusClient {
     /// Fetches what `http://{domain}/` answers, without following a
     /// redirect (see [`plain_http_info`]).
     async fn fetch_plain_http(&self, domain: &str) -> Result<PlainHttp> {
-        let fetcher = GuardedFetcher::new()
-            .with_timeout(self.timeout)
-            .without_redirects();
-        plain_http_info(&fetcher, &format!("http://{domain}/")).await
+        plain_http_info(
+            &plain_http_fetcher(self.timeout),
+            &format!("http://{domain}/"),
+        )
+        .await
     }
 
     /// Fetches the leaf certificate's details via the inspection handshake
@@ -393,6 +422,14 @@ async fn http_info(fetcher: &GuardedFetcher, url: &str) -> Result<HttpsInfo> {
     })
 }
 
+/// The fetcher for the plain-HTTP side probe: no redirects, and at most
+/// [`PLAIN_HTTP_BUDGET`] of the HTTP timeout.
+fn plain_http_fetcher(timeout: Duration) -> GuardedFetcher {
+    GuardedFetcher::new()
+        .with_timeout(timeout.min(PLAIN_HTTP_BUDGET))
+        .without_redirects()
+}
+
 /// GETs `url` with `fetcher` (built without redirects) and reports the
 /// status, with the `Location` of a redirect. The body is never read. Not
 /// following the redirect keeps the status the domain's own: where it
@@ -404,8 +441,12 @@ async fn plain_http_info(fetcher: &GuardedFetcher, url: &str) -> Result<PlainHtt
         .is_redirection()
         .then(|| response.headers().get(reqwest::header::LOCATION))
         .flatten()
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|v| {
+            String::from_utf8_lossy(v.as_bytes())
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+        })
         .filter(|v| !v.is_empty());
     Ok(PlainHttp {
         status: status.as_u16(),
@@ -551,7 +592,7 @@ mod tests {
 
     #[test]
     fn the_check_future_stays_small() {
-        // `check` runs five sub-checks at once. Held inline, their futures
+        // `check` runs six sub-checks at once. Held inline, their futures
         // made this one 65 KB, and every caller up the stack carried those
         // bytes too: on a 2 MiB Tokio worker thread a debug build overflowed
         // its stack and aborted the process (seer-server's `/status`). Each
@@ -613,6 +654,33 @@ mod tests {
             .await
             .unwrap();
         assert!(!dns.resolves);
+    }
+
+    /// Regression: `diff` ran the whole status check per side, so each side
+    /// also cost a second registration lookup, two HTTP requests and the CAA
+    /// walk. The literal is refused by the SSRF guard: nothing connects.
+    #[tokio::test]
+    async fn the_diff_check_asks_only_for_the_certificate_and_dns() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use hickory_resolver::proto::rr::RecordType as WireType;
+        use std::sync::{Arc, Mutex};
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        let port = spawn_mock_dns_fn(move |_, qtype| {
+            log.lock().unwrap().push(qtype);
+            MockReply::NxDomain
+        })
+        .await;
+        let client = StatusClient {
+            dns_resolver: mock_dns_resolver_default(port),
+            ..StatusClient::new()
+        };
+        let status = client.check_certificate_and_dns("127.0.0.1").await;
+        let failed: Vec<&str> = status.errors.iter().map(|e| e.check.as_str()).collect();
+        assert_eq!(failed, ["ssl"]);
+        assert!(status.dns_resolution.is_some_and(|d| !d.resolves));
+        assert!(!asked.lock().unwrap().contains(&WireType::CAA));
     }
 
     /// The hostname verdict comes from the rule shared with `ssl.rs`
@@ -700,6 +768,10 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
+        Mock::given(path("/utf8"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/café"))
+            .mount(&server)
+            .await;
 
         let fetcher = GuardedFetcher::new()
             .allowing_private_hosts()
@@ -720,6 +792,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((info.status, info.location), (200, None));
+
+        // Raw UTF-8 bytes in `Location` are kept, not dropped.
+        let info = plain_http_info(&fetcher, &format!("{}/utf8", server.uri()))
+            .await
+            .unwrap();
+        assert_eq!(info.location.as_deref(), Some("/café"));
+    }
+
+    /// Regression: an HTTPS-only host whose port 80 drops packets held
+    /// every `status` for the whole HTTP timeout; plain HTTP has its own
+    /// short budget.
+    #[tokio::test]
+    async fn plain_http_gives_up_after_its_own_budget() {
+        // Accepts the connection, never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _held = listener.accept().await;
+            std::future::pending::<()>().await;
+        });
+        let fetcher = plain_http_fetcher(Duration::from_secs(30)).allowing_private_hosts();
+        let started = std::time::Instant::now();
+        let result = plain_http_info(&fetcher, &format!("http://{addr}/")).await;
+        assert!(result.is_err());
+        assert!(
+            started.elapsed() < PLAIN_HTTP_BUDGET + Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     /// Regression: a 2xx HTML page whose body stalled failed the whole

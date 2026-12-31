@@ -31,6 +31,7 @@ import contextlib
 import functools
 import logging
 import os
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -55,6 +56,20 @@ _DISPATCH_THREADS = env_int("SEER_DISPATCH_THREADS", 50, min_value=3)
 _DISPATCH_EXECUTOR = ThreadPoolExecutor(
     max_workers=_DISPATCH_THREADS, thread_name_prefix="seer-dispatch"
 )
+
+def stop_dispatch(wait: float) -> bool:
+    """Stop the dispatch pool taking work and give its threads ``wait``
+    seconds to end. False when a job is still running: it cannot be
+    cancelled, and interpreter exit would join its thread."""
+    _DISPATCH_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    end = time.monotonic() + wait
+    for thread in threading.enumerate():
+        if thread.name.startswith("seer-dispatch"):
+            thread.join(max(0.0, end - time.monotonic()))
+            if thread.is_alive():
+                return False
+    return True
+
 
 # Optional per-request deadline (seconds); 0 disables it. When set, a single
 # stuck upstream (WHOIS/RDAP) returns a prompt 504 to the client instead of

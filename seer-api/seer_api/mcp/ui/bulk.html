@@ -60,7 +60,7 @@ const text = (label, get) => ({ label, value: (d) => line(get(d)) });
 
 const REGISTRATION = [
   { label: "Registrar", value: (d) => (registration(d)?.unregistered ? "" : line(registration(d)?.registrar)),
-    cell: (d) => (registration(d)?.unregistered ? chip("Not registered", "success") : line(registration(d)?.registrar)) },
+    cell: (d) => { const r = registration(d); return r?.unregistered ? unregisteredChip(r.unregistered) : line(r?.registrar); } },
   days("Days left", (d) => { const e = registration(d)?.expires; return e ? daysUntil(e) : null; }),
   { label: "Expires", value: (d) => Date.parse(String(registration(d)?.expires ?? "")) || null,
     cell: (d) => day(registration(d)?.expires) || "–" },
@@ -70,14 +70,16 @@ const REGISTRATION = [
 const COLUMNS = {
   status: [
     { label: "HTTP", num: true, value: (d) => d.http_status ?? null,
-      cell: (d) => (typeof d.http_status === "number" ? el("span", { class: `tone ${d.http_status < 400 ? "success" : "danger"}` }, String(d.http_status)) : chip("Down", "danger")) },
+      cell: (d) => (typeof d.http_status === "number" ? el("span", { class: `tone ${httpTone(d.http_status)}` }, String(d.http_status))
+        : typeof d.plain_http?.status === "number" ? chip("HTTPS failed", "warning", `HTTP: ${d.plain_http.status}`)
+        : chip("Down", "danger")) },
     days("Cert days", (d) => d.certificate?.days_until_expiry),
     days("Domain days", (d) => d.domain_expiration?.days_until_expiry),
     yes("Resolves", (d) => d.dns_resolution?.resolves),
     text("Title", (d) => d.title),
   ],
   ssl: [
-    yes("Trusted", (d) => d.is_valid),
+    yes("In date", (d) => d.is_valid),
     days("Days left", (d) => d.days_until_expiry),
     text("Issuer", (d) => { const i = Array.isArray(d.chain) ? d.chain[0]?.issuer : ""; const cn = /CN=([^,]+)/.exec(line(i)); return cn ? cn[1] : i; }),
     text("Protocol", (d) => d.protocol_version),

@@ -18,8 +18,9 @@
 //!
 //! [`serve`] is the whole server: bind, route, and run until SIGTERM or
 //! Ctrl-C, letting in-flight requests finish. It accepts connections
-//! itself (`run`) so each one has a header timeout and a write timeout
-//! ([`connection`]), and their number a cap, in all and per client.
+//! itself (`run`) so each one has a header timeout, a write timeout
+//! ([`connection`]) and a request-head size cap, and their number a cap,
+//! in all and per client.
 
 pub mod app;
 pub mod cache;
@@ -120,6 +121,13 @@ const SHUTDOWN_MARGIN: Duration = Duration::from_secs(5);
 /// connection (out of file descriptors, say), so it does not spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 
+/// The largest request head a connection may send, and the most it may
+/// buffer (pipelined input too). Every route is a short GET; past this
+/// hyper answers 431. 32 KiB
+/// is nginx's default for large headers, and bounds 1024 connections to
+/// about 32 MB, where hyper's default (about 408 KiB) allowed about 418 MB.
+const MAX_HEAD_BYTES: usize = 32 * 1024;
+
 /// The listener's own limits, apart from anything a request does.
 struct Listening {
     /// How long a connection may take to send a complete request header.
@@ -177,7 +185,10 @@ async fn run(
         let mut builder = http1::Builder::new();
         builder
             .timer(TokioTimer::new())
-            .header_read_timeout(listening.header_timeout);
+            .header_read_timeout(listening.header_timeout)
+            .max_buf_size(MAX_HEAD_BYTES)
+            // The buffer cap is checked between reads; this one on the parsed head.
+            .max_header_size(MAX_HEAD_BYTES);
         let stream = WriteTimeout::new(stream, listening.write_timeout);
         let watcher = graceful.watcher();
         tokio::spawn(async move {
@@ -376,6 +387,32 @@ mod tests {
             read_to_close(&mut stalled, WITHIN).await.is_some(),
             "the stalled connection was left open"
         );
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_head_past_the_cap_is_refused() {
+        let (address, stop, server) = start(|_| ()).await;
+        let send = |pad: usize| async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let head = format!(
+                "GET /health HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\nConnection: close\r\n\r\n",
+                "a".repeat(pad)
+            );
+            // The server may stop reading (and close) once the head is too big.
+            let _ = stream.write_all(head.as_bytes()).await;
+            let mut reply = vec![0; 64];
+            let n = timeout(WITHIN, stream.read(&mut reply))
+                .await
+                .unwrap()
+                .unwrap_or(0);
+            String::from_utf8_lossy(&reply[..n]).into_owned()
+        };
+        let normal = send(20 * 1024).await;
+        assert!(normal.starts_with("HTTP/1.1 200"), "{normal}");
+        let huge = send(MAX_HEAD_BYTES + 1024).await;
+        assert!(huge.starts_with("HTTP/1.1 431"), "{huge}");
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }

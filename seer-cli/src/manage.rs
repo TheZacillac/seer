@@ -535,6 +535,26 @@ fn logs_status(
     )
 }
 
+/// Where `logs export` writes, and whether the user named it (an explicit
+/// path may be replaced; the default name never overwrites). A leading `~`
+/// is expanded: the REPL passes `-o ~/r.json` as typed, with no shell to
+/// expand it.
+fn export_path(
+    output: Option<std::path::PathBuf>,
+    now: jiff::Timestamp,
+) -> (std::path::PathBuf, bool) {
+    match output {
+        Some(path) => match path.to_str() {
+            Some(s) => (crate::utils::expand_tilde(s).into(), true),
+            None => (path, true),
+        },
+        None => (
+            format!("seer-logs-{}.json", now.strftime("%Y%m%d-%H%M%S")).into(),
+            false,
+        ),
+    }
+}
+
 fn logs_export(
     settings: &seer_core::logging::FileLogSettings,
     since: Option<String>,
@@ -580,14 +600,7 @@ fn logs_export(
         return Ok(None);
     }
 
-    // An explicit path may be replaced; the default name never overwrites.
-    let (path, explicit) = match output {
-        Some(path) => (path, true),
-        None => (
-            std::path::PathBuf::from(format!("seer-logs-{}.json", now.strftime("%Y%m%d-%H%M%S"))),
-            false,
-        ),
-    };
+    let (path, explicit) = export_path(output, now);
     let mut open = std::fs::OpenOptions::new();
     open.write(true);
     if explicit {
@@ -858,5 +871,20 @@ mod tests {
             "YAML, not JSON: {yaml}"
         );
         assert!(yaml.contains("output_format"), "{yaml}");
+    }
+
+    /// Regression: REPL `logs export -o ~/r.json` failed with "No such file
+    /// or directory" — the `~` was used as typed.
+    #[test]
+    fn logs_export_expands_a_leading_tilde() {
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let (path, explicit) = export_path(Some("~/r.json".into()), now);
+        assert!(explicit);
+        if let Some(home) = std::env::home_dir() {
+            assert_eq!(path, home.join("r.json"));
+        }
+        let (path, explicit) = export_path(None, now);
+        assert!(!explicit);
+        assert_eq!(path, std::path::Path::new("seer-logs-19700101-000000.json"));
     }
 }

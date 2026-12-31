@@ -13,8 +13,15 @@
 //! fresh random sibling (`seer-probe-<hex>`, the label `seer dig` uses), so a
 //! `*.dev.example.com` wildcard is caught as well as one at the apex, and a
 //! zone cannot special-case a fixed probe name.
+//!
+//! The whole pass — wildcard probes and names together — runs under one
+//! deadline of `CLASSIFY_BUDGET_TIMEOUTS` DNS timeouts (3 minutes at the
+//! default 5 s, as `zone`'s comparison). A name not resolved by then is
+//! [`SubdomainStatus::Unknown`], never Dead or dangling.
 
 use std::collections::{BTreeSet, HashMap};
+
+use tokio::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +50,11 @@ struct WildcardAnswer {
 /// state the value; keep them in step.
 const MAX_CLASSIFY_NAMES: usize = 2000;
 
+/// The pass's overall deadline, in DNS timeouts (see the module doc). Each
+/// lookup is already bounded; this bounds the fan-out, which at 2000 names
+/// over a lame zone could otherwise run for tens of minutes.
+const CLASSIFY_BUDGET_TIMEOUTS: u32 = 36;
+
 /// Liveness classification of a single subdomain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,7 +68,8 @@ pub enum SubdomainStatus {
     /// apart from wildcard synthesis — probably not a distinct real host.
     Wildcard,
     /// The address lookup failed (timeout, SERVFAIL) rather than answering,
-    /// so whether the name is live is unknown. Never treated as dangling.
+    /// or the pass's overall deadline passed first, so whether the name is
+    /// live is unknown. Never treated as dangling.
     Unknown,
 }
 
@@ -159,14 +172,19 @@ async fn probe_parents(
     resolver: &DnsResolver,
     parents: BTreeSet<String>,
     concurrency: usize,
+    deadline: Instant,
 ) -> HashMap<String, Option<WildcardAnswer>> {
     use futures::stream::{self, StreamExt};
 
     stream::iter(parents)
         .map(|parent| async move {
             let probe = format!("{}.{parent}", crate::dns::random_probe_label());
-            let r = resolve_host(resolver, &probe).await;
-            let answer = (!r.addresses.is_empty()).then_some(WildcardAnswer { cname: r.cname });
+            // A probe cut by the deadline reads as no wildcard, like a failed one.
+            let answer = tokio::time::timeout_at(deadline, resolve_host(resolver, &probe))
+                .await
+                .ok()
+                .filter(|r| !r.addresses.is_empty())
+                .map(|r| WildcardAnswer { cname: r.cname });
             (parent, answer)
         })
         .buffer_unordered(concurrency)
@@ -179,12 +197,25 @@ async fn probe_parents(
 /// verdicts and flagging dangling CNAMEs to takeover-prone providers. At most
 /// 2000 names are resolved; any beyond that are reported in
 /// [`SubdomainClassification::names_skipped`]. Runs up to `concurrency`
-/// resolutions at a time.
+/// resolutions at a time, all under one overall deadline (see the module
+/// doc); a name not resolved in time is [`SubdomainStatus::Unknown`].
 pub async fn classify_subdomains(
+    resolver: &DnsResolver,
+    domain: &str,
+    names: Vec<String>,
+    concurrency: usize,
+) -> SubdomainClassification {
+    let deadline = Instant::now() + resolver.timeout() * CLASSIFY_BUDGET_TIMEOUTS;
+    classify_until(resolver, domain, names, concurrency, deadline).await
+}
+
+/// [`classify_subdomains`] with an explicit deadline.
+async fn classify_until(
     resolver: &DnsResolver,
     domain: &str,
     mut names: Vec<String>,
     concurrency: usize,
+    deadline: Instant,
 ) -> SubdomainClassification {
     use futures::stream::{self, StreamExt};
 
@@ -201,7 +232,10 @@ pub async fn classify_subdomains(
         .filter_map(|n| parent_of(n))
         .map(str::to_string)
         .collect();
-    let wildcards = probe_parents(resolver, parents, concurrency).await;
+    // At most half the time, so slow parents cannot leave every name unasked.
+    let now = Instant::now();
+    let probe_deadline = now + deadline.saturating_duration_since(now) / 2;
+    let wildcards = probe_parents(resolver, parents, concurrency, probe_deadline).await;
     let wildcard_detected = wildcards.values().any(Option::is_some);
     let wildcards = &wildcards;
 
@@ -209,7 +243,10 @@ pub async fn classify_subdomains(
         .map(|name| async move {
             // `lookup_error` is set only when no address answered and a
             // lookup failed outright — exactly the "unknown" signal.
-            let r = resolve_host(resolver, &name).await;
+            let Ok(r) = tokio::time::timeout_at(deadline, resolve_host(resolver, &name)).await
+            else {
+                return classify_one(name, vec![], None, None, true, None);
+            };
             let failed = r.lookup_error.is_some();
             let wildcard = parent_of(&name)
                 .and_then(|p| wildcards.get(p))
@@ -460,6 +497,29 @@ mod tests {
         assert_eq!(status("www.seer.test"), Some(SubdomainStatus::Live));
     }
 
+    /// Regression: the pass had no overall deadline. Names not resolved by
+    /// then are Unknown, and the pass ends at the deadline.
+    #[tokio::test]
+    async fn names_past_the_deadline_are_unknown() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        let port = spawn_mock_dns_fn(|_, _| MockReply::NoReply).await;
+        let started = std::time::Instant::now();
+        let report = classify_until(
+            &mock_dns_resolver_default(port),
+            "seer.test",
+            vec!["a.seer.test".to_string(), "b.seer.test".to_string()],
+            1,
+            Instant::now() + std::time::Duration::from_millis(100),
+        )
+        .await;
+        assert!(started.elapsed() < std::time::Duration::from_millis(450));
+        assert_eq!(report.subdomains.len(), 2);
+        assert!(report
+            .subdomains
+            .iter()
+            .all(|s| s.status == SubdomainStatus::Unknown && s.takeover_risk.is_none()));
+    }
+
     #[test]
     fn classify_cap_keeps_first_n_and_reports_skipped() {
         // Over the cap: keep exactly MAX_CLASSIFY_NAMES, report the overflow.
@@ -478,5 +538,25 @@ mod tests {
         let skipped = truncate_to_cap(&mut names, MAX_CLASSIFY_NAMES);
         assert_eq!(names.len(), 10);
         assert_eq!(skipped, 0);
+    }
+
+    /// Slow parents' wildcard probes leave time for the names themselves.
+    #[tokio::test]
+    async fn wildcard_probes_do_not_spend_the_whole_deadline() {
+        use crate::dns::test_support::{
+            a_rdata, mock_dns_resolver_default, spawn_mock_dns_fn, MockReply,
+        };
+        let port = spawn_mock_dns_fn(|name, _| match name {
+            "www.seer.test" => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            _ => MockReply::NoReply,
+        })
+        .await;
+        let mut names = vec!["www.seer.test".to_string()];
+        names.extend((0..20).map(|i| format!("a.l{i}.seer.test")));
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let resolver = mock_dns_resolver_default(port);
+        let report = classify_until(&resolver, "seer.test", names, 1, deadline).await;
+        let www = report.subdomains.iter().find(|s| s.name == "www.seer.test");
+        assert_eq!(www.map(|s| s.status), Some(SubdomainStatus::Live));
     }
 }

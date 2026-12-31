@@ -13,11 +13,12 @@
 //!   network holding the first public address, from the RIR's RDAP answer
 //!   for that address.
 //!
-//! The input may be a domain, a host or a URL. Registration is looked up
+//! The input may be a domain, a host, a URL or an IP address. Registration is looked up
 //! for the registrable domain (PSL); addresses are resolved for the host
 //! as given. One RIR lookup is made per distinct network, and at most
 //! `MAX_NETWORK_LOOKUPS` in all. A lookup that fails is a note, never an
-//! error: a report with only the registrar contact is still useful.
+//! error: a report with only the registrar contact is still useful. An IP
+//! address has only its network, so there a failed lookup is the error.
 
 use std::net::IpAddr;
 
@@ -83,7 +84,7 @@ pub struct AbuseContact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
     /// The host and address the network was found through (`mx.example.net
-    /// 192.0.2.1`); empty for the registrar.
+    /// 192.0.2.1`); empty for the registrar and when an address was asked about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found_via: Option<String>,
     /// The network's registry handle (`NET-192-0-2-0-1`), for a network.
@@ -133,19 +134,23 @@ impl AbuseLookup {
         }
     }
 
-    /// The abuse contacts for `target` (a domain, a host or a URL).
+    /// The abuse contacts for `target` (a domain, a host, a URL or an IP address).
     ///
     /// # Errors
-    /// Only for a target that is not a valid public host name.
+    /// For a target that is not a valid public host name or address, and for an
+    /// address whose network lookup fails.
     pub async fn lookup(&self, target: &str) -> Result<AbuseReport> {
         let host = host_of(target)?;
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return self.lookup_address(host, ip).await;
+        }
         let registrable = registrable_domain(&host).unwrap_or(&host).to_string();
         let mut notes = Vec::new();
         let mut contacts = Vec::new();
 
         let (registration, web, ns, mx) = tokio::join!(
             self.lookup.lookup(&registrable),
-            self.addresses(&host),
+            self.first_address(&host),
             self.dns.resolve(&registrable, RecordType::NS, None),
             self.dns.resolve(&registrable, RecordType::MX, None),
         );
@@ -164,17 +169,28 @@ impl AbuseLookup {
 
         // (role, host, address) for the first public address of each role.
         let mut targets: Vec<(AbuseRole, String, IpAddr)> = Vec::new();
-        match web.into_iter().next() {
-            Some(ip) => targets.push((AbuseRole::Hosting, host.clone(), ip)),
-            None => notes.push(format!("{host} has no public address.")),
+        match web {
+            Ok(ip) => targets.push((AbuseRole::Hosting, host.clone(), ip)),
+            Err(note) => notes.push(note),
         }
         for (role, records) in [(AbuseRole::Dns, ns), (AbuseRole::Mail, mx)] {
-            let Some(role_host) = records.ok().and_then(|r| role_hosts(&r).into_iter().next())
-            else {
+            let records = match records {
+                Ok(records) => records,
+                Err(e) => {
+                    notes.push(format!(
+                        "The {} records could not be looked up ({}).",
+                        if role == AbuseRole::Dns { "NS" } else { "MX" },
+                        e.sanitized_message()
+                    ));
+                    continue;
+                }
+            };
+            let Some(role_host) = role_hosts(&records).into_iter().next() else {
                 continue;
             };
-            if let Some(ip) = self.addresses(&role_host).await.into_iter().next() {
-                targets.push((role, role_host, ip));
+            match self.first_address(&role_host).await {
+                Ok(ip) => targets.push((role, role_host, ip)),
+                Err(note) => notes.push(note),
             }
         }
 
@@ -212,16 +228,48 @@ impl AbuseLookup {
         })
     }
 
-    /// The public addresses of `host`, IPv4 first.
-    async fn addresses(&self, host: &str) -> Vec<IpAddr> {
+    /// The report for a bare address: only the network holding it can act.
+    async fn lookup_address(&self, host: String, ip: IpAddr) -> Result<AbuseReport> {
+        if crate::net::is_reserved_ip(ip) {
+            return Err(SeerError::InvalidInput(format!(
+                "{ip} is not a public address"
+            )));
+        }
+        let network = self.rdap.lookup_ip(&host).await?;
+        let contact = AbuseContact {
+            found_via: None,
+            ..network_contact(AbuseRole::Hosting, &network, &host, ip)
+        };
+        Ok(AbuseReport {
+            registrable_domain: host.clone(),
+            domain: host,
+            contacts: vec![contact],
+            notes: Vec::new(),
+        })
+    }
+
+    /// The first public address of `host`, IPv4 first; else the note saying
+    /// why there is none.
+    async fn first_address(&self, host: &str) -> std::result::Result<IpAddr, String> {
         let (v4, v6) = tokio::join!(
             self.dns.resolve(host, RecordType::A, None),
             self.dns.resolve(host, RecordType::AAAA, None),
         );
-        [v4, v6]
-            .into_iter()
-            .flat_map(|records| public_addresses(&records.unwrap_or_default()))
-            .collect()
+        let mut failed = None;
+        for records in [v4, v6] {
+            match records {
+                Ok(records) => {
+                    if let Some(ip) = public_addresses(&records).into_iter().next() {
+                        return Ok(ip);
+                    }
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        Err(match failed {
+            Some(e) => format!("{host} could not be looked up ({}).", e.sanitized_message()),
+            None => format!("{host} has no public address."),
+        })
     }
 }
 
@@ -234,10 +282,19 @@ fn host_of(target: &str) -> Result<String> {
         let host = url
             .host_str()
             .ok_or_else(|| SeerError::InvalidInput("the URL has no host".to_string()))?;
-        return normalize_host(host);
+        return address_or_host(host);
     }
     // `example.com/path` without a scheme.
-    normalize_host(target.split(['/', '?', '#']).next().unwrap_or(target))
+    address_or_host(target.split(['/', '?', '#']).next().unwrap_or(target))
+}
+
+/// `host` as an IP literal (an IPv6 one with or without its URL brackets),
+/// else normalized as a host name.
+fn address_or_host(host: &str) -> Result<String> {
+    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(ip) => Ok(ip.to_canonical().to_string()),
+        Err(_) => normalize_host(host),
+    }
 }
 
 /// The addresses in `records` that are not in a reserved range.
@@ -372,6 +429,38 @@ mod tests {
         assert_eq!(host_of("example.com/path").unwrap(), "example.com");
         assert_eq!(host_of(" www.example.com ").unwrap(), "www.example.com");
         assert!(host_of("https:///nohost").is_err());
+        assert_eq!(host_of("https://192.0.2.7/x").unwrap(), "192.0.2.7");
+        assert_eq!(host_of("http://[2001:db8::1]:80/").unwrap(), "2001:db8::1");
+        assert_eq!(host_of("2001:db8::1").unwrap(), "2001:db8::1");
+        assert_eq!(host_of("::ffff:192.0.2.7").unwrap(), "192.0.2.7");
+    }
+
+    #[tokio::test]
+    async fn a_reserved_address_is_refused() {
+        let e = AbuseLookup::new().lookup("127.0.0.1").await.unwrap_err();
+        assert!(e.to_string().contains("not a public address"), "{e}");
+    }
+
+    /// Regression: a failed lookup read as "has no public address".
+    #[tokio::test]
+    async fn a_failed_address_lookup_is_not_no_address() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use hickory_resolver::proto::op::ResponseCode;
+
+        for (fails, said) in [
+            (true, "could not be looked up"),
+            (false, "has no public address"),
+        ] {
+            let port = spawn_mock_dns_fn(move |_, _| match fails {
+                true => MockReply::Rcode(ResponseCode::ServFail),
+                false => MockReply::NoData,
+            })
+            .await;
+            let mut lookup = AbuseLookup::new();
+            lookup.dns = mock_dns_resolver_default(port);
+            let note = lookup.first_address("shop.example.test").await.unwrap_err();
+            assert!(note.contains(said), "{note}");
+        }
     }
 
     #[test]

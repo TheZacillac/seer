@@ -103,6 +103,8 @@ jobs:
       # redacted log export, the regex-heaviest path, on a plain build.
       - name: Smoke test the plain binary (redacted log export)
         if: runner.os == 'Linux'
+        # `shell: bash` adds pipefail: a crash in the pipe below must fail.
+        shell: bash
         run: |
           dir="$(mktemp -d)"
           printf '%s\n' '{"timestamp":"2026-01-01T00:00:00Z","level":"INFO","target":"seer","fields":{"message":"peer:2001:db8::1 mail admin@example.com"}}' > "$dir/seer.log.2026-01-01"

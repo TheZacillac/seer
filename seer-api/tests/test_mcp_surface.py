@@ -86,11 +86,14 @@ def test_mcp_multi_limit_rate_string_enforces_every_limit(monkeypatch):
 
     importlib.reload(main)
     with TestClient(main.app, base_url="http://localhost") as c:
-        statuses = [
-            c.post("/mcp", json={"jsonrpc": "2.0", "method": "ping", "id": 1}).status_code
-            for _ in range(4)
+        responses = [
+            c.post("/mcp", json={"jsonrpc": "2.0", "method": "ping", "id": 1}) for _ in range(4)
         ]
+    statuses = [r.status_code for r in responses]
     assert statuses[2:] == [429, 429], statuses
+    # Regression: the /mcp 429 had no Retry-After. It names the exhausted
+    # limit's reset (the hour's), not the minute's.
+    assert 60 < int(responses[-1].headers["retry-after"]) <= 3601
     monkeypatch.delenv("SEER_RATE_LIMIT")
     importlib.reload(main)
 

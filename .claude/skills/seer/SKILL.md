@@ -7,7 +7,9 @@ description: Look up and check domain names with the seer CLI (WHOIS, RDAP, DNS,
 
 `seer` answers questions about domain names. Every command is read-only: it
 asks public registries, nameservers and web servers and changes nothing
-(except `watch`, `config` and `logs`, which edit `~/.seer`).
+(except `watch`, `config` and `logs`, which edit `~/.seer`). `lookup` also
+records its answer in `~/.seer/history.json`, `--record` stores a baseline there,
+and `audit --baseline FILE --record` writes the file it names.
 
 Check it is installed with `seer --version`. If it is missing, say so; the
 user installs it with `brew install TheZacillac/tap/seer`, `cargo install

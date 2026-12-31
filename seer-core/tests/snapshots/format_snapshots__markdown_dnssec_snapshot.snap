@@ -1,6 +1,5 @@
 ---
 source: seer-core/tests/format_snapshots.rs
-assertion_line: 998
 expression: markdown ().format_dnssec (& fixture_dnssec())
 ---
 ## DNSSEC: example.com
@@ -12,7 +11,7 @@ expression: markdown ().format_dnssec (& fixture_dnssec())
 - **DS Records**: 2
 - **DNSKEY Records**: 2
 
-> Note: reflects DS/DNSKEY digest consistency only — RRSIG signatures, validity periods, and the chain to the root are NOT cryptographically verified.
+> Note: compares DS and DNSKEY digests, reads the DNSKEY signature's dates and asks a validating resolver — RRSIG signatures and the chain to the root are NOT cryptographically verified here.
 
 ### DS Records
 

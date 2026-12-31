@@ -190,6 +190,7 @@ pub(crate) fn assess(host: &str, records: &[(IpAddr, HostRecord)]) -> Vec<Findin
                 "Shodan lists known vulnerabilities for this host's software (unverified)",
             )
             .evidence(format!("{} (from version banners)", listed(&cves, MAX_LISTED, ", ")))
+            .subjects(cves)
             .fix("Check the versions running and patch; banners can be stale or wrong, so confirm before acting."),
         );
     }
@@ -251,6 +252,8 @@ mod tests {
             f[1].evidence.as_deref(),
             Some("CVE-2023-0001, CVE-2023-0002 (from version banners)")
         );
+        // Regression: no subjects, so a baseline accepted every later CVE.
+        assert_eq!(f[1].subjects, ["CVE-2023-0001", "CVE-2023-0002"]);
         assert_eq!(f[2].severity, Severity::Info);
         assert!(ids.iter().all(|id| IDS.contains(id)));
     }

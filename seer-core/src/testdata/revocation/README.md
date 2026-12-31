@@ -34,3 +34,22 @@ for f in ca good bad; do openssl x509 -in $f.pem -outform DER -out $f.der; done
 
 `bad` is revoked (keyCompromise) in both the CRL and its OCSP responses;
 `bad.rogue.ocsp` says so too, signed by a key the CA never certified.
+
+`expired` is a leaf past its dates, revoked too, under a CA of its own (again
+from an empty directory with `ca.cnf`):
+
+```sh
+touch index.txt; echo 2000 > serial
+openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+openssl req -new -x509 -key ca.key -subj "/CN=Seer Test Expired Leaf CA" -days 36500 \
+  -config ca.cnf -extensions v3_ca -out ca.pem
+openssl ecparam -name prime256v1 -genkey -noout -out expired.key
+openssl req -new -key expired.key -subj "/CN=expired.test" -out expired.csr
+openssl ca -batch -config ca.cnf -cert ca.pem -keyfile ca.key -extensions v3_leaf \
+  -startdate 20200101000000Z -enddate 20200201000000Z -in expired.csr -out expired.pem -notext
+openssl ca -config ca.cnf -cert ca.pem -keyfile ca.key -revoke expired.pem -crl_reason keyCompromise
+openssl ocsp -index index.txt -rsigner ca.pem -rkey ca.key -CA ca.pem -issuer ca.pem \
+  -cert expired.pem -ndays 36500 -respout expired.ca.ocsp -noverify
+openssl x509 -in ca.pem -outform DER -out expired_ca.der
+openssl x509 -in expired.pem -outform DER -out expired.der
+```

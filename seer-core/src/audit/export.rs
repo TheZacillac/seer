@@ -4,9 +4,11 @@
 //!
 //! With a baseline on the report, a finding the baseline accepts is
 //! `unchanged` in SARIF and a passing test in JUnit, so both agree with the
-//! gate ([`AuditReport::passed`]). Evidence may be remote text: control
-//! characters are removed before it is written, and JUnit output is
-//! XML-escaped.
+//! gate ([`AuditReport::passed`]); JUnit also carries one `gate` test that
+//! fails, with the reason, whenever the gate does (a grade below
+//! `fail_under`, an ungraded audit). Evidence may be remote text: control
+//! and invisible format (bidi, zero-width) characters are removed before it
+//! is written, and JUnit output is XML-escaped.
 
 use std::fmt::Write as _;
 
@@ -14,27 +16,43 @@ use serde_json::{json, Value};
 
 use super::finding::{Category, CheckStatus, Finding, Severity};
 use super::AuditReport;
+use crate::validation::is_invisible_format;
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const TOOL_URI: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// Remote text made safe for one line of a report: control characters and
-/// line breaks become spaces (XML 1.0 cannot carry most of them at all).
+/// line breaks become spaces (XML 1.0 cannot carry most of them at all),
+/// and invisible format characters, which can reorder what a reviewer
+/// sees, are dropped.
 fn clean(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|&c| !is_invisible_format(c))
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
         .collect()
 }
 
 /// The SARIF fingerprint: id and host, plus the sorted subjects when there
 /// are any, so two findings that differ only in what they cover stay two alerts.
 fn fingerprint(f: &Finding) -> String {
+    match sorted_subjects(f) {
+        None => format!("{}:{}", f.id, f.host),
+        Some(subjects) => format!("{}:{}:{subjects}", f.id, f.host),
+    }
+}
+
+/// The finding's subjects, sorted and comma-joined; `None` when it has none.
+fn sorted_subjects(f: &Finding) -> Option<String> {
     if f.subjects.is_empty() {
-        return format!("{}:{}", f.id, f.host);
+        return None;
     }
     let mut subjects: Vec<&str> = f.subjects.iter().map(String::as_str).collect();
     subjects.sort_unstable();
-    format!("{}:{}:{}", f.id, f.host, subjects.join(","))
+    Some(subjects.join(","))
 }
 
 /// SARIF `level` for a severity.
@@ -141,12 +159,14 @@ impl AuditReport {
     /// The report as JUnit XML: one suite per category. Each check is a
     /// test (skipped when it was incomplete or did not apply) and each
     /// finding is a test that fails when it is above Info and not accepted
-    /// by the baseline.
+    /// by the baseline. A last `gate` suite holds one test that fails when
+    /// the gate ([`AuditReport::passed`]) does.
     pub fn to_junit(&self) -> String {
-        let suites: Vec<Suite> = Category::ALL
+        let mut suites: Vec<Suite> = Category::ALL
             .iter()
             .map(|&category| self.suite(category))
             .collect();
+        suites.push(self.gate_suite());
         let total = |pick: fn(&Suite) -> usize| suites.iter().map(pick).sum::<usize>();
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         let _ = writeln!(
@@ -203,19 +223,53 @@ impl AuditReport {
                 Outcome::Passed(Some(format!("accepted by the baseline\n{detail}")))
             } else {
                 Outcome::Failed {
-                    severity: f.severity,
+                    kind: f.severity.as_str(),
                     title: f.title.clone(),
                     detail,
                 }
             };
+            // The subjects too, as in `fingerprint`: two findings that differ
+            // only in what they cover stay two test cases.
             cases.push(Case {
-                name: format!("{} [{}]", f.id, f.host),
+                name: match sorted_subjects(f) {
+                    None => format!("{} [{}]", f.id, f.host),
+                    Some(subjects) => format!("{} [{}] {subjects}", f.id, f.host),
+                },
                 outcome,
             });
         }
         Suite {
             name: category.as_str(),
             cases,
+        }
+    }
+
+    /// The gate as one test, so a report reader sees why the exit code is 1
+    /// when no finding fails (an accepted High capping the grade, an
+    /// incomplete check holding it at A, nothing graded).
+    fn gate_suite(&self) -> Suite {
+        let outcome = if self.passed {
+            Outcome::Passed(None)
+        } else {
+            let reason = match (&self.overall, self.fail_under) {
+                (None, _) => "ungraded: no category could be graded".to_string(),
+                (Some(o), Some(threshold)) if o.letter < threshold => {
+                    format!("grade {} is below {threshold}", o.letter)
+                }
+                (Some(_), _) => "a finding fails the gate".to_string(),
+            };
+            Outcome::Failed {
+                kind: "gate",
+                title: reason.clone(),
+                detail: reason,
+            }
+        };
+        Suite {
+            name: "gate",
+            cases: vec![Case {
+                name: "grade".to_string(),
+                outcome,
+            }],
         }
     }
 }
@@ -251,7 +305,8 @@ enum Outcome {
     Passed(Option<String>),
     Skipped(String),
     Failed {
-        severity: Severity,
+        /// The `type` attribute: the severity, or `gate`.
+        kind: &'static str,
         title: String,
         detail: String,
     },
@@ -281,7 +336,7 @@ impl Case {
                 );
             }
             Outcome::Failed {
-                severity,
+                kind,
                 title,
                 detail,
             } => {
@@ -289,7 +344,7 @@ impl Case {
                     out,
                     ">\n      <failure message=\"{}\" type=\"{}\">{}</failure>\n    </testcase>",
                     xml(title),
-                    severity.as_str(),
+                    kind,
                     xml(detail)
                 );
             }
@@ -310,7 +365,9 @@ fn xml(s: &str) -> String {
             '\'' => out.push_str("&apos;"),
             '\n' => out.push_str("&#10;"),
             '\t' | '\r' => out.push(' '),
-            c if c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
+            c if c.is_control()
+                || is_invisible_format(c)
+                || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
             c => out.push(c),
         }
     }
@@ -386,6 +443,7 @@ mod tests {
                 new,
                 resolved: vec![],
                 unchanged: 0,
+                any_subject: 0,
             }),
             ..report
         }
@@ -470,10 +528,11 @@ mod tests {
     #[test]
     fn junit_counts_failures_and_skips_and_escapes_remote_text() {
         let xml = report().to_junit();
-        // 4 checks + 4 findings; High + 2×Medium fail, Info passes; the
-        // incomplete and the not-applicable check are skipped.
+        // 4 checks + 4 findings + the gate; High + 2×Medium fail, Info and
+        // the gate pass; the incomplete and the not-applicable check are
+        // skipped.
         assert!(
-            xml.contains("<testsuites name=\"seer audit example.com\" tests=\"8\" failures=\"3\" skipped=\"2\">"),
+            xml.contains("<testsuites name=\"seer audit example.com\" tests=\"9\" failures=\"3\" skipped=\"2\">"),
             "{xml}"
         );
         assert!(xml.contains("<testsuite name=\"email\" tests=\"4\" failures=\"1\" skipped=\"1\">"));
@@ -482,8 +541,102 @@ mod tests {
         // Markup and escapes in evidence are neutralised.
         assert!(xml.contains("v=&lt;spf1&gt; &amp; &quot;x&quot;"), "{xml}");
         assert!(!xml.contains('\u{1b}'));
-        // Every category has a suite, graded or not.
-        assert_eq!(xml.matches("<testsuite ").count(), Category::ALL.len());
+        // Every category has a suite, graded or not, and the gate one more.
+        assert_eq!(xml.matches("<testsuite ").count(), Category::ALL.len() + 1);
+        assert!(xml.contains("<testcase classname=\"seer.audit.gate\" name=\"grade\"/>"));
+    }
+
+    /// Regression: the gate could fail (a grade below `--fail-under`, an
+    /// ungraded audit) while the JUnit file reported no failure at all.
+    #[test]
+    fn junit_fails_the_gate_test_when_the_gate_fails() {
+        let mut output = CheckOutput::default();
+        output.ran("email.dmarc", Category::Email, vec![]);
+        output.incomplete("tls.cert", Category::Tls, "connect timed out");
+        let report = AuditReport::assemble(
+            "example.com".into(),
+            "example.com".into(),
+            output,
+            Some(crate::grade::Letter::APlus),
+        );
+        assert!(!report.passed);
+        let xml = report.to_junit();
+        assert!(xml.contains("tests=\"3\" failures=\"1\""), "{xml}");
+        assert!(
+            xml.contains("<failure message=\"grade A is below A+\" type=\"gate\">"),
+            "{xml}"
+        );
+
+        let mut output = CheckOutput::default();
+        output.incomplete("tls.cert", Category::Tls, "offline");
+        let xml = AuditReport::assemble("h".into(), "h".into(), output, None).to_junit();
+        assert!(
+            xml.contains("message=\"ungraded: no category could be graded\""),
+            "{xml}"
+        );
+    }
+
+    /// Regression: two findings with one id and host but different subjects
+    /// (two mail hosts without STARTTLS) gave two same-named test cases.
+    #[test]
+    fn junit_names_tell_subjects_apart() {
+        let mut output = CheckOutput::default();
+        let finding = |mx: &str| {
+            Finding::new(
+                "email.smtp.no-starttls",
+                Category::Email,
+                Severity::High,
+                "example.com",
+                "t",
+            )
+            .subjects([mx])
+        };
+        output.ran(
+            "email.smtp",
+            Category::Email,
+            vec![finding("mx2.example.net"), finding("mx1.example.net")],
+        );
+        let xml = AuditReport::assemble("example.com".into(), "example.com".into(), output, None)
+            .to_junit();
+        assert!(
+            xml.contains("name=\"email.smtp.no-starttls [example.com] mx1.example.net\""),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("name=\"email.smtp.no-starttls [example.com] mx2.example.net\""),
+            "{xml}"
+        );
+    }
+
+    /// Regression: bidi overrides and zero-width characters in remote
+    /// evidence reached SARIF and JUnit, reordering what a reviewer reads.
+    #[test]
+    fn invisible_format_characters_never_reach_either_format() {
+        let mut output = CheckOutput::default();
+        output.ran(
+            "web.headers",
+            Category::Web,
+            vec![Finding::new(
+                "web.disclosure.banner",
+                Category::Web,
+                Severity::Low,
+                "example.com",
+                "t",
+            )
+            .evidence("server: nginx/1.2\u{202E}detcader\u{200B}\u{2028}x")],
+        );
+        let report =
+            AuditReport::assemble("example.com".into(), "example.com".into(), output, None);
+        let sarif = report.to_sarif().to_string();
+        let xml = report.to_junit();
+        for text in [&sarif, &xml] {
+            assert!(
+                !text.contains(['\u{202E}', '\u{200B}', '\u{2028}']),
+                "{text}"
+            );
+        }
+        assert!(xml.contains("nginx/1.2detcader x"), "{xml}");
+        assert_eq!(super::xml("a\u{2066}b"), "ab");
     }
 
     #[test]

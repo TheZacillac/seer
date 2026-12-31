@@ -196,10 +196,17 @@ pub(crate) fn parse_record(txt: &str) -> Option<SelectorState> {
     })
 }
 
-/// RSA modulus size from a SubjectPublicKeyInfo DER blob.
+/// RSA modulus size from a SubjectPublicKeyInfo DER blob, or from a bare
+/// PKCS#1 `RSAPublicKey` (the form RFC 6376 §3.6.1 names; verifiers take
+/// both).
 fn rsa_bits(der: &[u8]) -> Option<u32> {
-    let (_, spki) = SubjectPublicKeyInfo::from_der(der).ok()?;
-    crate::ssl::extract_key_info(&spki).1
+    match SubjectPublicKeyInfo::from_der(der) {
+        Ok((_, spki)) => crate::ssl::extract_key_info(&spki).1,
+        Err(_) => {
+            let (_, key) = x509_parser::public_key::RSAPublicKey::from_der(der).ok()?;
+            u32::try_from(key.key_size()).ok().filter(|&bits| bits > 0)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +268,20 @@ mod tests {
         assert_eq!(key(&ed), (DkimKeyType::Ed25519, Some(256), false));
         assert_eq!(parse_record("v=DKIM1; p="), Some(SelectorState::Revoked));
         assert_eq!(parse_record("v=spf1 -all"), None);
+    }
+
+    /// Regression: a PKCS#1 `RSAPublicKey` had unknown size, so a 512-bit
+    /// key in that form was never flagged.
+    #[test]
+    fn a_pkcs1_rsa_key_has_its_size() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        // The SPKI's BIT STRING holds the PKCS#1 key, after the 20 bytes of
+        // outer SEQUENCE, AlgorithmIdentifier and BIT STRING headers.
+        let spki = b64.decode(RSA_512).unwrap();
+        let pkcs1 = b64.encode(&spki[20..]);
+        assert!(pkcs1.starts_with("MEgCQQ"));
+        let state = parse_record(&format!("v=DKIM1; k=rsa; p={pkcs1}")).unwrap();
+        assert_eq!(key(&state), (DkimKeyType::Rsa, Some(512), false));
     }
 
     #[test]

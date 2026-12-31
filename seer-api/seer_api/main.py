@@ -152,7 +152,7 @@ def _validation_error_handler(request: Request, exc: RequestValidationError):
 
 # REST rate limits are the per-route `@limiter.limit(...)` decorators (limiter
 # built in limiting.py); SEER_RATE_LIMIT (default "30/minute") applies to the
-# raw /mcp route only, via `guards._mcp_rate_ok`.
+# raw /mcp route only, via `guards._mcp_retry_after`.
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):

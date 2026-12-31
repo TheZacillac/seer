@@ -37,8 +37,9 @@ inputs:
   version:
     description: >
       Seer release to install, as a tag (v0.35.0) or "latest". Empty for the
-      release this action was pinned to (uses: TheZacillac/seer@vX.Y.Z), or the
-      latest one when it was not pinned to a release tag. Needs a release with
+      release this action was pinned to (uses: TheZacillac/seer@vX.Y.Z, or a
+      commit SHA: the version in that commit's Cargo.toml), or the latest one
+      when that release does not exist. Needs a release with
       `seer audit --sarif`.
     required: false
     default: ""
@@ -55,6 +56,7 @@ runs:
   using: composite
   steps:
     - name: Install seer
+      id: install
       shell: bash
       env:
         SEER_VERSION: ${{ inputs.version }}
@@ -71,8 +73,20 @@ runs:
           if [[ "$SEER_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             SEER_VERSION="$SEER_ACTION_REF"
           else
-            SEER_VERSION=latest
-            echo "::notice::installing the latest seer release; set 'version' to pin one"
+            # A SHA or branch pin: the release this checkout's workspace names.
+            pinned=v$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s&&/^version *=/{gsub(/["\r]/,"",$3);print $3;exit}' "$GITHUB_ACTION_PATH/Cargo.toml" 2>/dev/null || true)
+            if ! [[ "$pinned" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              SEER_VERSION=latest
+            elif err=$(gh api "repos/$repo/releases/tags/$pinned" --silent 2>&1); then
+              SEER_VERSION="$pinned"
+            elif [[ "$err" == *"HTTP 404"* ]]; then
+              SEER_VERSION=latest
+            else
+              echo "::error::could not look up seer release $pinned: $err"; exit 1
+            fi
+            if [ "$SEER_VERSION" = latest ]; then
+              echo "::notice::no seer release $pinned for this action ref; installing the latest release; set 'version' to pin one"
+            fi
           fi
         fi
         if [ "$SEER_VERSION" = "latest" ]; then
@@ -90,7 +104,8 @@ runs:
           *) echo "::error::no seer release build for $RUNNER_OS/$RUNNER_ARCH"; exit 1 ;;
         esac
         archive="seer-cli-$target.$ext"
-        work=$(mktemp -d)
+        # Emptied by the runner for every job, and never mounted noexec.
+        work=$(mktemp -d "${RUNNER_TEMP//\\//}/seer.XXXXXX")
         cd "$work"
         base="https://github.com/$repo/releases/download/$SEER_VERSION"
         curl --proto '=https' --tlsv1.2 -fLsS -o "$archive" "$base/$archive"
@@ -111,7 +126,7 @@ runs:
             echo "::error::$archive does not match its published sha256"; exit 1
           fi
         fi
-        bin="$HOME/.seer-action/bin"
+        bin="$work/bin"
         mkdir -p "$bin"
         if [ "$ext" = zip ]; then
           7z x -y -o"$work/out" "$archive" >/dev/null
@@ -120,8 +135,17 @@ runs:
         fi
         find out -type f \( -name seer -o -name seer.exe \) -exec cp {} "$bin/" \;
         chmod +x "$bin"/seer* 2>/dev/null || true
-        echo "$bin" >> "$GITHUB_PATH"
-        "$bin"/seer* --version
+        if [ "$RUNNER_OS" = Windows ]; then
+          # The runner reads GITHUB_PATH as Windows paths, not Git Bash's /c/... form.
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+          seer="$bin/seer.exe"
+        else
+          echo "$bin" >> "$GITHUB_PATH"
+          seer="$bin/seer"
+        fi
+        "$seer" --version
+        # The Audit step runs this path, so it does not depend on PATH.
+        echo "seer=$seer" >> "$GITHUB_OUTPUT"
 
     - name: Audit
       id: audit
@@ -135,14 +159,19 @@ runs:
         SEER_NO_THIRD_PARTY: ${{ inputs.no-third-party }}
         SEER_BASELINE: ${{ inputs.baseline }}
         SEER_SARIF: ${{ inputs.sarif-file }}
+        SEER_BIN: ${{ steps.install.outputs.seer }}
       run: |
-        set -uo pipefail
+        # +e: the runner starts bash with -e, and a failing audit must still
+        # reach the outputs below.
+        set +e -uo pipefail
         args=(audit "$SEER_DOMAIN" --sarif "$SEER_SARIF")
         [ -n "$SEER_FAIL_UNDER" ] && args+=(--fail-under "$SEER_FAIL_UNDER")
         [ -n "$SEER_SKIP" ] && args+=(--skip "$SEER_SKIP")
         [ "$SEER_NO_THIRD_PARTY" = "true" ] && args+=(--no-third-party)
         [ -n "$SEER_BASELINE" ] && args+=(--baseline "$SEER_BASELINE")
-        seer --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        # An earlier run's report must not go up as this domain's.
+        rm -f -- "$SEER_SARIF"
+        "$SEER_BIN" --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
         code=${PIPESTATUS[0]}
         echo "sarif-file=$SEER_SARIF" >> "$GITHUB_OUTPUT"
         # Tested here, not with hashFiles(), which sees only the workspace.
@@ -164,7 +193,7 @@ runs:
       uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ inputs.sarif-file }}
-        category: seer-audit
+        category: seer-audit/${{ inputs.domain }}
 
     - name: Gate
       shell: bash

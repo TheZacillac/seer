@@ -19,6 +19,241 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overview (lookup, WHOIS and RDAP clients, errors, domain info, bulk
   executor, the `seer` binary, the Python bindings) have one; and
   AGENTS.md lists the modules added since it was last revised.
+- **`dns.dnssec.signature-expired` is Critical** (was High): validators
+  fail the zone, as they do for `dns.dnssec.broken`. A baseline that
+  accepted it as High, or as `dns.dnssec.broken`, still accepts it.
+- **`dns.dnssec.broken` is worded by cause:** "DS matches no DNSKEY" (fix
+  the DS at the registrar), "the zone serves no DNSKEY for its DS" (get
+  the zone signed again) or "validating resolvers reject the zone's
+  signatures" (re-sign it).
+- **JUnit has a `gate` test.** A last `gate` suite holds one `grade` test
+  that fails, with the reason ("grade C is below B", "ungraded"), whenever
+  the gate does, so the file agrees with the exit code. Test counts go up
+  by one.
+- **JUnit test names carry a finding's subjects** (`email.smtp.no-starttls
+  [example.com] mx1.example.net`), as SARIF fingerprints do; names of
+  findings with subjects change once.
+- **More audit findings carry subjects** (`web.ports.risky-open`,
+  `web.exposure.cves`, `dns.delegation.out-of-sync`,
+  `web.disclosure.banner`, `email.dmarc.report-unauthorized`,
+  `tls.protocol.legacy`), so a baseline fails on a new open port, CVE, NS
+  mismatch or TLS version. Their
+  SARIF fingerprints change once. A baseline file recorded before this
+  keeps passing: it accepts them all until it is recorded again, and the
+  report says so (`any_subject` in the JSON). An accepted
+  `dns.dnssec.broken` also accepts the other DNSSEC findings on that host,
+  which a newer seer can now read. `seer watch --audit` records
+  its own again on the next run.
+  `dns.delegation.out-of-sync` now says which nameservers differ.
+- **`https-rr` follows an AliasMode record one hop** (RFC 9460 §2.4.2):
+  HTTP/3 and ECH come from the target's records, with a note naming it.
+- hickory's TLS client config is built once and shared by every resolver.
+- The takeover check and `subdomains --resolve` ask for a host's A record
+  once, not twice.
+- **`status` no longer waits on a silent port 80.** The plain-HTTP probe
+  now has a fixed 3 s budget of its own (the HTTP timeout still applies to
+  HTTPS), so an HTTPS-only host whose port 80 drops packets is checked in
+  about half a second again instead of the full 10 s, in every surface
+  (CLI, bulk, TUI, REST, seer-server, MCP). A port 80 slower than
+  3 s reads as no HTTP answer.
+- **`subdomains --resolve` has an overall deadline.** The resolve-and-classify
+  pass (wildcard probes and names together) ends after 36 DNS timeouts
+  (3 minutes at the default 5 s); a name not resolved by then is `unknown`.
+- **Blocklist check: mail addresses first.** An address shared by the web
+  and mail hosts is now checked as the mail host's, so a listed shared
+  address raises the Medium mail finding, and the address cap (now 16,
+  was 8) cuts web addresses before mail ones. A role cut by the cap is reported
+  `unchecked`, and the audit's `email.blocklist` check is then incomplete,
+  not clean.
+- **`reverse` on a domain looks up its addresses.** `seer reverse`, the
+  REPL's `reverse` and the TUI Reverse lens used to send a PTR query at the
+  domain name itself and show "no PTR records". They now resolve the domain
+  and look up each of its addresses (the first 16). When one of those
+  lookups fails, the names found are still printed, the failure goes to
+  stderr and the command exits 1, as `dig` does with several types. IP
+  addresses and `in-addr.arpa` / `ip6.arpa` names work as before.
+- **`takeover --host` and `--estate-limit` are checked.** A `--host` that
+  is no host name (`''`, `not a host!`) is a usage error in the CLI and
+  REPL, instead of an "inconclusive" host that exited 0. `--estate-limit 0`
+  is a usage error too; a limit over 200 still audits 200 hosts, and the
+  report no longer says to raise it.
+- **`seer diff` lists failed DNS and TLS checks** in its Errors section
+  (`<domain>: dns check failed: …`, `<domain>: ssl check failed: …`), so
+  two failed sides no longer read as a match. The old `status check
+  failed` line, which could not occur, is gone. Each side now runs only the
+  DNS and certificate checks it shows, not the whole status check (a second
+  registration lookup, two HTTP requests and the CAA walk).
+- **seer-server allows 32 connections per client by default** (was 128),
+  eight times `max_in_flight_per_client`, so it takes 32 addresses rather
+  than 8 to hold every connection. Raise `[server]
+  max_connections_per_client` for a large NAT that is not behind a proxy.
+  IPv6 clients are still counted by /64; a directly exposed listener
+  should sit behind a proxy for flood resistance.
+- **seer-api reads the bulk concurrency default from seer-core's
+  contract** (`contract().concurrency_default`) instead of retyping 10 in
+  its REST models, query parameters and MCP schemas. The value is
+  unchanged.
+- **The GitHub Action uploads each domain under its own code-scanning
+  category** (`seer-audit/<domain>`, was `seer-audit`). Two domains in one
+  job made the second upload fail, and in a matrix each replaced the
+  other's alerts. Alerts already open under `seer-audit` stay open until that
+  configuration is deleted in the repository's code-scanning settings.
+
+### Fixed
+- **DNSSEC on a broken zone.** The DNSKEY set (keys and signatures, now one
+  DO+CD query) and the zone walk's SOA are read with CD, so a validating
+  upstream no longer SERVFAILs them: a lapsed signature is reported as one
+  (not as "DS matches no DNSKEY"), a stale DS lists the zone's keys, a zone
+  whose signatures the upstream rejects stays `misconfigured` (exit 1), a host
+  inside a broken zone gets a verdict, and `seer dnssec dnssec-failed.org`
+  no longer times out on hosts with black-holed IPv6. One server's SERVFAIL
+  is no verdict: a second must agree. A DNSKEY read no server answered is an
+  error, not `misconfigured`, and a lapsed signature on a zone without a DS
+  is not Critical, since nothing validates it.
+- **An audit of a host below its registrable domain can be complete.** Its
+  registration check looks up the registrable domain, and the RPKI check
+  does not apply when the host has no nameservers of its own. A CI gate on
+  a subdomain can therefore fail once on registration findings it missed.
+- **Smaller audit fixes.** An estate audit checks each host for takeover,
+  not a guessed `www.` below it too. `web.ports` is incomplete, not clean,
+  when this machine has no route to the host. A silently dropped port 25
+  costs 5 s, not the full 10. An incomplete audit compared with a
+  baseline says that a finding listed as resolved may only be unchecked.
+- `seer audit --estate` no longer runs `[audit] with` opt-in checks
+  (`dns.guess`, `web.ports`, `web.exposure`, …) on every host, and a host
+  without an HTTPS listener (a mail or VPN host in CT) no longer gets a
+  High `web.https.unreachable` and a C.
+- `web.content` counts the page it loaded (after a redirect to a brand
+  domain) as first-party, not only the audited domain.
+- DMARC `p=quarantine; pct=0` is graded as not enforcing
+  (`email.dmarc.policy-none`), since receivers then apply `none`. A baseline
+  that accepted it as `email.dmarc.partial` must be recorded again.
+- A DKIM key published as a PKCS#1 `RSAPublicKey` has its size read, so a
+  weak one is flagged.
+- SARIF and JUnit drop bidi and zero-width characters from remote evidence.
+- `follow … ANY` no longer reports records removed and re-added when one
+  type's sub-query fails. Each type is compared with its own last answer,
+  and the round fails only when every type did.
+- `delegation` reports a nameserver's authoritative "no NS records" answer
+  as `no-ns-records`, not as an empty answer.
+- **An empty WHOIS reply is a failure, not a blank record.** A server that
+  closes the connection without a byte is now a retryable connection
+  failure, so it is retried, `whois` reports an error, and availability no
+  longer reads it as "the registry returned no data".
+- **One `null` array or malformed element no longer discards an RDAP
+  record.** `status`, `events`, `entities`, `nameservers`, `links` and an
+  entity's `roles` (and the other lists) are read leniently, as `remarks`
+  and `notices` already were: a `null` is empty and a bad element (an
+  event without `eventAction`) is dropped.
+- **WHOIS values are entity-decoded before they are trimmed and checked for
+  placeholders**, so `&#82;EDACTED` is filtered and `&nbsp;` at the edges is
+  trimmed. A numeric entity for a control character (`&#10;`, `&#x9b;`) is
+  left as written instead of putting a newline or C1 control into a value.
+- **A redirect whose `Location` carries raw UTF-8 bytes is followed**
+  (`/café` unencoded), instead of failing every HTTP probe with "redirect
+  location is not valid text". The plain-HTTP row of `status` keeps such a
+  location too.
+- **Duplicated `X-Frame-Options` and `X-Content-Type-Options` values are
+  graded as browsers read them.** `SAMEORIGIN, SAMEORIGIN` and
+  `nosniff, nosniff` (a proxy and the app both adding the header) are
+  Strict, not Weak. Conflicting X-Frame-Options values (`DENY, SAMEORIGIN`)
+  block framing in browsers, so they count as present, with a note to send
+  one. `X-Frame-Options` and `Referrer-Policy` sent on several lines grade
+  like the same values on one line.
+- **Revocation: the OCSP path no longer trusts the issuer by name.** The
+  leaf must verify under the issuer certificate the server sent before a
+  stapled or fetched OCSP answer counts (the CRL path already required
+  this), and a SHA-256 CertID is held to the issuer hashes like a SHA-1
+  one; other hashes are not read.
+- **`parked` no longer calls shops and registrar pages for sale or parked.**
+  The generic phrases "make an offer" and "domain parking" are gone; "make
+  an offer on this domain" replaces the first, and "is available for
+  purchase" counts only as "domain (name) is available for purchase".
+- **A DMARC aggregate report with a blank line before `<?xml` is read**
+  instead of being refused as unparseable XML.
+- **Availability fallback skips a DNS probe it would ignore.** When RDAP
+  already answered 404 (or a block notice settles it) and WHOIS failed,
+  the smart lookup's fallback no longer waits on the DNS presence check.
+- **A store that does not parse is reported.** When `~/.seer/watchlist.toml`,
+  `history.json` or a baseline file fails to parse, seer still moves it to
+  `.corrupt` and starts empty, but now says so on stderr (in the TUI, as a
+  notice, repeated on exit), so `seer watch --fail-on` no longer goes quiet on an empty list.
+- **Symlinked `~/.seer` files stay linked.** Saving a store or `seer logs
+  on/off` wrote a new file over a symlink (stow, chezmoi); it now writes
+  through to the link's target, also when that file does not exist yet. A
+  store that does not parse is backed up beside the target.
+- **`seer logs export --redact` hides the home directory** (paths now start
+  with `~`), names with an underscore inside a label (`mail_server.`), and
+  names with combining marks or emoji (`हिन्दी.com`).
+- **`seer evidence --verify` refuses a bundle with registration entries the
+  RDAP reader drops** (an extra malformed event, a list turned into text);
+  such a file still verified.
+- **RDAP redaction placeholders are left out of every contact field**, not
+  only the name and organization, so WHOIS can fill them in `seer info`.
+- **A cancelled first RDAP lookup no longer breaks the next ones.** When the
+  caller went away while the IANA bootstrap was loading (a client that hung
+  up, a lookup WHOIS answered first), the load was cancelled and every RDAP
+  lookup failed until the retry interval had passed.
+- **`seer abuse` answers for an IP address** (`8.8.8.8`,
+  `https://8.8.8.8/x`) with the network's abuse contact, and says when a DNS
+  lookup failed instead of "has no public address".
+- **`seer logs on --level`** works when `level` is the last line of a
+  `[logging]` table without `enabled`.
+- **A config file that cannot be read is reported on stderr**, like a
+  malformed one.
+- **TUI Status lens:** the code is coloured by class (it was always green),
+  a failed HTTPS shows its cause in the headline, and every other failed
+  check gets a row.
+- **REPL:** `bulk` takes its flags before the file too, and `--output=x`;
+  `logs export -o ~/file` expands the `~`.
+- **Bulk CSV output keeps an existing file's permissions** when it
+  replaces it (a `chmod 600` file no longer becomes 0644).
+- Docs: the config clamp ranges (bulk rate limit, server write timeout and
+  per-client connections), the `markdown` output format, and which settings
+  the TUI applies (all but `output_format`).
+- **seer-server caps a request head at 32 KiB.** hyper's default let each
+  connection buffer about 408 KiB of header, about 418 MB at the default
+  connection cap; a bigger head now gets a 431.
+- **The GitHub Action pins its release when pinned by commit SHA.** A SHA
+  (or branch) ref installed the latest release; it now installs the
+  version in that commit's `Cargo.toml`, and falls back to the latest
+  release, with a notice, only when that one is not published.
+- **A failing audit in the GitHub Action reaches code scanning.** The runner's
+  `bash -e` ended the Audit step at seer's exit code 1, before its outputs, so
+  the SARIF upload was skipped and the Gate step never spoke.
+- **The GitHub Action works on Windows runners.** It wrote Git Bash's
+  `/c/...` path to `GITHUB_PATH`, so the Audit step's bare `seer` was not
+  found; it now runs the binary by the path the install step outputs, and
+  writes a Windows path (`cygpath -w`) to `GITHUB_PATH` for later steps.
+- **MCP cards say only what seer checked.** A certificate that is in date
+  is "In date", not "Trusted" (a self-signed one was shown as trusted); the
+  bulk table no longer shows registered, blocked or unknown names as "Not
+  registered"; `seer_info` answers without an expiry keep their abuse
+  contact and verdict; WHOIS fills the registrar and dates RDAP left out; a
+  failed DNS or CAA lookup is no longer "Resolves: No" or "No CAA policy";
+  a field of a diff whose check failed for either domain is marked `?`, not
+  as a match or a difference (also in the terminal, Markdown and TUI); TXT answers show once.
+- **TUI:** the Diff lens ignores record order; all six category grades fit an 80-column Audit lens; the SSL lens
+  counts the certificate names it has no room for; the Blocklists and
+  Routing lenses no longer say they scan CT logs.
+- **The GitHub Action installs seer into its own temporary folder**, so two
+  jobs on one self-hosted runner cannot run each other's version.
+- The GitHub Action no longer uploads an earlier run's SARIF file when an
+  audit fails before writing its own.
+- **`seer-mcp` exits promptly when its client goes away mid-call.** A cancelled
+  call's dispatch thread kept the process alive until the call ended,
+  though its answer could no longer be delivered.
+- **The MCP bulk status view no longer shows "Down" when only HTTPS
+  failed.** It shows "HTTPS failed" (amber) when plain HTTP answered, as
+  the status card does, and colours 3xx/4xx/5xx with the card's banding.
+- **seer-api sends `Retry-After`** on the `/mcp` 429 (the exhausted
+  limit's reset), on the busy-slot 503 (`1`) and on an upstream registry's
+  429 (`60`), matching seer-server.
+- **seer-api's README launch commands pass `--no-proxy-headers`
+  (uvicorn) or `--forwarded-allow-ips ''` (gunicorn).** Started any way
+  other than `seer-api`, uvicorn rewrote the client address from
+  `X-Forwarded-For` for loopback peers, so a caller behind a same-host
+  proxy could choose its own rate-limit identity.
 
 ## [0.70.1] - 2026-12-30
 

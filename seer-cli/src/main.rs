@@ -239,9 +239,9 @@ enum Commands {
         #[arg(long)]
         changes_only: bool,
     },
-    /// Reverse DNS lookup for an IP address
+    /// Reverse DNS lookup for an IP address, or for each address of a domain
     Reverse {
-        /// IP address to look up (IPv4 or IPv6)
+        /// IP address to look up (IPv4 or IPv6), or a domain name
         ip: String,
     },
     /// Check if a domain is available for registration
@@ -492,9 +492,10 @@ enum Commands {
         /// name, rolled up into one report with one gate
         #[arg(long, conflicts_with_all = ["baseline", "sarif", "junit"])]
         estate: bool,
-        /// With --estate: audit at most this many subdomains (1-200)
+        /// With --estate: audit at most this many subdomains (up to 200)
         #[arg(long, value_name = "N", requires = "estate",
-              default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT)]
+              default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT,
+              value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         estate_limit: usize,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
@@ -509,7 +510,7 @@ enum Commands {
         /// Domain to scan (e.g. example.com)
         domain: String,
         /// Scan these hosts instead of enumerating via CT logs (repeatable)
-        #[arg(long = "host", value_name = "HOST")]
+        #[arg(long = "host", value_name = "HOST", value_parser = utils::parse_takeover_host)]
         hosts: Vec<String>,
     },
     /// Find registered typosquat / look-alike domains for a domain
@@ -537,7 +538,7 @@ enum Commands {
     /// Find who to report a domain to: the registrar's abuse contact and
     /// the networks behind its web, DNS and mail
     Abuse {
-        /// Domain, host or URL
+        /// Domain, host, URL or IP address
         target: String,
     },
     /// Classify a domain as parked, for sale, redirecting or live
@@ -1797,6 +1798,25 @@ mod feature_suite_cli_tests {
         assert!(hosts.is_empty());
     }
 
+    /// Regression: 0 was clamped to 1 without a word. A limit over 200 still
+    /// runs: core audits 200 hosts, and the report says so when it cut any.
+    #[test]
+    fn estate_limit_is_at_least_one() {
+        let parse = |n: &str| {
+            Cli::try_parse_from([
+                "seer",
+                "audit",
+                "example.com",
+                "--estate",
+                "--estate-limit",
+                n,
+            ])
+        };
+        assert!(parse("0").is_err());
+        assert!(parse("1").is_ok());
+        assert!(parse("5000").is_ok());
+    }
+
     #[test]
     fn takeover_host_flag_is_repeatable() {
         let cli = Cli::try_parse_from([
@@ -1813,6 +1833,11 @@ mod feature_suite_cli_tests {
             panic!("expected Takeover command");
         };
         assert_eq!(hosts, vec!["a.example.com", "b.example.com"]);
+        // Regression: a host that is no name ran as "inconclusive", exit 0.
+        for bad in ["", "not a host!"] {
+            let parsed = Cli::try_parse_from(["seer", "takeover", "example.com", "--host", bad]);
+            assert!(parsed.is_err(), "{bad:?} must be a usage error");
+        }
     }
 
     #[test]

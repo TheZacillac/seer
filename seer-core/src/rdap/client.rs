@@ -358,9 +358,12 @@ async fn finish_bootstrap_load(result: Result<BootstrapLoad>) -> Result<()> {
 ///   caller wins the claim — refreshes it on a spawned task. The task owns the
 ///   in-flight guard, so a later caller cannot start a second refresh while it
 ///   runs.
-/// * Cold cache: the winner loads inline (the cache lock is not held across
-///   the network load); losers wait, bounded, for its result via
-///   [`BOOTSTRAP_LOAD_NOTIFY`] instead of failing with "throttled".
+/// * Cold cache: the winner waits for the load; losers wait, bounded, for its
+///   result via [`BOOTSTRAP_LOAD_NOTIFY`] instead of failing with "throttled".
+///
+/// Either way the load runs on its own task, so a caller that goes away (a
+/// client that hangs up, a lookup WHOIS won) does not cancel it and leave
+/// everyone else throttled with nothing cached.
 async fn ensure_bootstrap_with<F>(load: F) -> Result<()>
 where
     F: std::future::Future<Output = Result<BootstrapLoad>> + Send + 'static,
@@ -382,23 +385,22 @@ where
         BootstrapClaim::Busy => return wait_for_in_flight_load(notified).await,
     };
 
+    debug!(stale, "Loading RDAP bootstrap data");
+    let loading = tokio::spawn(async move {
+        let outcome = finish_bootstrap_load(load.await).await;
+        // Clear the in-flight flag and wake losers only after the cache write
+        // above, so they observe its result.
+        drop(guard);
+        outcome
+    });
     if stale {
-        debug!("Serving stale RDAP bootstrap data; refreshing in the background");
-        tokio::spawn(async move {
-            // The result is stored (or logged) for later callers; this one
-            // has already been served the stale data.
-            let _ = finish_bootstrap_load(load.await).await;
-            drop(guard);
-        });
         return Ok(());
     }
-
-    debug!("Loading RDAP bootstrap data");
-    let outcome = finish_bootstrap_load(load.await).await;
-    // Clear the in-flight flag and wake losers only after the cache write
-    // above, so they observe its result.
-    drop(guard);
-    outcome
+    loading.await.unwrap_or_else(|e| {
+        Err(SeerError::RdapBootstrapError(format!(
+            "bootstrap load ended early: {e}"
+        )))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -480,7 +482,7 @@ impl RdapClient {
     ///
     /// Stale-while-revalidate: once the cache holds data, an expired dataset
     /// is served as-is and refreshed by a background task, so no lookup waits
-    /// on IANA after the first load. Only a cold (empty) cache loads inline —
+    /// on IANA after the first load. Only a cold (empty) cache is waited for —
     /// there is nothing to serve until it lands. See [`ensure_bootstrap_with`].
     async fn ensure_bootstrap(&self) -> Result<()> {
         ensure_bootstrap_with(load_bootstrap_data_with_retry(self.retry_policy.clone())).await
@@ -2542,6 +2544,34 @@ mod tests {
             assert!(!cached.is_expired());
             assert_eq!(cached.ttl, BOOTSTRAP_TTL);
         }
+
+        *BOOTSTRAP_CACHE.write().await = None;
+        *BOOTSTRAP_LAST_ATTEMPT.write().await = None;
+    }
+
+    /// Regression: a caller dropped during the cold load took the load with
+    /// it but left the throttle set, so every later lookup failed with
+    /// "throttled and no cache available".
+    #[tokio::test]
+    async fn a_dropped_caller_does_not_cancel_the_cold_load() {
+        let _guard = BOOTSTRAP_TEST_LOCK.lock().await;
+        *BOOTSTRAP_CACHE.write().await = None;
+        *BOOTSTRAP_LAST_ATTEMPT.write().await = None;
+
+        let load = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(full_load())
+        };
+        tokio::time::timeout(Duration::from_millis(10), ensure_bootstrap_with(load))
+            .await
+            .expect_err("the caller gives up first");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ensure_bootstrap_with(async { unreachable!("one load at a time") }),
+        )
+        .await
+        .expect("the next caller waits for the running load")
+        .expect("and is served by it");
 
         *BOOTSTRAP_CACHE.write().await = None;
         *BOOTSTRAP_LAST_ATTEMPT.write().await = None;

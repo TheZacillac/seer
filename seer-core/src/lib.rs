@@ -168,13 +168,15 @@ pub use confusables::{
     find_confusables, generate_candidates, ConfusableCandidate, ConfusableReport,
     RegisteredLookalike,
 };
-pub use diff::{DomainDiff, DomainDiffer};
+pub use diff::{DiffCheck, DomainDiff, DomainDiffer};
 pub use domain_info::{
     describe_epp_status, DomainInfo, DomainInfoSource, ExpiryStatus, StatusDescription,
 };
 #[cfg(feature = "cli")]
 pub use drift::{DriftReport, FieldChange};
 pub use evidence::{EvidenceBundle, EvidenceCollector, HttpCapture};
+#[cfg(feature = "cli")]
+pub use fsutil::{defer_store_notices, take_store_notices};
 pub use headers::{
     audit_headers, CookieFinding, Disclosure, HeaderFinding, HeaderReport, HeaderVerdict,
     DEFAULT_HEADER_TIMEOUT,

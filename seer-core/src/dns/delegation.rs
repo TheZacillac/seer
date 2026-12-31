@@ -423,8 +423,8 @@ enum DirectNs {
     Response {
         /// The response AA bit. `false` for the `NoRecordsFound` path, which
         /// does not carry the header — for this module's queries that path
-        /// only occurs for NODATA/NXDOMAIN responses, which are never
-        /// treated as authoritative NS answers anyway.
+        /// only occurs for NODATA/NXDOMAIN responses, whose authority is
+        /// read from `soa_zone` instead.
         authoritative: bool,
         response_code: ResponseCode,
         /// NS targets for the queried domain from the ANSWER section.
@@ -1191,7 +1191,8 @@ impl DelegationChecker {
     fn build_direct_resolver(&self, host: &str, ip: IpAddr) -> Result<TokioResolver> {
         let config = single_server_config(ip, self.seams.direct_port(host), true);
         let mut builder =
-            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+                .with_tls_config(super::resolver::tls_client_config());
         apply_direct_opts(builder.options_mut(), self.timeout);
         builder
             .build()
@@ -1205,7 +1206,7 @@ impl DelegationChecker {
         match self.resolve_host_ips(host).await {
             Ok(ips) => {
                 let direct = self.ask_addresses(host, &ips, domain).await;
-                (ips, outcome_for_direct(direct))
+                (ips, outcome_for_direct(direct, domain))
             }
             // Unresolvable "glue" is a warning, not lameness: the server was
             // never reached, so nothing is known about its authority.
@@ -1214,9 +1215,15 @@ impl DelegationChecker {
     }
 }
 
-/// Maps a direct-query result onto the per-server probe verdict. Pure so the
-/// lameness-vs-skip policy is unit-testable without a live probe.
-fn outcome_for_direct(direct: DirectNs) -> ProbeOutcome {
+/// Maps a direct-query result onto the per-server probe verdict for
+/// `domain`'s zone. Pure so the lameness-vs-skip policy is unit-testable
+/// without a live probe.
+///
+/// hickory's negative path drops the AA bit, so an authoritative NODATA
+/// for the zone's own NS set is recognized as [`parent_answer`] recognizes
+/// the parent's: by the SOA of `domain` itself in AUTHORITY, which only a
+/// server answering for that zone gives.
+fn outcome_for_direct(direct: DirectNs, domain: &str) -> ProbeOutcome {
     match direct {
         DirectNs::Response {
             response_code: ResponseCode::NXDomain,
@@ -1237,6 +1244,18 @@ fn outcome_for_direct(direct: DirectNs) -> ProbeOutcome {
             LameKind::NoNsRecords,
             "authoritative answer contained no NS records".to_string(),
         ),
+        DirectNs::Response {
+            response_code: ResponseCode::NoError,
+            ref answer_ns,
+            ref authority_ns,
+            soa_zone: Some(ref zone),
+            ..
+        } if answer_ns.is_empty() && authority_ns.is_empty() && zone == domain => {
+            ProbeOutcome::Lame(
+                LameKind::NoNsRecords,
+                "answered for the zone (its SOA) with no NS records".to_string(),
+            )
+        }
         DirectNs::Response { answer_ns, .. } if !answer_ns.is_empty() => ProbeOutcome::Lame(
             LameKind::NotAuthoritative,
             "answered non-authoritatively (AA bit not set)".to_string(),
@@ -1578,7 +1597,7 @@ mod tests {
                 authority_ns: authority.iter().map(|s| s.to_string()).collect(),
                 soa_zone: None,
             };
-        let kind = |direct| match outcome_for_direct(direct) {
+        let kind = |direct| match outcome_for_direct(direct, "example.test") {
             ProbeOutcome::Lame(kind, _) => kind,
             other => panic!("expected lame, got {other:?}"),
         };
@@ -1607,6 +1626,18 @@ mod tests {
             kind(response(false, ResponseCode::NoError, &[], &[])),
             LameKind::EmptyAnswer
         );
+        // Regression: NODATA arrives without the AA bit, so the zone's own
+        // "no NS" read as an empty answer and `NoNsRecords` was dead. The
+        // zone's SOA marks it; another zone's SOA does not.
+        let nodata = |zone: &str| DirectNs::Response {
+            authoritative: false,
+            response_code: ResponseCode::NoError,
+            answer_ns: vec![],
+            authority_ns: vec![],
+            soa_zone: Some(zone.to_string()),
+        };
+        assert_eq!(kind(nodata("example.test")), LameKind::NoNsRecords);
+        assert_eq!(kind(nodata("test")), LameKind::EmptyAnswer);
         assert_eq!(
             kind(DirectNs::Rcode(ResponseCode::Refused)),
             LameKind::ErrorRcode
@@ -1619,8 +1650,10 @@ mod tests {
 
     #[test]
     fn local_no_route_probe_outcome_is_skipped_not_lame() {
-        let outcome =
-            outcome_for_direct(DirectNs::LocalNoRoute("Network is unreachable".to_string()));
+        let outcome = outcome_for_direct(
+            DirectNs::LocalNoRoute("Network is unreachable".to_string()),
+            "x.test",
+        );
         assert!(
             matches!(outcome, ProbeOutcome::Skipped(_)),
             "got {outcome:?}"

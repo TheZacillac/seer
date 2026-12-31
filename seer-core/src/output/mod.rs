@@ -140,32 +140,13 @@ use crate::dns::{AuthenticationTier, PropagationResult, PropagationVerdict};
 use crate::lookup::LookupResult;
 use crate::subdomains::SubdomainStatus;
 use crate::takeover::TakeoverVerdict;
+use crate::validation::is_invisible_format;
 
 static_regex! {
     /// ANSI escape sequences in untrusted text: CSI, OSC (terminated by BEL
     /// or ST — ESC is excluded from the payload so it can't over-consume
     /// across sequences) and the two-byte forms.
     ANSI_ESCAPE_RE = r"\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[A-Z@-_]";
-}
-
-/// Invisible Unicode format characters that reorder or hide text without
-/// being control characters: zero-width space/joiners and LRM/RLM
-/// (U+200B–U+200F), the bidi embeddings and overrides (U+202A–U+202E) and
-/// isolates (U+2066–U+2069), the word joiner and invisible operators
-/// (U+2060–U+2064), the Arabic letter mark (U+061C), the BOM (U+FEFF) and
-/// the tag characters (U+E0000–U+E007F). A "Trojan Source" override can
-/// make remote text read as something it isn't, so every renderer drops them.
-fn is_invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{061C}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
 }
 
 /// Sanitizes untrusted remote text (a WHOIS value, a record's data, a server
@@ -350,6 +331,29 @@ fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
     (!conditions.is_empty()).then(|| conditions.join(", "))
 }
 
+/// What to know before trusting the comparison: findings listed as resolved by
+/// an audit that did not finish, and a baseline recorded before findings
+/// named their subjects.
+fn baseline_advice(report: &crate::audit::AuditReport) -> Vec<String> {
+    let Some(diff) = &report.baseline else {
+        return Vec::new();
+    };
+    let unsure = (!report.complete && !diff.resolved.is_empty()).then(|| {
+        "the audit is incomplete, so a finding listed as resolved may only be unchecked; \
+         record the baseline from a complete run"
+            .to_string()
+    });
+    let any_subject = (diff.any_subject > 0).then(|| {
+        format!(
+            "{} accepted finding(s) were recorded without naming what they cover (ports, \
+             CVEs, TLS versions), so new ones pass; record the baseline again (--record) \
+             to catch them",
+            diff.any_subject
+        )
+    });
+    unsure.into_iter().chain(any_subject).collect()
+}
+
 /// Why the overall letter is lower than its score, in the words every
 /// audit formatter uses, or `None` when nothing capped it.
 fn audit_cap(overall: &crate::audit::OverallGrade) -> Option<String> {
@@ -449,9 +453,9 @@ fn dnssec_depth(tier: AuthenticationTier) -> (&'static str, Option<&'static str>
         AuthenticationTier::DigestOnly => (
             "digest-only (DS↔DNSKEY consistency)",
             Some(
-                "Note: reflects DS/DNSKEY digest consistency only — RRSIG signatures, \
-                 validity periods, and the chain to the root are NOT cryptographically \
-                 verified.",
+                "Note: compares DS and DNSKEY digests, reads the DNSKEY signature's dates and \
+                 asks a validating resolver — RRSIG signatures and the chain to the root are \
+                 NOT cryptographically verified here.",
             ),
         ),
     }
@@ -969,7 +973,7 @@ mod tests {
     fn dnssec_depth_notes_what_each_tier_does_not_verify() {
         assert_eq!(dnssec_depth(AuthenticationTier::Unsigned).1, None);
         let digest = dnssec_depth(AuthenticationTier::DigestOnly).1.unwrap();
-        assert!(digest.contains("RRSIG signatures, validity periods"));
+        assert!(digest.contains("RRSIG signatures and the chain to the root are NOT"));
     }
 
     #[test]

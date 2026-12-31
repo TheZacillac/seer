@@ -245,6 +245,26 @@ fn domain_matches_allowlist(domain: &str, allowlist: &HashSet<String>) -> bool {
     })
 }
 
+/// Invisible Unicode format characters that reorder or hide text without
+/// being control characters: zero-width space/joiners and LRM/RLM
+/// (U+200B–U+200F), the bidi embeddings and overrides (U+202A–U+202E) and
+/// isolates (U+2066–U+2069), the word joiner and invisible operators
+/// (U+2060–U+2064), the Arabic letter mark (U+061C), the BOM (U+FEFF) and
+/// the tag characters (U+E0000–U+E007F). A "Trojan Source" override can
+/// make remote text read as something it isn't, so every renderer drops them.
+pub(crate) fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{061C}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// Converts an internationalized domain name to ASCII (Punycode).
 pub(crate) fn domain_to_ascii(domain: &str) -> Result<String> {
     idna::domain_to_ascii(domain).map_err(|_| {

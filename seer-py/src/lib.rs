@@ -473,8 +473,8 @@ call_fn! {
     /// Origin AS, announced prefix and RPKI validity for a domain's web,
     /// mail and nameserver addresses. Returns the report as a dict.
     routing(domain: String) => ROUTING_CHECKER.check(&domain);
-    /// Find who to report a domain to. `target` is a domain, a host or a
-    /// URL. Returns a dict whose `contacts` list holds the registrar's abuse
+    /// Find who to report a domain to. `target` is a domain, a host, a
+    /// URL or an IP address. Returns a dict whose `contacts` list holds the registrar's abuse
     /// contact and the networks behind the web address, the first
     /// nameserver and the first mail host, each with `roles`, `name`,
     /// `email` and `phone` where the registry publishes them.

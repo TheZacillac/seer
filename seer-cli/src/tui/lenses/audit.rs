@@ -89,10 +89,9 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
             Style::default().fg(theme.subtext),
         )),
     };
-    let strip: Vec<Span> = a
-        .categories
-        .iter()
-        .flat_map(|c| {
+    // Two rows of three: one row of six does not fit an 80-column terminal.
+    let strip = a.categories.chunks(3).map(|row| {
+        Line::from_iter(row.iter().flat_map(|c| {
             let (text, tone) = match (c.state, c.letter) {
                 (CategoryState::Graded, Some(l)) => (l.as_str(), letter_tone(l)),
                 (CategoryState::NotApplicable, _) => ("n/a", Tone::Muted),
@@ -114,11 +113,12 @@ pub fn page(theme: &Theme, data: &LensData, focused: bool, sel: usize) -> Option
                     Style::default().fg(theme.subtext),
                 ),
             ]
-        })
-        .collect();
+        }))
+    });
     // The incomplete notice is kept whole, so a long findings list can
     // never hide it.
-    let mut header = vec![headline, Line::from(strip)];
+    let mut header = vec![headline];
+    header.extend(strip);
     if !a.complete {
         header.push(dot::line(
             theme,
@@ -268,6 +268,33 @@ mod tests {
         assert!(s.contains("TLS"), "{s}");
         assert!(s.contains("No DMARC record"), "{s}");
         assert!(s.contains("incomplete"), "{s}");
+    }
+
+    /// Regression: one row of six grades lost Registration at 80 columns
+    /// (57 is the Details box there).
+    #[test]
+    fn every_category_grade_fits_an_80_column_terminal() {
+        let mut r = report();
+        r.categories = [
+            Category::Email,
+            Category::Web,
+            Category::Tls,
+            Category::Dns,
+            Category::Takeover,
+            Category::Registration,
+        ]
+        .into_iter()
+        .map(|category| CategoryGrade {
+            category,
+            checks_ran: 2,
+            checks_total: 13,
+            ..r.categories[0].clone()
+        })
+        .collect();
+        let data = LensData::Audit(Box::new(r));
+        let theme = Theme::frappe();
+        let s = render_lines(57, 16, |f| render(f, f.area(), &theme, &data, false, 0));
+        assert_eq!(s.matches("2/13").count(), 6, "{s}");
     }
 
     #[test]

@@ -54,7 +54,7 @@ impl Page {
 pub enum Block {
     /// One blank row.
     Gap,
-    /// Rows kept whole: a gauge, a verdict, a row of chips.
+    /// Rows kept whole: a gauge, a verdict.
     Lines(Vec<Line<'static>>),
     /// Remote text, sanitized and wrapped to the width, kept whole.
     Note { text: String, color: Color },

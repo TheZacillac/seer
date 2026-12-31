@@ -871,14 +871,17 @@ pub(super) fn extract_field_with_patterns(text: &str, patterns: &[Regex]) -> Opt
         // occurrence (`Label: \r\n` — the `(.+)` captures just the `\r`) is
         // skipped so CRLF and LF bodies behave alike: under LF the regex
         // engine already steps past an empty `Label:\n` line on its own.
+        // Entities are decoded first, so the trim and the placeholder check
+        // see the value as it reads (`&#82;EDACTED`, `&nbsp;`).
         let first_value = re
             .captures_iter(text)
             .filter_map(|caps| caps.get(1))
-            .map(|m| m.as_str().trim())
-            .find(|v| !v.is_empty());
+            .map(|m| decode_html_entities(m.as_str()))
+            .find(|v| !v.trim().is_empty());
         if let Some(value) = first_value {
+            let value = value.trim();
             if !is_placeholder_value(value) {
-                return Some(decode_html_entities(value).into_owned());
+                return Some(value.to_string());
             }
         }
     }
@@ -927,7 +930,8 @@ const HTML_ENTITIES: &[(&str, &str)] = &[
 
 /// Decodes HTML entities in a reply value: the named ones in
 /// [`HTML_ENTITIES`] and numeric `&#233;` / `&#xE9;`. Anything else,
-/// including a bare `&`, is left as written.
+/// including a bare `&` and a numeric entity for a control character
+/// (`&#10;`, `&#x9b;`), is left as written.
 fn decode_html_entities(value: &str) -> std::borrow::Cow<'_, str> {
     static_regex! {
         ENTITY = r"&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z]{2,8});";
@@ -942,7 +946,9 @@ fn decode_html_entities(value: &str) -> std::borrow::Cow<'_, str> {
                 Some(hex) => u32::from_str_radix(hex, 16).ok(),
                 None => num.parse().ok(),
             };
-            code.and_then(char::from_u32).map(String::from)
+            code.and_then(char::from_u32)
+                .filter(|c| !c.is_control())
+                .map(String::from)
         } else {
             HTML_ENTITIES
                 .iter()
@@ -1316,6 +1322,8 @@ fn extract_status_top_level(raw: &str) -> Vec<String> {
         // `registrar locked`).
         if let Some(rest) = value_opt {
             for entry in rest.split(',') {
+                // Decode before the whitespace split, as values are.
+                let entry = decode_html_entities(entry);
                 let phrase = entry
                     .split_whitespace()
                     .take_while(|word| {
@@ -1325,11 +1333,7 @@ fn extract_status_top_level(raw: &str) -> Vec<String> {
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                push_bounded(
-                    &mut statuses,
-                    decode_html_entities(&phrase).into_owned(),
-                    MAX_STATUSES,
-                );
+                push_bounded(&mut statuses, phrase, MAX_STATUSES);
             }
         }
     }
@@ -3258,6 +3262,22 @@ Name Server: ns2.example.com
                 .registrar
                 .as_deref(),
             Some("Netmaster & Co")
+        );
+    }
+
+    #[test]
+    fn entities_are_decoded_before_the_trim_and_the_placeholder_check() {
+        let r = generic(
+            "x.com",
+            "Registrar: &#82;EDACTED\nRegistrant Name: Foo&#10;Bar&#32;\nRegistrant Organization: &#x9b;31mEvil\n",
+        );
+        assert_eq!(r.registrar, None);
+        // A control character stays as its entity; the trailing blank is trimmed.
+        assert_eq!(r.registrant.as_deref(), Some("Foo&#10;Bar"));
+        assert_eq!(r.organization.as_deref(), Some("&#x9b;31mEvil"));
+        assert_eq!(
+            generic("nic.tg", "Status: &nbsp;Activ&eacute;&nbsp;\n").status,
+            vec!["Activé"]
         );
     }
 

@@ -6,6 +6,7 @@ use ratatui::layout::Constraint;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Row;
+use seer_core::diff::DiffCheck;
 use seer_core::output::sanitize_line;
 
 use crate::tui::action::{LensData, LensState};
@@ -89,32 +90,60 @@ fn pair<T: Display>((a, b): &(Option<T>, Option<T>)) -> (String, String) {
 /// failed: their rows read "—", which alone would look like a real absence.
 fn comparison(theme: &Theme, page: Page, d: &seer_core::diff::DomainDiff) -> Page {
     let (reg, dns, ssl) = (&d.registration, &d.dns, &d.ssl);
-    let joined = |(a, b): &(Vec<String>, Vec<String>)| {
-        (sanitize_line(&a.join(", ")), sanitize_line(&b.join(", ")))
+    // Sorted: servers rotate record order, which is not a difference.
+    let list = |values: &[String]| {
+        let mut values = values.to_vec();
+        values.sort();
+        sanitize_line(&values.join(", "))
     };
-    let raw = [
-        ("registrar", pair(&reg.registrar)),
-        ("organization", pair(&reg.organization)),
-        ("created", pair(&reg.created)),
-        ("expires", pair(&reg.expires)),
-        ("A records", joined(&dns.a_records)),
-        ("nameservers", joined(&dns.nameservers)),
-        ("resolves", pair(&dns.resolves)),
-        ("ssl issuer", pair(&ssl.issuer)),
-        ("ssl valid until", pair(&ssl.valid_until)),
-        ("ssl days", pair(&ssl.days_remaining)),
-        ("ssl ok", pair(&ssl.is_valid)),
+    let joined = |(a, b): &(Vec<String>, Vec<String>)| (list(a), list(b));
+    let sections = [
+        (
+            DiffCheck::Registration,
+            vec![
+                ("registrar", pair(&reg.registrar)),
+                ("organization", pair(&reg.organization)),
+                ("created", pair(&reg.created)),
+                ("expires", pair(&reg.expires)),
+            ],
+        ),
+        (
+            DiffCheck::Dns,
+            vec![
+                ("A records", joined(&dns.a_records)),
+                ("nameservers", joined(&dns.nameservers)),
+                ("resolves", pair(&dns.resolves)),
+            ],
+        ),
+        (
+            DiffCheck::Ssl,
+            vec![
+                ("ssl issuer", pair(&ssl.issuer)),
+                ("ssl valid until", pair(&ssl.valid_until)),
+                ("ssl days", pair(&ssl.days_remaining)),
+                ("ssl ok", pair(&ssl.is_valid)),
+            ],
+        ),
     ];
-    let rows = raw
+    let rows = sections
         .into_iter()
-        .map(|(field, (a_val, b_val))| {
-            let same = a_val == b_val;
-            let indicator = if same { "=" } else { "≠" };
-            let value_color = if same { theme.text } else { theme.yellow };
+        .flat_map(|(check, fields)| {
+            let compared = d.compared(check);
+            fields.into_iter().map(move |field| (compared, field))
+        })
+        .map(|(compared, (field, (a_val, b_val)))| {
+            // A failed check leaves one side unknown: no match, no difference.
+            let (indicator, label_color, value_color) = if !compared {
+                ("?", theme.overlay0, theme.text)
+            } else if a_val == b_val {
+                ("=", theme.overlay0, theme.text)
+            } else {
+                ("≠", theme.yellow, theme.yellow)
+            };
             Row::new(vec![
                 Span::styled(
                     format!("{indicator} {field:<16}"),
-                    Style::default().fg(if same { theme.overlay0 } else { theme.yellow }),
+                    Style::default().fg(label_color),
                 ),
                 Span::styled(a_val, Style::default().fg(value_color)),
                 Span::styled(b_val, Style::default().fg(value_color)),
@@ -195,15 +224,31 @@ mod tests {
     fn failed_checks_are_listed() {
         let theme = Theme::frappe();
         let mut diff = diff_fixture();
-        diff.errors = vec!["b.com: status check failed: HTTP request failed".into()];
+        diff.errors = vec!["b.com: ssl check failed: connection refused".into()];
         let state = LensState::Loaded(LensData::Diff(Box::new(diff)));
         let text = render_text(100, 24, |f| {
             render(f, f.area(), &theme, Some("a.com"), "b.com", false, &state);
         });
         assert!(
-            text.contains("b.com: status check failed"),
+            text.contains("b.com: ssl check failed"),
             "errors are shown: {text}"
         );
+        assert!(text.contains("? ssl issuer"), "unknown, not equal: {text}");
+        assert!(text.contains("≠ registrar"), "{text}");
+    }
+
+    /// Regression: the same nameservers in another order read as a difference.
+    #[test]
+    fn record_order_is_not_a_difference() {
+        let theme = Theme::frappe();
+        let mut diff = diff_fixture();
+        let ns = |names: [&str; 2]| names.map(String::from).to_vec();
+        diff.dns.nameservers = (ns(["ns1.x", "ns2.x"]), ns(["ns2.x", "ns1.x"]));
+        let state = LensState::Loaded(LensData::Diff(Box::new(diff)));
+        let text = render_text(100, 24, |f| {
+            render(f, f.area(), &theme, Some("a.com"), "b.com", false, &state);
+        });
+        assert!(text.contains("= nameservers"), "{text}");
     }
 
     #[test]

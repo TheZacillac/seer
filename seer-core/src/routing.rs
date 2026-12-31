@@ -23,8 +23,10 @@
 //!
 //! **Bounds:** at most `MAX_ADDRESSES` addresses; every DNS lookup under
 //! the resolver's timeout and every HTTP call under the HTTP timeout, at
-//! most `RPKI_CONCURRENCY` of those at once. Single attempt each, like
-//! every probe. Reserved addresses are skipped: they are announced by
+//! most `RPKI_CONCURRENCY` of those at once. Each DNS lookup goes through
+//! `DnsResolver::resolve`: at most two sends (see
+//! `resolver::RESOLVER_ATTEMPTS`), each under the DNS timeout; each HTTP
+//! call is sent once. Reserved addresses are skipped: they are announced by
 //! nobody, and are never sent to a third party.
 
 use std::collections::BTreeMap;
@@ -393,12 +395,17 @@ impl RoutingChecker {
                     e.sanitized_message()
                 ));
             }
+            let found = out.len();
+            let failed = a.is_err() || aaaa.is_err();
             for records in [a, aaaa].into_iter().flatten() {
                 for ip in records.iter().filter_map(|r| r.data.ip()) {
                     if !crate::net::is_reserved_ip(ip) {
                         out.push((ip, host.clone()));
                     }
                 }
+            }
+            if out.len() == found && !failed && role != AddressRole::Web {
+                notes.push(format!("{host} has no public address."));
             }
         }
         (out, notes)
@@ -801,6 +808,23 @@ mod tests {
 
     /// An address nobody announces has no origin and an unknown RPKI
     /// state, and no validation call is made for it.
+    /// Regression: an empty report without a note reads as "no nameservers".
+    #[tokio::test]
+    async fn a_nameserver_without_an_address_is_noted() {
+        let port = spawn_mock_dns_fn(|_, qtype| match qtype {
+            WireType::NS => MockReply::Answer(vec![RData::NS(NS(name("ns1.sub.example.")))]),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let checker = RoutingChecker::for_test(mock_dns_resolver_default(port), String::new());
+        let report = checker
+            .check_roles("sub.example", &[AddressRole::Ns])
+            .await
+            .unwrap();
+        assert!(report.addresses.is_empty());
+        assert_eq!(report.notes, ["ns1.sub.example has no public address."]);
+    }
+
     #[tokio::test]
     async fn an_unannounced_address_is_unknown() {
         let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {

@@ -25,7 +25,8 @@
 //! `[redacted:<8 hex>]`: a SHA-256 of the lowercased value under a salt
 //! drawn fresh for each export, so one name gets one token throughout a
 //! report (patterns stay visible) but tokens cannot be matched across
-//! reports or reversed by hashing likely names.
+//! reports or reversed by hashing likely names. The home directory is
+//! replaced by `~` first, so paths in log fields don't carry the user's name.
 //!
 //! Export only reads the local files and writes to the writer it is given.
 
@@ -145,6 +146,7 @@ pub fn export_to<W: Write>(
     let redactor = if options.redact {
         Some(Redactor {
             salt: rand::random(),
+            home: home_forms(std::env::home_dir()),
         })
     } else {
         None
@@ -296,8 +298,9 @@ static_regex! {
     /// One alternation, so a single left-to-right pass tokenizes each
     /// value: emails, then IPv6 candidates (validated in code; the first
     /// form ends in a dotted quad, as `::ffff:192.0.2.1` does), IPv4,
-    /// domain names. Names may be Unicode (`пример.рф`), not just ASCII.
-    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>\b(?:[\p{L}\p{N}_](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+\p{L}(?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])\b\.?)";
+    /// domain names. Names may be Unicode (`пример.рф`), not just ASCII:
+    /// `\p{M}` and the two joiners are part of Indic, Thai and NFD labels.
+    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}[\p{L}\p{M}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>(?:[\p{L}\p{N}\p{So}\x{1F3FB}-\x{1F3FF}↔_](?:[\p{L}\p{M}\p{N}\p{So}\x{1F3FB}-\x{1F3FF}↔_\u200C\u200D-]{0,61}[\p{L}\p{M}\p{N}\p{So}\x{1F3FB}-\x{1F3FF}↔])?\.)+\p{L}(?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])\b\.?)";
 }
 
 /// Top-level keys never redacted: they carry no remote value and the
@@ -306,6 +309,27 @@ const KEEP_KEYS: [&str; 3] = ["timestamp", "level", "target"];
 
 struct Redactor {
     salt: [u8; 16],
+    /// The home directory as it appears in a value (plain, and with `Debug`'s
+    /// escaped backslashes on Windows), replaced by `~` before the pattern
+    /// pass: paths in log fields carry the user's name.
+    home: Vec<String>,
+}
+
+/// The spellings of `home` that a log value may hold, longest first; none
+/// for a missing or root home (replacing `/` would mangle every path).
+fn home_forms(home: Option<std::path::PathBuf>) -> Vec<String> {
+    let Some(plain) = home
+        .map(|h| h.display().to_string())
+        .filter(|h| h.trim_end_matches(['/', '\\']).len() > 1)
+    else {
+        return Vec::new();
+    };
+    let escaped = plain.replace('\\', "\\\\");
+    if escaped == plain {
+        vec![plain]
+    } else {
+        vec![escaped, plain]
+    }
 }
 
 impl Redactor {
@@ -321,7 +345,15 @@ impl Redactor {
 
     fn redact_value(&self, value: &mut Value) {
         match value {
-            Value::String(s) => *s = self.redact_str(s),
+            Value::String(s) => {
+                let mut text = std::mem::take(s);
+                for home in &self.home {
+                    if text.contains(home.as_str()) {
+                        text = text.replace(home.as_str(), "~");
+                    }
+                }
+                *s = self.redact_str(&text);
+            }
             Value::Array(items) => items.iter_mut().for_each(|v| self.redact_value(v)),
             Value::Object(map) => map.values_mut().for_each(|v| self.redact_value(v)),
             _ => {}
@@ -556,7 +588,10 @@ mod tests {
 
     #[test]
     fn redaction_leaves_rust_paths_times_and_versions_alone() {
-        let r = Redactor { salt: [0; 16] };
+        let r = Redactor {
+            salt: [0; 16],
+            home: Vec::new(),
+        };
         for keep in [
             "seer_core::dns::resolver",
             "took 12:30:45",
@@ -573,7 +608,10 @@ mod tests {
     /// and emails were left whole.
     #[test]
     fn redaction_covers_embedded_ipv4_and_unicode_names() {
-        let r = Redactor { salt: [0; 16] };
+        let r = Redactor {
+            salt: [0; 16],
+            home: Vec::new(),
+        };
         for (line, secrets) in [
             ("connect to ::ffff:192.0.2.1 failed", &["192", "0.2.1"][..]),
             ("addr 2001:db8::192.0.2.1", &["2001", "0.2.1"]),
@@ -581,9 +619,22 @@ mod tests {
             ("lookup пример.рф failed", &["пример", "рф"]),
             ("user bob@exämple.com", &["bob", "exämple"]),
             ("münchen.de answered", &["münchen"]),
+            ("lookup हिन्दी.com failed", &["हिन्", "com"]),
+            ("lookup उदाहरण.भारत failed", &["उदाहरण", "भार"]),
+            ("lookup 💩.la failed", &["💩", "la"]),
+            ("lookup 👍🏽.ws failed", &["👍", "🏽", "ws"]),
+            ("lookup ↔.ws failed", &["↔", "ws"]),
+            ("lookup i❤\u{FE0F}.ws failed", &["i❤", "ws"]),
+            ("lookup ไทยที่.ไทย failed", &["ไทย"]),
+            ("lookup mu\u{308}nchen.de failed", &["nchen", "mu"]),
+            ("lookup නම\u{0DCA}\u{200D}රී.com failed", &["නම", "com"]),
             ("peer:2001:db8::1 refused", &["2001", "db8"]),
             ("v=spf1 ip6:2001:db8:85a3::/48 -all", &["2001", "85a3"]),
             ("nameserver:2606:4700:4700::1111", &["2606", "4700"]),
+            (
+                "lookup mail_server.example.com via",
+                &["mail_server", "example"],
+            ),
         ] {
             let out = r.redact_str(line);
             assert!(out.contains("[redacted:"), "{line} -> {out}");
@@ -621,10 +672,42 @@ mod tests {
         );
     }
 
+    /// Regression: a redacted export kept `/home/<user>/` in path fields,
+    /// both as `%path` (plain) and `?path` (`Debug`, quoted).
+    #[test]
+    fn redaction_replaces_the_home_directory() {
+        let r = Redactor {
+            salt: [0; 16],
+            home: home_forms(Some("/home/zac".into())),
+        };
+        let mut entry = serde_json::json!({
+            "fields": {
+                "path": "/home/zac/.seer/history.json",
+                "message": "Loaded config",
+                "debug": "\"/home/zac/.seer/config.toml\"",
+            }
+        });
+        r.redact_entry(&mut entry);
+        let out = entry.to_string();
+        assert!(!out.contains("zac"), "{out}");
+        assert!(out.contains("~/.seer/"), "{out}");
+        assert!(home_forms(Some("/".into())).is_empty());
+        assert_eq!(
+            home_forms(Some(r"C:\Users\zac".into())),
+            [r"C:\\Users\\zac", r"C:\Users\zac"]
+        );
+    }
+
     #[test]
     fn tokens_differ_between_exports() {
-        let a = Redactor { salt: [1; 16] };
-        let b = Redactor { salt: [2; 16] };
+        let a = Redactor {
+            salt: [1; 16],
+            home: Vec::new(),
+        };
+        let b = Redactor {
+            salt: [2; 16],
+            home: Vec::new(),
+        };
         assert_ne!(a.token("example.com"), b.token("example.com"));
         assert_eq!(a.token("example.com"), a.token("EXAMPLE.com."));
     }

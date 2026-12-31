@@ -8,9 +8,12 @@ its result in. The views are the ``_UI_RESOURCES`` table, served by
 """
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 import re
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from importlib.resources import files
@@ -48,6 +51,7 @@ from .._contract import (
     AUDIT_CHECK_NAME_MAX_LENGTH,
     AUDIT_CHECKS_MAX,
     BULK_LIMIT,
+    CONCURRENCY_DEFAULT,
     DOMAIN_MAX_LENGTH,
     EXPIRING_SOON_DAYS,
     HEAVY_LIMIT,
@@ -62,7 +66,7 @@ from .._contract import (
     TLD_TOKEN_RE,
 )
 from .._env import rate_limit_storage_uri
-from .._run import run_bulk, run_heavy, run_seer
+from .._run import run_bulk, run_heavy, run_seer, stop_dispatch
 from ..errors import ServerBusy, clean_message
 from ..ssrf import guarded
 from ._drain import drain_grace, drain_on_eof
@@ -220,7 +224,7 @@ def _require_domains(arguments: dict[str, Any]) -> list[str]:
     return domains
 
 
-def _get_concurrency(arguments: dict[str, Any], default: int = 10) -> int:
+def _get_concurrency(arguments: dict[str, Any], default: int = CONCURRENCY_DEFAULT) -> int:
     """Extract and validate an optional concurrency argument."""
     concurrency = arguments.get("concurrency", default)
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
@@ -331,7 +335,7 @@ def _scan(binding: str) -> Handler:
 
     async def run(arguments: dict[str, Any]) -> Any:
         domain = _require_str(arguments, "domain")
-        concurrency = _get_concurrency(arguments, default=10)
+        concurrency = _get_concurrency(arguments)
         return await run_bulk(getattr(seer, binding), domain, concurrency)
 
     return run
@@ -341,7 +345,7 @@ def _bulk(
     binding: str,
     *,
     record_type: bool = False,
-    default_concurrency: int = 10,
+    default_concurrency: int = CONCURRENCY_DEFAULT,
 ) -> Handler:
     """``seer.<binding>(domains, [record_type,] concurrency)``.
 
@@ -398,7 +402,7 @@ async def _subdomains(arguments: dict[str, Any]) -> Any:
     if not isinstance(resolve, bool):
         raise ValueError(f"'resolve' must be a boolean (got {type(resolve).__name__})")
     if resolve:
-        concurrency = _get_concurrency(arguments, default=10)
+        concurrency = _get_concurrency(arguments)
         return await run_bulk(seer.subdomains_classify, domain, concurrency)
     return await run_heavy(seer.subdomains, domain)
 
@@ -440,7 +444,9 @@ def _domains(verb: str) -> dict[str, Any]:
     }
 
 
-def _concurrency(what: str = "Number of concurrent requests", default: int = 10) -> dict[str, Any]:
+def _concurrency(
+    what: str = "Number of concurrent requests", default: int = CONCURRENCY_DEFAULT
+) -> dict[str, Any]:
     return {
         "type": "integer",
         "description": f"{what} (default: {default}, max: {MAX_CONCURRENCY})",
@@ -530,7 +536,7 @@ _UI_RESOURCES: dict[str, _UiResource] = {
     ),
     _CERTIFICATE_VIEW: _UiResource(
         "Seer certificate card",
-        "Certificate card for seer_ssl: trust and name match, days left on a ring, "
+        "Certificate card for seer_ssl: dates and name match, days left on a ring, "
         "warnings, TLS versions and weak ciphers, the chain from the site to its root, "
         "covered names and CAA.",
         "certificate.html",
@@ -936,8 +942,8 @@ _TOOLS: dict[str, _Tool] = {
     "seer_abuse": _Tool(
         "Find who to report a domain to: the registrar's abuse contact and the abuse "
         "contacts of the networks behind its web address, first nameserver and first mail "
-        "host, each with the roles it holds.",
-        _DOMAIN_SCHEMA,
+        "host, each with the roles it holds. An IP address gives its network's contact.",
+        _object("domain", domain=_string("Domain name, URL or IP address (e.g., 'example.com')")),
         _single("abuse"),
         MODERATE_LIMIT,
     ),
@@ -1338,7 +1344,22 @@ def run():
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    asyncio.run(main())
+    status = 1
+    try:
+        asyncio.run(main())
+        status = 0
+    finally:
+        # A call the client is gone for can't be cancelled, and exit would wait
+        # for its thread; its answer can't be delivered, so leave without it.
+        # Also when main() raised: a client that closed both pipes makes the
+        # SDK's last write a BrokenPipeError.
+        if not stop_dispatch(wait=0.5):
+            logger.info("exiting with a cancelled call still running", exc_info=status != 0)
+            logging.shutdown()
+            with contextlib.suppress(OSError):
+                sys.stdout.flush()
+                sys.stderr.flush()
+            os._exit(status)
 
 
 if __name__ == "__main__":

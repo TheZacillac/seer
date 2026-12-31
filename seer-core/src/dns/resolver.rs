@@ -36,7 +36,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::future::{self, Either};
@@ -48,8 +48,8 @@ use hickory_resolver::lookup::Lookup;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::rr::{Name, RecordType as HickoryRecordType};
-use hickory_resolver::TokioResolver;
-use tracing::{debug, instrument};
+use hickory_resolver::{TlsConfig, TokioResolver};
+use tracing::{debug, instrument, warn};
 
 use super::names::{
     parse_srv_query, prepare_query, ptr_query_name, srv_format_error, srv_query_name,
@@ -97,7 +97,7 @@ const DEFAULT_UPSTREAM: &str = "default (Google Public DNS)";
 /// (typically one HINFO or a single RRset), so seer queries these types
 /// concurrently instead. One list for [`DnsResolver::resolve`] and
 /// [`DnsResolver::query`], so the two cannot drift.
-const ANY_TYPES: [RecordType; 11] = [
+pub(crate) const ANY_TYPES: [RecordType; 11] = [
     RecordType::A,
     RecordType::AAAA,
     RecordType::CNAME,
@@ -145,14 +145,27 @@ pub(crate) fn apply_standard_opts(opts: &mut ResolverOpts, timeout: Duration) {
     opts.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
 }
 
+/// hickory's TLS client config for DoT and DoH, built once. Given none,
+/// `ResolverBuilder::build` makes its own, and seer builds a resolver per
+/// uncached or one-off lookup (propagation, follow, delegation probes). A
+/// clone shares the verifier and its root store.
+static TLS_CLIENT_CONFIG: LazyLock<rustls::ClientConfig> = LazyLock::new(|| {
+    TlsConfig::new()
+        .expect("TLS config cannot fail with the bundled webpki root store")
+        .config
+});
+
+/// A copy of [`TLS_CLIENT_CONFIG`], for a resolver builder or the transport.
+pub(crate) fn tls_client_config() -> rustls::ClientConfig {
+    TLS_CLIENT_CONFIG.clone()
+}
+
 /// Build a TokioResolver pre-configured with the given upstream config and
 /// our standard options (timeout, retries, no hosts-file consultation).
 ///
-/// Build only fails when hickory cannot construct its rustls TLS context
-/// (needed for DoT/DoH upstreams). With the `webpki-roots` feature supplying
-/// the root store, that construction is infallible in practice, but the
-/// fallible signature is kept honest so a future root-store change degrades
-/// to a typed error instead of a panic.
+/// hickory's build is fallible only for its own rustls TLS context, which
+/// is passed in ([`tls_client_config`]); the signature stays fallible so a
+/// future hickory change degrades to a typed error instead of a panic.
 fn build_resolver(config: ResolverConfig, timeout: Duration) -> Result<TokioResolver> {
     build_resolver_with(config, |opts| apply_standard_opts(opts, timeout))
 }
@@ -162,7 +175,8 @@ fn build_resolver_with(
     config: ResolverConfig,
     configure: impl FnOnce(&mut ResolverOpts),
 ) -> Result<TokioResolver> {
-    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+        .with_tls_config(tls_client_config());
     configure(builder.options_mut());
     builder
         .build()
@@ -997,13 +1011,15 @@ impl DnsResolver {
 
     /// [`resolve_uncached`](Self::resolve_uncached) for a name already
     /// prepared, which it must not prepare again (see [`PreparedName`]):
-    /// `follow` prepares its name once, before the first iteration.
+    /// `follow` prepares its name once, before the first iteration. Also
+    /// returns the types an ANY could not read, whose records `follow` must
+    /// not take for removed.
     pub(crate) async fn resolve_uncached_prepared(
         &self,
         domain: &PreparedName,
         record_type: RecordType,
         nameserver: Option<&str>,
-    ) -> Result<Vec<DnsRecord>> {
+    ) -> Result<(Vec<DnsRecord>, Vec<RecordType>)> {
         self.resolve_prepared(domain, record_type, nameserver, true)
             .await
     }
@@ -1021,16 +1037,18 @@ impl DnsResolver {
         let domain = prepare_query(domain, record_type)?;
         self.resolve_prepared(&domain, record_type, nameserver, fresh)
             .await
+            .map(|(records, _)| records)
     }
 
-    /// [`resolve_on`](Self::resolve_on) past name preparation.
+    /// [`resolve_on`](Self::resolve_on) past name preparation, with the
+    /// types an ANY could not read.
     async fn resolve_prepared(
         &self,
         domain: &PreparedName,
         record_type: RecordType,
         nameserver: Option<&str>,
         fresh: bool,
-    ) -> Result<Vec<DnsRecord>> {
+    ) -> Result<(Vec<DnsRecord>, Vec<RecordType>)> {
         let target = self.upstream(nameserver, fresh).await?;
 
         debug!(
@@ -1038,7 +1056,10 @@ impl DnsResolver {
             "Resolving DNS"
         );
 
-        match record_type {
+        if record_type == RecordType::ANY {
+            return self.resolve_any(&target, domain).await;
+        }
+        let records = match record_type {
             RecordType::SRV => match parse_srv_query(domain) {
                 // dig-style `_service._proto.name` queries resolve directly.
                 Some((service, protocol, name)) => {
@@ -1049,9 +1070,9 @@ impl DnsResolver {
                 // as an input error (permanent), not a transient DNS failure.
                 None => Err(srv_format_error()),
             },
-            RecordType::ANY => self.resolve_any(&target, domain).await,
             single => self.resolve_type(&target, domain, single).await,
-        }
+        }?;
+        Ok((records, Vec::new()))
     }
 
     /// Core SRV resolution against an already-built resolver, behind the
@@ -1162,7 +1183,7 @@ impl DnsResolver {
         &self,
         target: &ResolveTarget<'_>,
         domain: &str,
-    ) -> Result<Vec<DnsRecord>> {
+    ) -> Result<(Vec<DnsRecord>, Vec<RecordType>)> {
         // Query the ANY types concurrently — previously these ran serially,
         // making `ANY` ~7x slower than a single query (#61). `join_all`
         // preserves input order, so the merged record list keeps the
@@ -1176,10 +1197,15 @@ impl DnsResolver {
         .await;
 
         // An empty answer still counts as success; only when every type
-        // errored is that error surfaced. A record list has nowhere to carry
-        // the failed types — `query()` reports them.
-        let (record_sets, _failed) = fold_any(results)?;
-        Ok(dedupe_records(record_sets.into_iter().flatten()))
+        // errored is that error surfaced.
+        let (record_sets, failed) = fold_any(results)?;
+        for (record_type, e) in &failed {
+            warn!(%domain, %record_type, error = %e, "ANY lookup incomplete: one type failed");
+        }
+        Ok((
+            dedupe_records(record_sets.into_iter().flatten()),
+            failed.into_iter().map(|(t, _)| t).collect(),
+        ))
     }
 }
 
@@ -1369,6 +1395,15 @@ mod tests {
     use hickory_resolver::proto::rr::rdata::svcb::{SvcParamValue, SVCB};
     use hickory_resolver::proto::rr::rdata::CAA;
     use hickory_resolver::proto::rr::{RData as HickoryRData, Record};
+
+    /// DNS-5: every resolver build used to make its own rustls client config
+    /// (root store, verifier). The copies handed out now share one.
+    #[test]
+    fn resolvers_share_one_tls_client_config() {
+        let (a, b) = (tls_client_config(), tls_client_config());
+        assert!(Arc::ptr_eq(a.crypto_provider(), b.crypto_provider()));
+        build_resolver(google_or_pinned(None), DEFAULT_DNS_TIMEOUT).unwrap();
+    }
 
     /// Regression: an intermittent 5-second stall on every default-resolver
     /// lookup, and an outright `seer doctor` FAIL, on hosts that advertise an
@@ -3959,7 +3994,8 @@ mod tests {
         let records = resolver
             .resolve_uncached_prepared(&tld, RecordType::A, Some("127.0.0.1"))
             .await
-            .expect("a prepared single label resolves");
+            .expect("a prepared single label resolves")
+            .0;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].name, "com");
 

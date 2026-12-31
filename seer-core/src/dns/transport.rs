@@ -82,14 +82,14 @@ impl Transport {
     /// A transport with seer's standard resolver options
     /// ([`apply_standard_opts`]) and `timeout` per query.
     ///
-    /// The `expect` is the invariant `resolver::build_plain_resolver`
-    /// relies on: the TLS client config is the only fallible step, and with
-    /// the bundled webpki root store its construction cannot fail.
+    /// The TLS client config is the one every resolver shares
+    /// (`resolver::tls_client_config`).
     pub(crate) fn new(timeout: Duration) -> Self {
         let mut options = ResolverOpts::default();
         apply_standard_opts(&mut options, timeout);
-        let tls =
-            TlsConfig::new().expect("TLS config cannot fail with the bundled webpki root store");
+        let tls = TlsConfig {
+            config: super::resolver::tls_client_config(),
+        };
         Self {
             cx: Arc::new(PoolContext::new(options, tls)),
         }
@@ -255,6 +255,16 @@ impl NoResponse {
             failures: vec![(ip, "timed out".to_string())],
             unasked: None,
         }
+    }
+
+    /// True when no server got to respond in time: each one asked timed
+    /// out, and the deadline (if it struck) left the rest unasked.
+    pub(crate) fn all_timed_out(&self) -> bool {
+        (!self.failures.is_empty() || self.unasked.is_some())
+            && self
+                .failures
+                .iter()
+                .all(|(_, reason)| reason == "timed out")
     }
 
     /// The first reason, without its server address — for a caller that

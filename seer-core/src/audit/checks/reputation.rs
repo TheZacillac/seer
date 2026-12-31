@@ -49,8 +49,8 @@ fn run_blocklist<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 }
 
 /// Records the blocklist run: incomplete when no list answered, or when a
-/// failed A or MX lookup left addresses unasked and nothing was found among
-/// the rest. Pure.
+/// failed A or MX lookup or the address cap left addresses unasked and
+/// nothing was found among the rest. Pure.
 fn blocklist_output(out: &mut CheckOutput, report: &BlocklistReport) {
     if report.lists_checked == 0 {
         out.incomplete(BLOCKLIST_CHECK, Category::Email, "no blocklist answered");
@@ -59,9 +59,9 @@ fn blocklist_output(out: &mut CheckOutput, report: &BlocklistReport) {
     let findings = assess_blocklists(report);
     if findings.is_empty() && !report.unchecked.is_empty() {
         let reason = if report.unchecked.contains(&TargetRole::Mx) {
-            "the mail hosts' addresses could not be looked up"
+            "not every mail host address was checked (a failed lookup or the address cap)"
         } else {
-            "the domain's addresses could not be looked up"
+            "not every address of the domain was checked (a failed lookup or the address cap)"
         };
         out.incomplete(BLOCKLIST_CHECK, Category::Email, reason);
     } else {
@@ -136,8 +136,20 @@ fn run_rpki<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 
 /// Records the RPKI run: incomplete when no nameserver address had a
 /// readable RPKI state, or when some had none and nothing was found among
-/// the rest. Pure.
+/// the rest. A name below the registrable domain that has no nameservers of
+/// its own (none found, none failed) has nothing to check. Pure.
 fn rpki_output(out: &mut CheckOutput, report: &RoutingReport) {
+    if report.addresses.is_empty()
+        && report.notes.is_empty()
+        && crate::psl::registrable_parent(&report.domain).is_some()
+    {
+        out.not_applicable(
+            RPKI_CHECK,
+            Category::Dns,
+            "the name is not a zone of its own",
+        );
+        return;
+    }
     if report
         .addresses
         .iter()
@@ -395,5 +407,32 @@ mod tests {
             &routing(&[RpkiStatus::Invalid, RpkiStatus::Unknown]),
         );
         assert_eq!(out.findings.len(), 1);
+    }
+
+    /// Regression: a subdomain has no NS records, so its audit could never
+    /// be complete.
+    #[test]
+    fn a_name_without_nameservers_of_its_own_has_no_rpki_check() {
+        let status = |domain: &str, notes: Vec<String>| {
+            let mut report = routing(&[]);
+            report.domain = domain.into();
+            report.notes = notes;
+            let mut out = CheckOutput::default();
+            rpki_output(&mut out, &report);
+            out.runs.remove(0).status
+        };
+        assert!(matches!(
+            status("app.example.com", vec![]),
+            CheckStatus::NotApplicable { .. }
+        ));
+        for (domain, notes) in [
+            ("app.example.com", vec!["NS lookup failed".to_string()]),
+            ("example.com", vec![]),
+        ] {
+            assert!(
+                matches!(status(domain, notes), CheckStatus::Incomplete { .. }),
+                "{domain}"
+            );
+        }
     }
 }
