@@ -290,10 +290,15 @@ fn run_ports<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
 }
 
 /// The ports that accepted, or `None` when no connect ever left this machine
-/// (an IPv6-only host seen from IPv4), which says nothing about them. Pure.
+/// (an IPv6-only host seen from IPv4), which says nothing about them. "Host
+/// unreachable" is also what a firewall that rejects sends back, so it
+/// counts as closed. Pure.
 fn open_ports(results: Vec<(SocketAddr, std::io::Result<bool>)>) -> Option<Vec<SocketAddr>> {
-    let unrouted =
-        |(_, r): &(_, std::io::Result<bool>)| r.as_ref().is_err_and(crate::dns::is_local_no_route);
+    let unrouted = |(_, r): &(_, std::io::Result<bool>)| {
+        r.as_ref().is_err_and(|e| {
+            e.kind() != std::io::ErrorKind::HostUnreachable && crate::dns::is_local_no_route(e)
+        })
+    };
     if !results.is_empty() && results.iter().all(unrouted) {
         return None;
     }
@@ -518,12 +523,14 @@ mod tests {
     /// port open".
     #[test]
     fn ports_are_unknown_only_when_nothing_was_routable() {
-        use std::io::ErrorKind::{ConnectionRefused, NetworkUnreachable};
+        use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
         let at = |port: u16| SocketAddr::from(([192, 0, 2, 1], port));
         let unrouted = |port| (at(port), Err(NetworkUnreachable.into()));
         assert_eq!(open_ports(vec![unrouted(21), unrouted(22)]), None);
         let refused = (at(22), Err(ConnectionRefused.into()));
         assert_eq!(open_ports(vec![unrouted(21), refused]), Some(vec![]));
+        let rejected = (at(22), Err(HostUnreachable.into()));
+        assert_eq!(open_ports(vec![rejected]), Some(vec![]));
         let open = open_ports(vec![(at(21), Ok(true)), (at(22), Ok(false))]);
         assert_eq!(open, Some(vec![at(21)]));
     }

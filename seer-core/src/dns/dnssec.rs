@@ -483,9 +483,10 @@ impl DnssecChecker {
     }
 
     /// Asks the upstream servers in turn, each once, under one deadline. The
-    /// first answer other than SERVFAIL wins; SERVFAIL is the answer only when
-    /// two servers give it (or the only one configured), so one server's
-    /// passing fault does not condemn a healthy zone.
+    /// first NOERROR or NXDOMAIN wins; SERVFAIL is the answer only when two
+    /// servers give it (or the only one configured), so one server's passing
+    /// fault does not condemn a healthy zone. Any other code (REFUSED) is
+    /// about the server, not the zone.
     async fn agreed_answer(
         &self,
         request: &DnsRequest,
@@ -506,11 +507,25 @@ impl DnssecChecker {
                     timed_out = false;
                     failures.push(format!("{}: SERVFAIL", server.ip));
                 }
-                Ok(m) => return Ok(m),
+                Ok(m)
+                    if matches!(
+                        m.metadata.response_code,
+                        ResponseCode::NoError | ResponseCode::NXDomain
+                    ) =>
+                {
+                    return Ok(m)
+                }
+                Ok(m) => {
+                    timed_out = false;
+                    failures.push(format!("{}: {}", server.ip, m.metadata.response_code));
+                }
                 Err(e) => {
                     timed_out &= e.all_timed_out();
                     failures.push(e.to_string());
                 }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
             }
         }
         Err(ReadFailure {
@@ -2453,6 +2468,14 @@ mod tests {
             .check("z.test")
             .await;
         assert_eq!(r.unwrap().status, "misconfigured");
+        // REFUSED is that server's policy, whatever the next one says.
+        let refused = || zone_with_dnskey_reply(Some(|| MockReply::Rcode(ResponseCode::Refused)));
+        let r = two_servers(refused().await, sound).check("z.test").await;
+        assert_eq!(r.unwrap().status, "signed");
+        let r = two_servers(servfail().await, refused().await)
+            .check("z.test")
+            .await;
+        assert!(matches!(r, Err(SeerError::DnsError(_))), "{r:?}");
         // Truncated over UDP with nothing listening on TCP.
         let cut = || zone_with_dnskey_reply(Some(|| MockReply::Truncated));
         let r = two_servers(cut().await, cut().await).check("z.test").await;
