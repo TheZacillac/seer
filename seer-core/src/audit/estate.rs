@@ -176,9 +176,7 @@ impl Auditor {
         }
         if hosts_live > limit {
             truncated = true;
-            notes.push(format!(
-                "{hosts_live} live hosts; the first {limit} were audited (raise the limit to cover more)."
-            ));
+            notes.push(cap_note(hosts_live, limit));
         }
         let host_options = host_options(&options.audit);
         let audited: Vec<(String, Result<super::AuditReport>)> =
@@ -226,6 +224,17 @@ impl Auditor {
             notes,
         ))
     }
+}
+
+/// The note for an estate with more live hosts than `limit`, which can be
+/// raised only below [`ESTATE_MAX_LIMIT`].
+fn cap_note(hosts_live: usize, limit: usize) -> String {
+    let advice = if limit < ESTATE_MAX_LIMIT {
+        "raise the limit to cover more"
+    } else {
+        "the most one estate audit covers"
+    };
+    format!("{hosts_live} live hosts; the first {limit} were audited ({advice}).")
 }
 
 /// The options each host's audit runs with. Opt-in checks are skipped by
@@ -361,6 +370,13 @@ mod tests {
     use hickory_resolver::proto::op::ResponseCode;
     use hickory_resolver::proto::rr::rdata::{A, AAAA, CNAME};
     use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
+
+    /// Regression: the note said to raise a limit already at its maximum.
+    #[test]
+    fn the_cap_note_advises_a_higher_limit_only_when_there_is_one() {
+        assert!(cap_note(30, 25).contains("raise the limit"));
+        assert!(!cap_note(300, ESTATE_MAX_LIMIT).contains("raise the limit"));
+    }
 
     /// Regression: a subdomain whose CNAME target is gone has no address, so
     /// it was dropped as dead before the takeover check could see it, and a

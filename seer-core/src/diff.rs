@@ -1,7 +1,7 @@
 //! Side-by-side comparison of two domains.
 //!
-//! [`DomainDiffer::diff`] runs a smart lookup (registration) and a status
-//! check (DNS resolution + TLS certificate) for each domain concurrently and
+//! [`DomainDiffer::diff`] runs a smart lookup (registration) and the status
+//! check's DNS and TLS certificate sub-checks for each domain concurrently and
 //! lines the results up field by field in a [`DomainDiff`]. A leg that fails
 //! leaves its fields empty (`None` / no records) and records why in
 //! [`DomainDiff::errors`] (the registration lookup's error, and the status
@@ -96,22 +96,21 @@ impl DomainDiffer {
         let (lookup_a, lookup_b, status_a, status_b) = tokio::join!(
             Box::pin(self.lookup.lookup(&domain_a)),
             Box::pin(self.lookup.lookup(&domain_b)),
-            Box::pin(self.status_client.check(&domain_a)),
-            Box::pin(self.status_client.check(&domain_b)),
+            Box::pin(self.status_client.check_certificate_and_dns(&domain_a)),
+            Box::pin(self.status_client.check_certificate_and_dns(&domain_b)),
         );
 
         let registration = build_registration_diff(lookup_a.as_ref().ok(), lookup_b.as_ref().ok());
-        let dns = build_dns_diff(status_a.as_ref().ok(), status_b.as_ref().ok());
-        let ssl = build_ssl_diff(status_a.as_ref().ok(), status_b.as_ref().ok());
+        let dns = build_dns_diff(Some(&status_a), Some(&status_b));
+        let ssl = build_ssl_diff(Some(&status_a), Some(&status_b));
 
-        // `check` fails only on a name `compared_name` already accepted; its
-        // DNS and TLS failures are in the response's own `errors`.
+        // The DNS and TLS failures are in the status response's own `errors`.
         let mut errors = failures(&[
             (&domain_a, "registration lookup", lookup_a.as_ref().err()),
             (&domain_b, "registration lookup", lookup_b.as_ref().err()),
         ]);
-        errors.extend(sub_check_failures(&domain_a, status_a.as_ref().ok()));
-        errors.extend(sub_check_failures(&domain_b, status_b.as_ref().ok()));
+        errors.extend(sub_check_failures(&domain_a, &status_a));
+        errors.extend(sub_check_failures(&domain_b, &status_b));
 
         debug!("Domain diff complete");
 
@@ -149,16 +148,15 @@ fn failures(legs: &[(&str, &str, Option<&SeerError>)]) -> Vec<String> {
         .collect()
 }
 
-/// One line per failed sub-check that the diff shows (`dns`, `ssl`); the
-/// messages are already sanitized by the status check.
+/// One line per failed sub-check (`dns`, `ssl`); the messages are already
+/// sanitized by the status check.
 fn sub_check_failures<'a>(
     domain: &'a str,
-    status: Option<&'a StatusResponse>,
+    status: &'a StatusResponse,
 ) -> impl Iterator<Item = String> + 'a {
     status
-        .into_iter()
-        .flat_map(|s| &s.errors)
-        .filter(|e| matches!(e.check.as_str(), "dns" | "ssl"))
+        .errors
+        .iter()
         .map(move |e| format!("{domain}: {} check failed: {}", e.check, e.message))
 }
 
@@ -375,13 +373,13 @@ mod tests {
     #[test]
     fn failed_dns_and_tls_sub_checks_are_reported() {
         let mut status = StatusResponse::new("a.test".into());
-        for (check, message) in [("dns", "timed out"), ("ssl", "refused"), ("http", "x")] {
+        for (check, message) in [("dns", "timed out"), ("ssl", "refused")] {
             status.errors.push(crate::status::StatusError {
                 check: check.into(),
                 message: message.into(),
             });
         }
-        let lines: Vec<String> = sub_check_failures("a.test", Some(&status)).collect();
+        let lines: Vec<String> = sub_check_failures("a.test", &status).collect();
         assert_eq!(
             lines,
             [
@@ -389,7 +387,6 @@ mod tests {
                 "a.test: ssl check failed: refused"
             ]
         );
-        assert_eq!(sub_check_failures("b.test", None).count(), 0);
     }
 
     #[test]

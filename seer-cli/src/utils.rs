@@ -185,8 +185,12 @@ pub fn atomic_write<P: AsRef<Path>>(path: P, content: &str) -> std::io::Result<(
     let path = path.as_ref();
     let (mut file, tmp_path) = create_sibling_temp(path)?;
     let mode = match std::fs::metadata(path) {
-        Ok(old) => file.set_permissions(old.permissions()),
-        Err(_) => Ok(()),
+        // Only a differing mode is set: some mounts (FAT, FUSE) give every
+        // file one mode and refuse a chmod.
+        Ok(old) if file.metadata().map(|m| m.permissions()).ok() != Some(old.permissions()) => {
+            file.set_permissions(old.permissions())
+        }
+        _ => Ok(()),
     };
     let written = mode
         .and_then(|()| file.write_all(content.as_bytes()))

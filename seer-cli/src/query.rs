@@ -212,17 +212,18 @@ impl Query {
     }
 }
 
-/// The unknown-TLD warning for `tld`, shared with the TUI's toast.
 /// Whether `reverse` can look `target` up: an IP literal, or a name already
 /// in the reverse tree. A PTR query at any other name asks about the name,
 /// not an address, and its empty answer reads as "this IP has no PTR".
 pub fn is_reverse_target(target: &str) -> bool {
+    let target = target.trim();
     let name = target.trim_end_matches('.').to_ascii_lowercase();
-    name.parse::<std::net::IpAddr>().is_ok()
+    target.parse::<std::net::IpAddr>().is_ok()
         || name.ends_with(".in-addr.arpa")
         || name.ends_with(".ip6.arpa")
 }
 
+/// The unknown-TLD warning for `tld`, shared with the TUI's toast.
 pub fn unknown_tld_message(tld: &str) -> String {
     format!(".{tld} does not appear to be a TLD — check the spelling")
 }
@@ -1190,12 +1191,13 @@ mod tests {
         for ok in [
             "192.0.2.1",
             "2001:db8::1",
+            " 192.0.2.1 ",
             "1.2.0.192.in-addr.arpa",
             "1.0.0.0.IP6.ARPA.",
         ] {
             assert!(is_reverse_target(ok), "{ok}");
         }
-        for bad in ["example.com", "in-addr.arpa.example.com", ""] {
+        for bad in ["example.com", "in-addr.arpa.example.com", "192.0.2.1.", ""] {
             assert!(!is_reverse_target(bad), "{bad}");
         }
         let config = SeerConfig::default();

@@ -167,6 +167,26 @@ impl StatusClient {
         Ok(response)
     }
 
+    /// The certificate and DNS sub-checks of [`check`](Self::check) alone,
+    /// for `diff`: it shows nothing else of a status, and does its own
+    /// registration lookup. `domain` must already be normalized.
+    pub(crate) async fn check_certificate_and_dns(&self, domain: &str) -> StatusResponse {
+        let mut response = StatusResponse::new(domain.to_string());
+        let (cert_result, dns_result) = tokio::join!(
+            self.fetch_certificate_info(domain).boxed(),
+            self.fetch_dns_resolution(domain).boxed(),
+        );
+        match cert_result {
+            Ok((cert_info, _)) => response.certificate = Some(cert_info),
+            Err(e) => response.errors.push(sub_check_error("ssl", &e)),
+        }
+        match dns_result {
+            Ok(dns) => response.dns_resolution = Some(dns),
+            Err(e) => response.errors.push(sub_check_error("dns", &e)),
+        }
+        response
+    }
+
     /// Fetches the HTTP status code and page title of `https://{domain}/`.
     ///
     /// Goes through [`GuardedFetcher`], the SSRF-guarded GET shared with
@@ -634,6 +654,33 @@ mod tests {
             .await
             .unwrap();
         assert!(!dns.resolves);
+    }
+
+    /// Regression: `diff` ran the whole status check per side, so each side
+    /// also cost a second registration lookup, two HTTP requests and the CAA
+    /// walk. The literal is refused by the SSRF guard: nothing connects.
+    #[tokio::test]
+    async fn the_diff_check_asks_only_for_the_certificate_and_dns() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use hickory_resolver::proto::rr::RecordType as WireType;
+        use std::sync::{Arc, Mutex};
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        let port = spawn_mock_dns_fn(move |_, qtype| {
+            log.lock().unwrap().push(qtype);
+            MockReply::NxDomain
+        })
+        .await;
+        let client = StatusClient {
+            dns_resolver: mock_dns_resolver_default(port),
+            ..StatusClient::new()
+        };
+        let status = client.check_certificate_and_dns("127.0.0.1").await;
+        let failed: Vec<&str> = status.errors.iter().map(|e| e.check.as_str()).collect();
+        assert_eq!(failed, ["ssl"]);
+        assert!(status.dns_resolution.is_some_and(|d| !d.resolves));
+        assert!(!asked.lock().unwrap().contains(&WireType::CAA));
     }
 
     /// The hostname verdict comes from the rule shared with `ssl.rs`

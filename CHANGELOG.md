@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now has a fixed 3 s budget of its own (the HTTP timeout still applies to
   HTTPS), so an HTTPS-only host whose port 80 drops packets is checked in
   about half a second again instead of the full 10 s, in every surface
-  (CLI, bulk, TUI, REST, seer-server, MCP, `diff`). A port 80 slower than
+  (CLI, bulk, TUI, REST, seer-server, MCP). A port 80 slower than
   3 s reads as no HTTP answer.
 - **`subdomains --resolve` has an overall deadline.** The resolve-and-classify
   pass (wildcard probes and names together) ends after 36 DNS timeouts
@@ -69,11 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`takeover --host` and `--estate-limit` are checked.** A `--host` that
   is no host name (`''`, `not a host!`) is a usage error in the CLI and
   REPL, instead of an "inconclusive" host that exited 0. `--estate-limit`
-  outside 1–200 is a usage error instead of being clamped without a word.
+  outside 1–200 is a usage error instead of being clamped without a word,
+  and at 200 the report no longer says to raise the limit.
 - **`seer diff` lists failed DNS and TLS checks** in its Errors section
   (`<domain>: dns check failed: …`, `<domain>: ssl check failed: …`), so
   two failed sides no longer read as a match. The old `status check
-  failed` line, which could not occur, is gone.
+  failed` line, which could not occur, is gone. Each side now runs only the
+  DNS and certificate checks it shows, not the whole status check (a second
+  registration lookup, two HTTP requests and the CAA walk).
 - **seer-server allows 32 connections per client by default** (was 128),
   eight times `max_in_flight_per_client`, so it takes 32 addresses rather
   than 8 to hold every connection. Raise `[server]
@@ -146,7 +149,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A store that does not parse is reported.** When `~/.seer/watchlist.toml`,
   `history.json` or a baseline file fails to parse, seer still moves it to
   `.corrupt` and starts empty, but now says so on stderr (in the TUI, as a
-  notice), so `seer watch --fail-on` no longer goes quiet on an empty list.
+  notice, repeated on exit), so `seer watch --fail-on` no longer goes quiet on an empty list.
 - **Symlinked `~/.seer` files stay linked.** Saving a store or `seer logs
   on/off` wrote a new file over a symlink (stow, chezmoi); it now writes
   through to the link's target.

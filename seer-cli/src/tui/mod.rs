@@ -58,13 +58,16 @@ type Term = Terminal<CrosstermBackend<Stdout>>;
 /// Entry point for the `seer tui` subcommand.
 pub async fn run(domain: Option<String>) -> Result<()> {
     // A stderr line would garble the screen: store-reset notices are toasted
-    // instead (`run_loop`), and any still queued at exit printed after it.
+    // instead (`run_loop`), and printed in full after it: a toast is one
+    // clipped line for two seconds.
     seer_core::defer_store_notices();
     let mut terminal = setup_terminal()?;
     install_panic_hook();
-    let res = run_loop(&mut terminal, domain).await;
+    let mut notices = Vec::new();
+    let res = run_loop(&mut terminal, domain, &mut notices).await;
     let restored = restore_terminal(&mut terminal);
-    for notice in seer_core::take_store_notices() {
+    notices.extend(seer_core::take_store_notices());
+    for notice in notices {
         eprintln!("{notice}");
     }
     // The loop's own error explains the exit; a restore failure is reported
@@ -133,7 +136,11 @@ fn install_panic_hook() {
     }));
 }
 
-async fn run_loop(terminal: &mut Term, domain: Option<String>) -> Result<()> {
+async fn run_loop(
+    terminal: &mut Term,
+    domain: Option<String>,
+    shown: &mut Vec<String>,
+) -> Result<()> {
     let mut app = App::new(domain);
     // The theme comes from `[tui] theme` in ~/.seer/config.toml. tui_theme()
     // clamps to a known name (unknown → "frappe"), so the swap cannot fail;
@@ -180,6 +187,7 @@ async fn run_loop(terminal: &mut Term, domain: Option<String>) -> Result<()> {
             for action in app.update(toast) {
                 tasks.handle(action);
             }
+            shown.extend(notices);
         }
 
         if app.should_quit {
