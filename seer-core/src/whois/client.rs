@@ -569,6 +569,14 @@ async fn query_server_internal_with(
     // Explicitly shutdown the TCP stream to ensure proper FIN handshake
     let _ = stream.shutdown().await;
 
+    // A throttling server often accepts and closes without a byte: that is a
+    // failed (retryable) query, not a registry answer with no data.
+    if response.is_empty() {
+        return Err(SeerError::WhoisConnectionFailed(
+            "server closed the connection without replying".to_string(),
+        ));
+    }
+
     Ok(decode_whois_body(response))
 }
 
@@ -1076,6 +1084,20 @@ mod tests {
         );
         assert_eq!(resp.domain, "xn--e1afmkfd.xn--p1ai");
         assert_eq!(resp.registrar.as_deref(), Some("Mock IDN Registrar"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_reply_is_a_connection_failure() {
+        let port = spawn_mock_whois(vec![""]).await;
+        let err = mock_client(port)
+            .lookup_with_server("example.com", "127.0.0.1")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SeerError::WhoisConnectionFailed(_)),
+            "got {err:?}"
+        );
+        assert!(crate::retry::is_retryable(&err));
     }
 
     #[tokio::test]
