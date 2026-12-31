@@ -739,11 +739,6 @@ mod copy_tests {
         assert!(err.starts_with("Unexpected argument: yaml"), "{err}");
     }
 
-    // `tld` looks offline (static WHOIS-server/registry-URL tables), but
-    // `seer_core::lookup_tld` also calls `RdapClient::get_rdap_base_url_for_tld`,
-    // which fetches/refreshes the IANA RDAP bootstrap data over the network
-    // when the process-global cache is cold — so this is a live-network test
-    // by the project's convention (see e.g. seer-core/src/rdap/client.rs).
     /// The `doctor` command previously rendered its report without touching
     /// `last_result`, so a following `copy` silently copied whatever ran
     /// BEFORE it — wrong output, no error. Seed a DNS result (the stale value
@@ -950,6 +945,11 @@ mod copy_tests {
         );
     }
 
+    // `tld` looks offline (static WHOIS-server/registry-URL tables), but
+    // `seer_core::lookup_tld` also calls `RdapClient::get_rdap_base_url_for_tld`,
+    // which fetches/refreshes the IANA RDAP bootstrap data over the network
+    // when the process-global cache is cold — so this is a live-network test
+    // by the project's convention (see e.g. seer-core/src/rdap/client.rs).
     #[tokio::test]
     #[ignore = "live network; run with --ignored or SEER_LIVE_TESTS=1"]
     async fn tld_command_populates_last_result() {
