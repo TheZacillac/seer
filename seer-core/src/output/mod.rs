@@ -430,9 +430,9 @@ fn dnssec_depth(tier: AuthenticationTier) -> (&'static str, Option<&'static str>
         AuthenticationTier::DigestOnly => (
             "digest-only (DS↔DNSKEY consistency)",
             Some(
-                "Note: reflects DS/DNSKEY digest consistency only — RRSIG signatures, \
-                 validity periods, and the chain to the root are NOT cryptographically \
-                 verified.",
+                "Note: compares DS and DNSKEY digests, reads the DNSKEY signature's dates and \
+                 asks a validating resolver — RRSIG signatures and the chain to the root are \
+                 NOT cryptographically verified here.",
             ),
         ),
     }

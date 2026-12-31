@@ -23,7 +23,8 @@
 //! its keys. The DS comes from the healthy parent and needs no CD.
 //!
 //! **The upstream's verdict:** this module verifies no signature, so a zone
-//! whose digests match is also asked for *without* CD. If the validating
+//! whose digests match is also asked for its SOA *without* CD, which needs
+//! the key set's signature and the zone data's to stand. If the validating
 //! upstream SERVFAILs that, or the DNSKEY signature has expired, the zone is
 //! "misconfigured": the names in it do not resolve for anyone who validates.
 
@@ -72,8 +73,9 @@ pub struct DnssecReport {
     /// rollover (RFC 7583) is an issue, not a failure. "misconfigured" is a
     /// DS set validators would use in which no DS matches a DNSKEY, or such a
     /// DS at the parent with no (or an unobtainable) DNSKEY behind it, or a
-    /// matching DS whose DNSKEY signature has expired or is rejected by the
-    /// validating upstream — validating resolvers fail the zone. "partial" is a DNSKEY with no DS
+    /// matching DS whose DNSKEY signature has expired or whose signatures the
+    /// validating upstream rejects — validating resolvers fail the zone.
+    /// "partial" is a DNSKEY with no DS
     /// (an island of security), or a DS set validators ignore entirely
     /// (unsupported algorithms or digest types), which leaves the zone
     /// unsigned in their eyes.
@@ -180,8 +182,9 @@ pub enum DnssecWeakness {
 pub enum AuthenticationTier {
     /// No DNSSEC records are published.
     Unsigned,
-    /// Only DS↔DNSKEY digest consistency (RFC 4509) was checked. Does NOT
-    /// inspect RRSIG signatures or their validity windows.
+    /// DS↔DNSKEY digest consistency (RFC 4509) was checked, with the DNSKEY
+    /// signature's dates and the validating upstream's answer. No RRSIG
+    /// signature was verified here.
     DigestOnly,
 }
 
@@ -470,18 +473,16 @@ impl DnssecChecker {
             })
     }
 
-    /// Whether the (validating) upstream SERVFAILs the zone's DNSKEY set when
-    /// CD is clear: its own verdict on the signatures, which this module
-    /// does not verify. A failed read is no verdict, and one server's
-    /// SERVFAIL counts only if the next to answer agrees, so a passing
+    /// Whether the (validating) upstream SERVFAILs the zone's SOA when CD is
+    /// clear: its own verdict on the signatures over the keys and the zone
+    /// data, which this module does not verify. A failed read is no verdict,
+    /// and one server's SERVFAIL counts only if the next to answer agrees, so a passing
     /// upstream fault does not condemn a healthy zone.
     async fn upstream_rejects(&self, zone: &str) -> bool {
         let Ok(qname) = Name::from_ascii(fqdn(zone)) else {
             return false;
         };
-        let request = self
-            .transport
-            .request(qname, HickoryRecordType::DNSKEY, true);
+        let request = self.transport.request(qname, HickoryRecordType::SOA, true);
         let deadline = self.transport.deadline();
         let mut rejections = 0;
         for server in self.config.name_servers() {
@@ -890,15 +891,15 @@ impl DnssecChecker {
         issues.extend(hygiene_issues(&weaknesses, nsec3, signature));
 
         // The digests match, but validators fail the zone all the same: its
-        // DNSKEY signature is expired, not yet valid, wrong or missing.
+        // signatures are expired, not yet valid, wrong or missing.
         let expired = weaknesses.contains(&DnssecWeakness::SignatureExpired);
         let (chain_valid, status) = if status == "signed" && (rejected.unwrap_or(false) || expired)
         {
             if !expired {
                 issues.push(
                     "the DS matches a published DNSKEY, but a validating resolver rejects the \
-                     zone (SERVFAIL) \u{2014} its DNSKEY signature is not yet valid, wrong or \
-                     missing"
+                     zone (SERVFAIL) \u{2014} its signatures are expired, not yet valid, wrong \
+                     or missing"
                         .to_string(),
                 );
             }
@@ -2373,8 +2374,8 @@ mod tests {
         let healthy = |servfails: bool| {
             move |_: &str, qtype, cd: bool| match qtype {
                 WireType::DS => MockReply::Answer(vec![ds_rdata(ds_for("z.test", &test_key()))]),
+                _ if servfails && !cd => MockReply::Rcode(ResponseCode::ServFail),
                 WireType::SOA => MockReply::Answer(vec![soa_rdata("z.test")]),
-                WireType::DNSKEY if servfails && !cd => MockReply::Rcode(ResponseCode::ServFail),
                 WireType::DNSKEY => MockReply::Answer(vec![dnskey_rdata(test_key())]),
                 _ => MockReply::NoData,
             }
@@ -2388,5 +2389,22 @@ mod tests {
         }
         let r = checker.check("z.test").await.unwrap();
         assert_eq!(r.status, "signed", "{r:?}");
+    }
+
+    /// Regression: only the DNSKEY set was asked for without CD, so a zone
+    /// whose other signatures lapsed (ZSK, offline KSK) read as "signed".
+    #[tokio::test]
+    async fn a_zone_whose_data_signatures_are_rejected_is_misconfigured() {
+        use crate::dns::test_support::spawn_mock_dns_cd_fn;
+        let port = spawn_mock_dns_cd_fn(|_, qtype, cd| match qtype {
+            WireType::DS => MockReply::Answer(vec![ds_rdata(ds_for("z.test", &test_key()))]),
+            WireType::DNSKEY => MockReply::Answer(vec![dnskey_rdata(test_key())]),
+            _ if !cd => MockReply::Rcode(ResponseCode::ServFail),
+            WireType::SOA => MockReply::Answer(vec![soa_rdata("z.test")]),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let r = mock_checker(port).check("z.test").await.unwrap();
+        assert_eq!(r.status, "misconfigured", "{r:?}");
     }
 }

@@ -274,7 +274,7 @@ fn status_findings(domain: &str, r: &DnssecReport) -> Vec<Finding> {
             Severity::Critical,
             "DNSSEC is broken (validating resolvers reject the zone's signatures)",
         )
-        .fix("Re-sign the zone and check the signer's clock: the DNSKEY signature is not yet valid, wrong or missing.")],
+        .fix("Re-sign the zone and check the signer's clock: its signatures are expired, not yet valid, wrong or missing.")],
         "misconfigured" if r.has_dnskey_records => vec![new(
             "dns.dnssec.broken",
             Severity::Critical,

@@ -365,8 +365,6 @@ mod tests {
         assert!(!r.http3());
     }
 
-    /// Regression: an AliasMode owner was read alone, so HTTP/3 and ECH
-    /// published at its target read as absent.
     /// The alias target is asked, once, and its own alias is not followed.
     #[tokio::test]
     async fn an_alias_is_followed_one_hop() {
@@ -396,6 +394,8 @@ mod tests {
         assert_eq!(records.len(), 1);
     }
 
+    /// Regression: an AliasMode owner was read alone, so HTTP/3 and ECH
+    /// published at its target read as absent.
     #[test]
     fn an_alias_targets_service_records_are_what_it_advertises() {
         let owner = [https(0, "cdn.example.net.", &[])];
