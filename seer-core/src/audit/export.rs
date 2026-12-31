@@ -443,6 +443,7 @@ mod tests {
                 new,
                 resolved: vec![],
                 unchanged: 0,
+                any_subject: 0,
             }),
             ..report
         }

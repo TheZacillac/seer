@@ -27,6 +27,9 @@ use crate::error::{Result, SeerError};
 /// The file format version [`AuditBaseline::save`] writes.
 const VERSION: u32 = 1;
 
+const DNSSEC_BROKEN: &str = "dns.dnssec.broken";
+const DNSSEC_EXPIRED: &str = "dns.dnssec.signature-expired";
+
 /// What identifies a finding across runs.
 ///
 /// A baseline written before severities and subjects were recorded has
@@ -47,8 +50,21 @@ pub struct FindingKey {
 }
 
 impl FindingKey {
-    fn same_finding(&self, other: &Self) -> bool {
-        self.id == other.id && self.host == other.host
+    /// True when this baseline entry is about the finding `key`.
+    ///
+    /// An accepted `dns.dnssec.broken` also covers
+    /// `dns.dnssec.signature-expired`: up to 0.70 a zone with a lapsed
+    /// signature was reported as broken, and to validators it is both.
+    fn covers(&self, key: &Self) -> bool {
+        self.host == key.host
+            && (self.id == key.id || (self.id == DNSSEC_BROKEN && key.id == DNSSEC_EXPIRED))
+    }
+
+    /// True when the entry was accepted at `key`'s severity or a worse one.
+    /// `dns.dnssec.signature-expired` was High up to 0.70 and is Critical
+    /// now: the scale moved, not the zone.
+    fn as_severe_as(&self, key: &Self) -> bool {
+        self.id == DNSSEC_EXPIRED || self.severity.is_none_or(|s| Some(s) >= key.severity)
     }
 }
 
@@ -88,6 +104,15 @@ pub struct BaselineDiff {
     pub resolved: Vec<FindingKey>,
     /// Findings both have.
     pub unchanged: usize,
+    /// How many of the unchanged findings name their subjects (ports, CVEs,
+    /// hosts) while the baseline entry accepting them does not: recorded
+    /// before seer kept them, it accepts any subject until recorded again.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub any_subject: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl AuditBaseline {
@@ -134,7 +159,7 @@ impl AuditBaseline {
         let entries: Vec<&FindingKey> = self
             .findings
             .iter()
-            .filter(|e| e.same_finding(key) && e.severity.is_none_or(|s| Some(s) >= key.severity))
+            .filter(|e| e.covers(key) && e.as_severe_as(key))
             .collect();
         !entries.is_empty()
             && (entries.iter().any(|e| e.subjects.is_empty())
@@ -150,12 +175,21 @@ impl AuditBaseline {
             current.iter().cloned().partition(|key| self.accepts(key));
         let still_there = |entry: &FindingKey| {
             current.iter().any(|key| {
-                key.same_finding(entry)
+                entry.covers(key)
                     && (entry.subjects.is_empty()
                         || key.subjects.is_empty()
                         || !entry.subjects.is_disjoint(&key.subjects))
             })
         };
+        let any_subject = unchanged
+            .iter()
+            .filter(|key| !key.subjects.is_empty())
+            .filter(|key| {
+                self.findings
+                    .iter()
+                    .any(|e| e.id == key.id && e.host == key.host && e.subjects.is_empty())
+            })
+            .count();
         BaselineDiff {
             recorded_at: self.recorded_at,
             new,
@@ -166,6 +200,7 @@ impl AuditBaseline {
                 .cloned()
                 .collect(),
             unchanged: unchanged.len(),
+            any_subject,
         }
     }
 }
@@ -325,6 +360,31 @@ mod tests {
         .collect();
         let report = mx(Severity::High, &["mx3"]).with_baseline(&old).unwrap();
         assert!(report.passed);
+        // ... and the report says so, until it is recorded again.
+        assert_eq!(report.baseline.unwrap().any_subject, 1);
+        let same = mx(Severity::Medium, &["mx1"]).with_baseline(&baseline);
+        assert_eq!(same.unwrap().baseline.unwrap().any_subject, 0);
+    }
+
+    /// Upgrading seer must not fail a gate whose zone did not change: 0.70
+    /// recorded a lapsed DNSSEC signature as High, or as a broken chain.
+    #[test]
+    fn a_lapsed_signature_accepted_by_an_older_seer_stays_accepted() {
+        let now = report(&[(DNSSEC_EXPIRED, Severity::Critical)], None);
+        for (id, severity) in [
+            (DNSSEC_EXPIRED, Severity::High),
+            (DNSSEC_BROKEN, Severity::Critical),
+        ] {
+            let old = AuditBaseline::of(&report(&[(id, severity)], None));
+            let compared = now.clone().with_baseline(&old).unwrap();
+            assert!(compared.passed, "{id}");
+            let diff = compared.baseline.unwrap();
+            assert_eq!((diff.new.len(), diff.resolved.len()), (0, 0), "{id}");
+        }
+        // Not the other way round: a broken DS is worse news than a lapse.
+        let old = AuditBaseline::of(&now);
+        let broken = report(&[(DNSSEC_BROKEN, Severity::Critical)], None);
+        assert!(!broken.with_baseline(&old).unwrap().passed);
     }
 
     #[test]

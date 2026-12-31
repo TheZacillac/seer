@@ -239,9 +239,9 @@ enum Commands {
         #[arg(long)]
         changes_only: bool,
     },
-    /// Reverse DNS lookup for an IP address
+    /// Reverse DNS lookup for an IP address, or for each address of a domain
     Reverse {
-        /// IP address to look up (IPv4 or IPv6)
+        /// IP address to look up (IPv4 or IPv6), or a domain name
         ip: String,
     },
     /// Check if a domain is available for registration
@@ -492,11 +492,10 @@ enum Commands {
         /// name, rolled up into one report with one gate
         #[arg(long, conflicts_with_all = ["baseline", "sarif", "junit"])]
         estate: bool,
-        /// With --estate: audit at most this many subdomains (1-200)
+        /// With --estate: audit at most this many subdomains (up to 200)
         #[arg(long, value_name = "N", requires = "estate",
               default_value_t = seer_core::audit::ESTATE_DEFAULT_LIMIT,
-              value_parser = clap::builder::RangedU64ValueParser::<usize>::new()
-                  .range(1..=seer_core::audit::ESTATE_MAX_LIMIT as u64))]
+              value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
         estate_limit: usize,
     },
     /// Scan subdomains for takeover exposure, confirmed over HTTP
@@ -1799,9 +1798,10 @@ mod feature_suite_cli_tests {
         assert!(hosts.is_empty());
     }
 
-    /// Regression: 0 and 5000 were clamped by core without a word.
+    /// Regression: 0 was clamped to 1 without a word. A limit over 200 still
+    /// runs: core audits 200 hosts, and the report says so when it cut any.
     #[test]
-    fn estate_limit_is_range_checked() {
+    fn estate_limit_is_at_least_one() {
         let parse = |n: &str| {
             Cli::try_parse_from([
                 "seer",
@@ -1813,9 +1813,8 @@ mod feature_suite_cli_tests {
             ])
         };
         assert!(parse("0").is_err());
-        assert!(parse("201").is_err());
         assert!(parse("1").is_ok());
-        assert!(parse("200").is_ok());
+        assert!(parse("5000").is_ok());
     }
 
     #[test]

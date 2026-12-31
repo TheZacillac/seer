@@ -298,7 +298,6 @@ fn main_pane(f: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                     "use :rdap AS<number>  (e.g. :rdap AS15169)".to_string()
                 }
                 (LensKey::Rdap, Some(1), _) => "use :rdap <ip>  or run Records first".to_string(),
-                (LensKey::Reverse, _, _) => "use :reverse <ip>  or run Records first".to_string(),
                 // A heavy lens waits for ↵ rather than scanning on navigation.
                 (_, _, Some(domain)) if lens.heavy => format!(
                     "press ↵ to run {} for {domain}  (active scan: CT logs + HTTP probes)",
@@ -1089,16 +1088,6 @@ mod tests {
         let s = render_text(100, 30, |f| view(f, &app, &theme));
         assert!(!s.contains('\u{1b}'), "{s:?}");
         assert!(s.contains("END"), "the tail wraps into view: {s}");
-    }
-
-    /// Regression: with a domain set but no address resolved yet, Reverse
-    /// asked for the domain it already had.
-    #[test]
-    fn an_idle_reverse_lens_says_how_to_get_an_address() {
-        let mut app = App::new(Some("example.com".into()));
-        app.lens = lenses::find_by_cmd_or_key("reverse").unwrap();
-        let s = full_buf(&app, &Theme::frappe());
-        assert!(s.contains("use :reverse <ip>  or run Records first"), "{s}");
     }
 
     /// Navigating onto a heavy lens says how to run it.

@@ -6,7 +6,8 @@ use crate::audit::{
 };
 use crate::grade::Letter;
 use crate::output::{
-    audit_cap, audit_gate, check_coverage, letter_emphasis, score_gain, severity_emphasis, Emphasis,
+    audit_cap, audit_gate, baseline_advice, check_coverage, letter_emphasis, score_gain,
+    severity_emphasis, Emphasis,
 };
 
 impl HumanFormatter {
@@ -182,6 +183,9 @@ impl HumanFormatter {
                     let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
                     rows.kv(label, self.value(&sanitize_line(&ids.join(", "))));
                 }
+            }
+            if let Some(advice) = baseline_advice(diff) {
+                rows.kv("Note", self.warning(&advice));
             }
         }
 

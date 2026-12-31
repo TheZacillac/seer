@@ -2,7 +2,7 @@
 
 use super::{heading, table_header, Bullets, MarkdownFormatter, MdCode, MdCodeCell, MdSafe};
 use crate::audit::{AuditReport, AuditSummary, CategoryState, CheckStatus, EstateReport};
-use crate::output::{audit_cap, audit_gate, check_coverage, score_gain};
+use crate::output::{audit_cap, audit_gate, baseline_advice, check_coverage, score_gain};
 
 impl MarkdownFormatter {
     pub(super) fn format_estate(&self, report: &EstateReport) -> String {
@@ -115,6 +115,9 @@ impl MarkdownFormatter {
             for (label, keys) in [("New", &diff.new), ("Resolved", &diff.resolved)] {
                 let ids: Vec<String> = keys.iter().map(|k| k.id.clone()).collect();
                 b.code_list(label, &ids);
+            }
+            if let Some(advice) = baseline_advice(diff) {
+                b.raw("Note", advice);
             }
         }
 

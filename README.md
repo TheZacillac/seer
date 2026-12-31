@@ -31,7 +31,7 @@ A high-performance, multi-interface domain utility suite — query WHOIS, RDAP, 
 - **WHOIS** — registrant, registrar, and expiration data
 - **RDAP** — modern protocol for domains, IPs, and ASNs
 - **Domain Info** — merged RDAP + WHOIS in a flat structure
-- **Reverse DNS** — PTR lookups for IP addresses
+- **Reverse DNS** — PTR lookups for IP addresses, or for a domain's addresses
 - **TLD Info** — WHOIS server, RDAP endpoint, and registry
 - **Subdomain Enumeration** — CT logs, with live/dead + takeover-risk classification and baseline diffing
 - **Domain Availability** — check if a domain is registered, or blocked from
@@ -191,7 +191,7 @@ The screen has four sections: **1 Domain** (the target, typed in place), **2 Fun
 
 Subdomains, Takeover, Audit, Bulk and Follow query CT logs, probe hosts or live streams, so they run only when you press `↵` on them in Function (a failed lookup retries the same way), or use their `:` command where one exists, never just by moving onto them. Follow and Bulk take their inputs from Options (3), then start with `↵` in Function or Details. Removing a watched domain (`d`) and clearing history (`c`) ask for a second press.
 
-**Commands (`:`):** `lookup`, `whois`, `rdap <domain|ip|AS####>`, `dig [@server] <name> [type] [+trace]`, `ssl`, `status`, `headers`, `takeover`, `audit`, `reverse <ip>`, `tld <.tld>`, `compare <domain> <nsA> <nsB>`, `diff <a> <b>`, `set output <human|json|yaml|markdown>`, `theme <frappe|latte>`, `copy`, `q`.
+**Commands (`:`):** `lookup`, `whois`, `rdap <domain|ip|AS####>`, `dig [@server] <name> [type] [+trace]`, `ssl`, `status`, `headers`, `takeover`, `audit`, `reverse <ip|domain>`, `tld <.tld>`, `compare <domain> <nsA> <nsB>`, `diff <a> <b>`, `set output <human|json|yaml|markdown>`, `theme <frappe|latte>`, `copy`, `q`.
 
 The startup theme comes from `[tui] theme` in `~/.seer/config.toml` (`"frappe"` — the default — or `"latte"`; unknown names fall back to Frappé). Switch live with `:theme latte`.
 
@@ -273,6 +273,7 @@ seer svcb example.com             # HTTPS record: ALPN, HTTP/3 and ECH advertise
 
 # Reverse DNS
 seer reverse 8.8.8.8
+seer reverse example.com         # PTR of each address it resolves to
 
 # Discovery
 seer avail example.com
@@ -418,7 +419,9 @@ longer fails it, whatever its severity, and any new finding above Info does
 (`--fail-under` still applies when given). The report gains a `baseline`
 object listing the `new` and `resolved` findings. The file is small JSON
 keyed by finding id and host, meant to be committed beside the pipeline
-that reads it; `--record` rewrites it after reporting. Finding
+that reads it; `--record` rewrites it after reporting. A baseline recorded by
+seer 0.70 or older holds no ports, CVEs or nameservers, so it accepts new ones
+too; the report says when that applies, and `--record` fixes it. Finding
 ids (`<category>.<check>.<condition>`) are stable, so they are safe to match
 on in scripts. The overall deadline is `timeouts.audit_secs` (see
 [Timeouts](#timeouts)).

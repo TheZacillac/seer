@@ -72,7 +72,11 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "UTILITY COMMANDS",
         commands: &[
-            cmd("reverse", "<ip>", "Reverse DNS lookup for an IP"),
+            cmd(
+                "reverse",
+                "<ip|domain>",
+                "Reverse DNS lookup for an IP, or for a domain's addresses",
+            ),
             cmd(
                 "avail",
                 "<domain>",

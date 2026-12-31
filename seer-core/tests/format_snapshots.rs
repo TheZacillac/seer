@@ -2148,6 +2148,7 @@ fn fixture_audit_baseline() -> AuditReport {
             new: vec![key("tls.caa.missing")],
             resolved: vec![key("web.headers.csp-missing")],
             unchanged: 5,
+            any_subject: 2,
         }),
         ..fixture_audit()
     }

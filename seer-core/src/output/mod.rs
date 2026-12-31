@@ -331,6 +331,18 @@ fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
     (!conditions.is_empty()).then(|| conditions.join(", "))
 }
 
+/// The advice for a baseline recorded before findings named their subjects,
+/// or `None` when every accepted finding is pinned to what it covered.
+fn baseline_advice(diff: &crate::audit::BaselineDiff) -> Option<String> {
+    (diff.any_subject > 0).then(|| {
+        format!(
+            "{} accepted finding(s) were recorded without the ports, CVEs or hosts they \
+             cover, so new ones pass; record the baseline again (--record) to catch them",
+            diff.any_subject
+        )
+    })
+}
+
 /// Why the overall letter is lower than its score, in the words every
 /// audit formatter uses, or `None` when nothing capped it.
 fn audit_cap(overall: &crate::audit::OverallGrade) -> Option<String> {

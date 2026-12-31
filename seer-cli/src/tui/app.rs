@@ -650,10 +650,10 @@ impl App {
             LensKey::Ssl => FetchReq::Ssl(d),
             LensKey::Status => FetchReq::Status(d),
             LensKey::Propagation => FetchReq::Prop(d),
-            // The target when it is an address (or reverse name), else the
-            // address a DNS/Status result resolved, never a PTR at the domain.
+            // An address (or reverse name) as it is; a domain by the address
+            // a DNS/Status result resolved, else by all of its addresses.
             LensKey::Reverse if crate::query::is_reverse_target(&d) => FetchReq::Reverse(d),
-            LensKey::Reverse => FetchReq::Reverse(self.panes.dns.resolved_ip.clone()?),
+            LensKey::Reverse => FetchReq::Reverse(self.panes.dns.resolved_ip.clone().unwrap_or(d)),
             LensKey::Avail => FetchReq::Avail(d),
             LensKey::Tld => FetchReq::Tld(self.panes.tld.current()),
             LensKey::Diff => {
@@ -3596,14 +3596,16 @@ mod tests {
         }
     }
 
-    /// Regression: the Reverse lens sent a PTR query at the domain itself.
-    /// It now uses the target only when that is an address, else the
-    /// resolved IP, else it has nothing to fetch.
+    /// The Reverse lens looks up the target when that is an address, else the
+    /// resolved IP, else the domain, whose addresses `query::run` resolves.
     #[test]
-    fn reverse_asks_about_an_address_never_the_domain() {
+    fn reverse_prefers_a_known_address_to_the_domain() {
         let mut app = app_on_lens(Some("example.com"), "reverse");
         app.panes.dns.resolved_ip = None;
-        assert_eq!(app.default_req(LensKey::Reverse, "example.com"), None);
+        assert_eq!(
+            app.default_req(LensKey::Reverse, "example.com"),
+            Some(FetchReq::Reverse("example.com".into()))
+        );
         app.panes.dns.resolved_ip = Some("192.0.2.1".into());
         assert_eq!(
             app.default_req(LensKey::Reverse, "example.com"),

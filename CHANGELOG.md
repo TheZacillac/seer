@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   executor, the `seer` binary, the Python bindings) have one; and
   AGENTS.md lists the modules added since it was last revised.
 - **`dns.dnssec.signature-expired` is Critical** (was High): validators
-  fail the zone, as they do for `dns.dnssec.broken`.
+  fail the zone, as they do for `dns.dnssec.broken`. A baseline that
+  accepted it as High, or as `dns.dnssec.broken`, still accepts it.
 - **`dns.dnssec.broken` is worded by cause:** "DS matches no DNSKEY" (fix
   the DS at the registrar), "the zone serves no DNSKEY for its DS" (get
   the zone signed again) or "validating resolvers reject the zone's
@@ -37,8 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `web.disclosure.banner`, `email.dmarc.report-unauthorized`,
   `tls.protocol.legacy`), so a baseline fails on a new open port, CVE, NS
   mismatch or TLS version. Their
-  SARIF fingerprints change once, and a baseline recorded before this
-  still accepts them all until it is recorded again.
+  SARIF fingerprints change once. A baseline file recorded before this
+  keeps passing: it accepts them all until it is recorded again, and the
+  report says so (`any_subject` in the JSON). `seer watch --audit` records
+  its own again on the next run.
   `dns.delegation.out-of-sync` now says which nameservers differ.
 - **`https-rr` follows an AliasMode record one hop** (RFC 9460 §2.4.2):
   HTTP/3 and ECH come from the target's records, with a note naming it.
@@ -60,17 +63,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   web addresses before mail ones. A role cut by the cap is reported
   `unchecked`, and the audit's `email.blocklist` check is then incomplete,
   not clean.
-- **`reverse` takes an address.** `seer reverse`, the REPL's `reverse` and
-  the TUI Reverse lens used to send a PTR query at a domain name and show
-  "no PTR records". They now take an IP address or an `in-addr.arpa` /
-  `ip6.arpa` name; anything else is a usage error. On a domain target the
-  TUI lens looks up the address that a DNS or Status result resolved, or
-  shows nothing to fetch.
+- **`reverse` on a domain looks up its addresses.** `seer reverse`, the
+  REPL's `reverse` and the TUI Reverse lens used to send a PTR query at the
+  domain name itself and show "no PTR records". They now resolve the domain
+  and look up each of its addresses (the TUI lens uses the address a DNS or
+  Status result resolved, when there is one). IP addresses and
+  `in-addr.arpa` / `ip6.arpa` names work as before.
 - **`takeover --host` and `--estate-limit` are checked.** A `--host` that
   is no host name (`''`, `not a host!`) is a usage error in the CLI and
-  REPL, instead of an "inconclusive" host that exited 0. `--estate-limit`
-  outside 1–200 is a usage error instead of being clamped without a word,
-  and at 200 the report no longer says to raise the limit.
+  REPL, instead of an "inconclusive" host that exited 0. `--estate-limit 0`
+  is a usage error too; a limit over 200 still audits 200 hosts, and the
+  report no longer says to raise it.
 - **`seer diff` lists failed DNS and TLS checks** in its Errors section
   (`<domain>: dns check failed: …`, `<domain>: ssl check failed: …`), so
   two failed sides no longer read as a match. The old `status check

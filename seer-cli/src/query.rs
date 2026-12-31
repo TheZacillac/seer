@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use seer_core::colors::CatppuccinExt;
+use seer_core::dns::RecordData;
 use seer_core::output::OutputFormat;
 use seer_core::{DnsQueryResult, RecordType, SeerConfig};
 
@@ -221,6 +222,62 @@ pub fn is_reverse_target(target: &str) -> bool {
     target.parse::<std::net::IpAddr>().is_ok()
         || name.ends_with(".in-addr.arpa")
         || name.ends_with(".ip6.arpa")
+}
+
+/// The PTR records for `target`: of the address itself, or of every address
+/// a domain name resolves to. One address whose lookup fails does not hide
+/// the others' names; when none answered, the first failure is returned.
+async fn reverse(
+    dns: &seer_core::DnsResolver,
+    target: &str,
+    nameserver: Option<&str>,
+) -> seer_core::Result<Vec<seer_core::DnsRecord>> {
+    if is_reverse_target(target) {
+        return dns.resolve(target, RecordType::PTR, nameserver).await;
+    }
+    let (v4, v6) = tokio::join!(
+        dns.resolve(target, RecordType::A, nameserver),
+        dns.resolve(target, RecordType::AAAA, nameserver)
+    );
+    let addresses: Vec<String> = merge_answers(vec![v4, v6])?
+        .into_iter()
+        .filter_map(|record| match record.data {
+            RecordData::A { address } | RecordData::AAAA { address } => Some(address),
+            _ => None,
+        })
+        .collect();
+    if addresses.is_empty() {
+        return Err(seer_core::SeerError::InvalidInput(format!(
+            "{target} has no address to look up"
+        )));
+    }
+    let lookups = addresses
+        .iter()
+        .map(|address| dns.resolve(address, RecordType::PTR, nameserver));
+    merge_answers(futures::future::join_all(lookups).await)
+}
+
+/// Every record of the lookups that answered, or the first error when none did.
+fn merge_answers(
+    results: Vec<seer_core::Result<Vec<seer_core::DnsRecord>>>,
+) -> seer_core::Result<Vec<seer_core::DnsRecord>> {
+    let mut records = Vec::new();
+    let (mut answered, mut first_error) = (false, None);
+    for result in results {
+        match result {
+            Ok(found) => {
+                answered = true;
+                records.extend(found);
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match first_error {
+        Some(e) if !answered => Err(e),
+        _ => Ok(records),
+    }
 }
 
 /// The unknown-TLD warning for `tld`, shared with the TUI's toast.
@@ -518,20 +575,10 @@ async fn run_query(
             Payload::Status(Box::new(clients.status.check(&domain).await?))
         }
         Query::Reverse(ip) => {
-            if !is_reverse_target(&ip) {
-                return Err(seer_core::SeerError::InvalidInput(
-                    "reverse takes an IP address or an in-addr.arpa / ip6.arpa name".into(),
-                ));
-            }
             let _spinner = spinner(format!("Looking up PTR for {}", ip));
             // Honor the configured nameserver, like `dig`.
             let nameserver = config.nameserver.as_deref();
-            Payload::Reverse(
-                clients
-                    .dns
-                    .resolve(&ip, RecordType::PTR, nameserver)
-                    .await?,
-            )
+            Payload::Reverse(reverse(&clients.dns, &ip, nameserver).await?)
         }
         Query::Avail(domain) => {
             let _spinner = spinner(format!("Checking availability of {}", domain));
@@ -1184,10 +1231,8 @@ mod tests {
         );
     }
 
-    /// Regression: `reverse example.com` sent a PTR query at the name and
-    /// showed "no PTR records" as if an address had been looked up.
-    #[tokio::test]
-    async fn reverse_takes_only_an_address_or_a_reverse_name() {
+    #[test]
+    fn a_reverse_target_is_an_address_or_a_reverse_name() {
         for ok in [
             "192.0.2.1",
             "2001:db8::1",
@@ -1200,18 +1245,24 @@ mod tests {
         for bad in ["example.com", "in-addr.arpa.example.com", "192.0.2.1.", ""] {
             assert!(!is_reverse_target(bad), "{bad}");
         }
-        let config = SeerConfig::default();
-        let clients = Clients::from_config(&config);
-        let err = run(
-            Query::Reverse("example.com".into()),
-            &clients,
-            &config,
-            false,
-        )
-        .await
-        .err()
-        .expect("a domain is refused before any query");
-        assert!(matches!(err, SeerError::InvalidInput(_)), "{err:?}");
+    }
+
+    /// Regression: `reverse example.com` sent a PTR query at the name and
+    /// showed "no PTR records" as if an address had been looked up. It now
+    /// looks up the domain's addresses, and one failure hides no answer.
+    #[test]
+    fn reverse_keeps_what_answered_and_fails_only_when_nothing_did() {
+        let record = fixtures::a("example.com", "192.0.2.1");
+        let merged = merge_answers(vec![timeout_records(), Ok(vec![record.clone()])]).unwrap();
+        assert_eq!(merged.len(), 1);
+        assert!(merge_answers(vec![timeout_records(), Ok(vec![])])
+            .unwrap()
+            .is_empty());
+        assert!(merge_answers(vec![timeout_records(), timeout_records()]).is_err());
+    }
+
+    fn timeout_records() -> seer_core::Result<Vec<seer_core::DnsRecord>> {
+        Err(SeerError::Timeout("PTR".into()))
     }
 
     /// Every type failing is the first failure, like the core's ANY rule.
