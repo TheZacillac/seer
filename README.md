@@ -1175,8 +1175,9 @@ delivery, `audit = true` to audit every watched domain, `certs = true` to
 watch certificate issuance), an `[audit]` table (`skip`, `with`, `third_party`), a
 `[tui]` table (`theme = "frappe"` or `"latte"`), a `[repl]` table
 (`banner = "full"`, `"compact"` or `"off"`) and a `[logging]` table (below).
-Applies to the CLI and REPL; the TUI reads the output format, theme and
-`[logging]`.
+Applies to the CLI, REPL and TUI, except that the TUI always shows human
+output (it ignores `output_format`); `[tui]` and `[repl]` apply to their own
+interface.
 
 ### Logging
 

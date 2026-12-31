@@ -17,7 +17,7 @@ pub(crate) const MAX_CT_SECS: u64 = 120;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SeerConfig {
-    /// Default output format ("human", "json", "yaml")
+    /// Default output format ("human", "json", "yaml", "markdown")
     pub output_format: String,
     /// Default DNS nameserver spec. Accepts a bare IP/hostname with an
     /// optional port (UDP, e.g. `"8.8.8.8"`, `"dns.google"`,
@@ -457,10 +457,11 @@ impl SeerConfig {
     /// task and hangs; `bulk.concurrency = 10000` would spawn thousands of
     /// concurrent connections. Timeouts of `0` would error every network call
     /// immediately. The bounds are per-protocol (a config file can't bypass
-    /// them): concurrency 1–50; whois/rdap timeouts 1–300s; dns 1–60s;
-    /// http and CT 1–120s; audit 10–300s; server: key multiplier 1–100,
-    /// request timeout 1–120s, in-flight 2–1024 (1–64 per client), cache
-    /// TTL 0–3600s, header timeout 1–60s, connections 16–65536; log
+    /// them): concurrency 1–50; bulk rate limit 0–60000 ms; whois/rdap
+    /// timeouts 1–300s; dns 1–60s; http and CT 1–120s; audit 10–300s;
+    /// server: key multiplier 1–100, request timeout 1–120s, in-flight
+    /// 2–1024 (1–64 per client), cache TTL 0–3600s, header timeout 1–60s,
+    /// connections 16–65536 (1–65536 per client), write timeout 1–300s; log
     /// retention 1–365 days.
     fn clamped(mut self) -> Self {
         self.bulk.concurrency = self
