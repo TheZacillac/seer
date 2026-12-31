@@ -23,8 +23,10 @@
 //!
 //! **Bounds:** at most `MAX_ADDRESSES` addresses; every DNS lookup under
 //! the resolver's timeout and every HTTP call under the HTTP timeout, at
-//! most `RPKI_CONCURRENCY` of those at once. Single attempt each, like
-//! every probe. Reserved addresses are skipped: they are announced by
+//! most `RPKI_CONCURRENCY` of those at once. Each DNS lookup goes through
+//! `DnsResolver::resolve`: at most two sends (see
+//! `resolver::RESOLVER_ATTEMPTS`), each under the DNS timeout; each HTTP
+//! call is sent once. Reserved addresses are skipped: they are announced by
 //! nobody, and are never sent to a third party.
 
 use std::collections::BTreeMap;
