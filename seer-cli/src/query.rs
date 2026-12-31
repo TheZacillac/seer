@@ -261,8 +261,15 @@ async fn reverse(
     let lookups = addresses
         .iter()
         .map(|address| dns.resolve(address, RecordType::PTR, nameserver));
-    let (records, failed) = merge_answers(futures::future::join_all(lookups).await)?;
-    errors.extend(failed);
+    let results = futures::future::join_all(lookups).await;
+    // Name the address each failure is about, as `dig` names the type.
+    errors.extend(
+        addresses
+            .iter()
+            .zip(&results)
+            .filter_map(|(address, r)| r.as_ref().err().map(|e| format!("{address}: {e}"))),
+    );
+    let (records, _) = merge_answers(results)?;
     let mut outcome = Outcome::new(Payload::Reverse(records));
     outcome.errors = errors;
     if total > MAX_REVERSE_ADDRESSES {

@@ -570,6 +570,17 @@ puts it on `PATH` for later steps, on Linux, macOS and Windows runners.
 Outputs: `sarif-file`, `passed`.
 It needs a Seer release that has `seer audit --sarif`.
 
+Each domain is uploaded under its own code-scanning category,
+`seer-audit/<domain>`, so a matrix over several domains keeps each one's
+alerts. Up to Seer 0.70 every domain shared one category, `seer-audit`. After
+upgrading, the alerts filed under it stay open, because no new upload replaces
+them. To close them, delete that configuration: **Security → Code scanning →
+Tool status → seer → `seer-audit` → Delete configuration**, or with the GitHub
+CLI, list the analyses with
+`gh api repos/OWNER/REPO/code-scanning/analyses --jq '.[] | select(.category == "seer-audit") | .id'`
+and delete each with
+`gh api -X DELETE "repos/OWNER/REPO/code-scanning/analyses/ID?confirm_delete=true"`.
+
 ### DNS Queries
 
 `seer dig` reports a query the way dig does: the response status, the header
@@ -691,6 +702,14 @@ that stopped early reports where. It exits `1` on invalid arguments, a
 timeout or other failure to get an answer, when any of several record
 types failed, or when a `+trace +short` stopped early (its values alone
 could not say so).
+
+`seer reverse <domain>` is not a check command either. It looks up the PTR
+records of each of the domain's addresses (the first 16) and prints every
+name it found. When one of those lookups fails, it reports that address and
+its error on stderr and exits `1`, as `dig` does when one of several types
+fails, so a script can tell an incomplete list from a full one. When the
+domain has no address, it exits `1` too. Up to 0.70 it sent one PTR query
+at the domain name itself, which always came back empty and exited `0`.
 
 All other commands exit `0` on success and `1` on error. With `--format json`, `yaml`, or `markdown`, errors are written to stderr in that format (e.g. `{"error": "..."}`) instead of colored prose.
 

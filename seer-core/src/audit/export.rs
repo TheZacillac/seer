@@ -45,6 +45,19 @@ fn fingerprint(f: &Finding) -> String {
     }
 }
 
+/// The fingerprint GitHub code scanning reads, `primaryLocationLineHash`
+/// (it ignores every other key): a digest of [`fingerprint`] in the
+/// `<hex>:<n>` form codeql-action writes, so the action keeps it instead of
+/// hashing a source line, which a domain does not have.
+fn line_hash(f: &Finding) -> String {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, fingerprint(f).as_bytes());
+    let hex: String = digest.as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}:1")
+}
+
 /// The finding's subjects, sorted and comma-joined; `None` when it has none.
 fn sorted_subjects(f: &Finding) -> Option<String> {
     if f.subjects.is_empty() {
@@ -100,10 +113,12 @@ impl AuditReport {
                 Some(index) => index,
                 None => {
                     rule_ids.push(f.id);
-                    let mut rule = json!({
+                    let rule = json!({
                         "id": f.id,
                         "name": f.id,
                         "shortDescription": { "text": f.title },
+                        "fullDescription": { "text": f.title },
+                        "help": { "text": f.remediation.as_deref().unwrap_or(&f.title) },
                         "defaultConfiguration": { "level": sarif_level(f.severity) },
                         "properties": {
                             "category": f.category.as_str(),
@@ -112,9 +127,6 @@ impl AuditReport {
                             "tags": ["security", f.category.as_str()],
                         },
                     });
-                    if let Some(fix) = &f.remediation {
-                        rule["help"] = json!({ "text": fix });
-                    }
                     rules.push(rule);
                     rule_ids.len() - 1
                 }
@@ -125,10 +137,17 @@ impl AuditReport {
                 "level": sarif_level(f.severity),
                 "message": { "text": message(f) },
                 "locations": [{
-                    "physicalLocation": { "artifactLocation": { "uri": f.host } },
+                    // GitHub requires a region; a host has no lines, so it is line 1.
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": f.host },
+                        "region": { "startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 1 },
+                    },
                     "logicalLocations": [{ "name": f.host, "kind": "resource" }],
                 }],
-                "partialFingerprints": { "seerFinding/v1": fingerprint(f) },
+                "partialFingerprints": {
+                    "seerFinding/v1": fingerprint(f),
+                    "primaryLocationLineHash": line_hash(f),
+                },
             });
             if self.baseline.is_some() {
                 result["baselineState"] = json!(if self.accepted(f) { "unchanged" } else { "new" });
@@ -444,6 +463,7 @@ mod tests {
                 resolved: vec![],
                 unchanged: 0,
                 any_subject: 0,
+                older_rules: 0,
             }),
             ..report
         }
@@ -503,6 +523,42 @@ mod tests {
             fingerprint(&finding(&["a.net"])),
             fingerprint(&finding(&["b.net"]))
         );
+        // GitHub reads only `primaryLocationLineHash`, so it must tell them
+        // apart too, and keep the `<hex>:<n>` form codeql-action leaves alone.
+        let (a, b) = (
+            line_hash(&finding(&["a.net"])),
+            line_hash(&finding(&["b.net"])),
+        );
+        assert_ne!(a, b);
+        assert_eq!(a, line_hash(&finding(&["a.net"])), "stable across runs");
+        let (hex, n) = a.split_once(':').unwrap();
+        assert_eq!((hex.len(), n), (16, "1"));
+        assert!(hex.bytes().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    /// Regression: the SARIF left out properties GitHub code scanning
+    /// documents as required: a rule's `fullDescription` and `help` (help only
+    /// when the finding had a fix), a location's `region`, and the
+    /// `primaryLocationLineHash` fingerprint, the only one it reads.
+    #[test]
+    fn sarif_has_what_github_code_scanning_requires() {
+        let sarif = report().to_sarif();
+        let run = &sarif["runs"][0];
+        for rule in run["tool"]["driver"]["rules"].as_array().unwrap() {
+            for text in ["shortDescription", "fullDescription", "help"] {
+                assert!(
+                    !rule[text]["text"].as_str().unwrap_or("").is_empty(),
+                    "{text} in {rule}"
+                );
+            }
+        }
+        for result in run["results"].as_array().unwrap() {
+            let location = &result["locations"][0]["physicalLocation"];
+            for key in ["startLine", "startColumn", "endLine", "endColumn"] {
+                assert_eq!(location["region"][key], 1, "{key}");
+            }
+            assert!(result["partialFingerprints"]["primaryLocationLineHash"].is_string());
+        }
     }
 
     #[test]

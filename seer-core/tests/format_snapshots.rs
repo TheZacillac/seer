@@ -2149,6 +2149,7 @@ fn fixture_audit_baseline() -> AuditReport {
             resolved: vec![key("web.headers.csp-missing")],
             unchanged: 5,
             any_subject: 2,
+            older_rules: 1,
         }),
         ..fixture_audit()
     }
