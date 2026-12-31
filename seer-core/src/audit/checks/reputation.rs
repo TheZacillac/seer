@@ -59,9 +59,9 @@ fn blocklist_output(out: &mut CheckOutput, report: &BlocklistReport) {
     let findings = assess_blocklists(report);
     if findings.is_empty() && !report.unchecked.is_empty() {
         let reason = if report.unchecked.contains(&TargetRole::Mx) {
-            "the mail hosts' addresses could not be looked up"
+            "not every mail host address was checked (a failed lookup or the address cap)"
         } else {
-            "the domain's addresses could not be looked up"
+            "not every address of the domain was checked (a failed lookup or the address cap)"
         };
         out.incomplete(BLOCKLIST_CHECK, Category::Email, reason);
     } else {
