@@ -224,12 +224,19 @@ impl Auditor {
     }
 }
 
-/// The options each host's audit runs with. The CT issuer check reads the
-/// whole domain's certificates, so the domain's own audit covers it once:
-/// it is skipped, since `[audit] with` in the config would turn it back on.
+/// The options each host's audit runs with. Opt-in checks are skipped by
+/// name: `[audit] with` in the config would otherwise turn them back on
+/// for every host (active probes included), and `--with` never reaches
+/// hosts either. The CT issuer check reads the whole domain's
+/// certificates, so the domain's own audit covers it once.
 fn host_options(audit: &AuditOptions) -> AuditOptions {
     let mut skip = audit.skip.clone();
-    skip.push(super::checks::ct::CHECK.to_string());
+    skip.extend(
+        super::checks::CHECKS
+            .iter()
+            .filter(|s| s.opt_in)
+            .flat_map(|s| s.checks.iter().map(|(c, _)| c.to_string())),
+    );
     AuditOptions {
         only: HOST_CATEGORIES.iter().map(|c| c.to_string()).collect(),
         skip,
@@ -470,14 +477,20 @@ mod tests {
         assert_eq!((report.hosts_found, report.hosts_live), (9, 3));
     }
 
-    /// Regression: a config `[audit] with = ["tls.ct-issuers"]` was chained
-    /// back into every host's audit, one crt.sh query per host.
+    /// Regression: a config `[audit] with` (`tls.ct-issuers`, then
+    /// `dns.guess`, `web.ports`, …) was chained back into every host's
+    /// audit, active probes included, dangling hosts too.
     #[test]
-    fn host_audits_never_run_the_ct_issuer_check() {
-        use crate::audit::checks::{ct, Selection};
-        use crate::audit::Category;
+    fn host_audits_never_run_an_opt_in_check() {
+        use crate::audit::checks::{Selection, CHECKS};
         let mut options = host_options(&AuditOptions::default());
-        let config_with = vec![ct::CHECK.to_string()];
+        let opt_ins: Vec<_> = CHECKS
+            .iter()
+            .filter(|s| s.opt_in)
+            .flat_map(|s| s.checks.iter().map(move |c| (s, c)))
+            .collect();
+        assert!(opt_ins.len() > 1);
+        let config_with: Vec<String> = opt_ins.iter().map(|(_, (c, _))| c.to_string()).collect();
         for only in [options.only.clone(), vec!["takeover".to_string()]] {
             options.only = only;
             let selection = Selection {
@@ -485,9 +498,11 @@ mod tests {
                 skip: &options.skip,
                 with: &config_with,
                 third_party: true,
-                allow_active: false,
+                allow_active: true,
             };
-            assert!(!selection.includes(&ct::SPEC, ct::CHECK, Category::Tls));
+            for (spec, (check, category)) in &opt_ins {
+                assert!(!selection.includes(spec, check, *category), "{check}");
+            }
         }
     }
 
