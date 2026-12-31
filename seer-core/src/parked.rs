@@ -64,21 +64,22 @@ pub const MARKETPLACES: &[(&str, &str)] = &[
     ("undeveloped.com", "Undeveloped"),
 ];
 
-/// Lowercase page wording that offers the domain for sale.
+/// Lowercase page wording that offers the domain for sale. Each names the
+/// domain: a bare "make an offer" is on any shop listing.
 pub const FOR_SALE_PHRASES: &[&str] = &[
     "buy this domain",
     "domain is for sale",
     "domain name is for sale",
     "is available for purchase",
-    "make an offer",
+    "make an offer on this domain",
     "this domain may be for sale",
     "purchase this domain",
 ];
 
-/// Lowercase page wording of a parking lander.
+/// Lowercase page wording of a parking lander (not "domain parking": every
+/// registrar's product page says it).
 pub const PARKED_PHRASES: &[&str] = &[
     "domain is parked",
-    "domain parking",
     "parked free, courtesy of",
     "this domain has been registered",
     "this page is parked",
@@ -333,6 +334,26 @@ mod tests {
         for phrase in FOR_SALE_PHRASES.iter().chain(PARKED_PHRASES) {
             assert_eq!(*phrase, phrase.to_ascii_lowercase());
         }
+    }
+
+    #[test]
+    fn generic_shop_and_registrar_wording_is_not_a_lander() {
+        for body in [
+            "<title>Bikes</title><button>Make an offer</button>",
+            "<title>Registrar</title><a href=/parking>Domain parking</a>",
+        ] {
+            let r = classify(
+                "shop.test",
+                vec![],
+                Some(&page("https://shop.test/", 200, body)),
+            );
+            assert_eq!(r.site_use, SiteUse::Live, "{body}");
+        }
+        let lander = page("https://idle.test/", 200, "Make an offer on this domain");
+        assert_eq!(
+            classify("idle.test", vec![], Some(&lander)).site_use,
+            SiteUse::ForSale
+        );
     }
 
     #[test]
