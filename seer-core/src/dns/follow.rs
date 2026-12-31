@@ -15,6 +15,8 @@
 //!   records, and comparing against it would report every record as removed
 //!   and then re-added; so a failed round is never a change and never
 //!   becomes the baseline, and the first success has nothing to differ from.
+//!   An ANY round in which any type's sub-query failed is a failed round
+//!   too, since that type would otherwise read as removed.
 //! - **Membership is decided on `RecordData::comparison_key`** (domain-name
 //!   fields case-folded, case-sensitive data verbatim); `added` / `removed`
 //!   carry the values as the server sent them.
@@ -630,6 +632,70 @@ mod tests {
             "the first success establishes the baseline, it is not a change: {second:?}"
         );
         assert!(!result.iterations[2].changed);
+        assert_eq!(result.total_changes, 0);
+    }
+
+    /// Regression: an ANY round in which one type's sub-query failed was a
+    /// success without that type, so its records read as removed, then
+    /// added back the round after: two changes that never happened.
+    #[tokio::test]
+    async fn an_any_round_with_a_failed_type_is_an_error_not_a_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use hickory_resolver::proto::op::ResponseCode;
+        use hickory_resolver::proto::rr::rdata as wire;
+        use hickory_resolver::proto::rr::{RData as HickoryRData, RecordType as WireType};
+
+        use crate::dns::test_support::{mock_dns_resolver, spawn_mock_dns_fn, MockReply};
+
+        // TXT SERVFAILs during round 2 only (the callback counts rounds).
+        let round = Arc::new(AtomicUsize::new(1));
+        let port = spawn_mock_dns_fn({
+            let round = Arc::clone(&round);
+            move |_, qtype| match qtype {
+                WireType::TXT if round.load(Ordering::SeqCst) == 2 => {
+                    MockReply::Rcode(ResponseCode::ServFail)
+                }
+                WireType::TXT => MockReply::Answer(vec![HickoryRData::TXT(wire::TXT::new(vec![
+                    "v=spf1 -all".to_string(),
+                ]))]),
+                WireType::A => MockReply::Answer(vec![HickoryRData::A(wire::A(
+                    std::net::Ipv4Addr::new(192, 0, 2, 7),
+                ))]),
+                _ => MockReply::NoData,
+            }
+        })
+        .await;
+        let callback: FollowProgressCallback = {
+            let round = Arc::clone(&round);
+            Arc::new(move |_: &FollowIteration| {
+                round.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let config = FollowConfig {
+            iterations: 3,
+            interval_secs: 0,
+            changes_only: false,
+        };
+        let result = DnsFollower::with_resolver(mock_dns_resolver(port))
+            .follow(
+                "seer.test",
+                RecordType::ANY,
+                Some("127.0.0.1"),
+                config,
+                Some(callback),
+                None,
+            )
+            .await
+            .expect("follow against the mock fixture");
+
+        assert!(result.iterations[0].success());
+        assert!(
+            !result.iterations[1].success(),
+            "{:?}",
+            result.iterations[1]
+        );
+        assert!(result.iterations[2].success());
         assert_eq!(result.total_changes, 0);
     }
 
