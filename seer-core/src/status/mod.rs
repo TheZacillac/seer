@@ -2,8 +2,8 @@
 //!
 //! Provides functionality to check the health of a domain including:
 //! - HTTPS status code and page title, with the URL that answered after a
-//!   redirect, and what plain HTTP answers (asked every time, its redirect
-//!   not followed)
+//!   redirect, and what plain HTTP answers (asked every time under a fixed
+//!   3 s budget, its redirect not followed)
 //! - SSL certificate validity and expiration
 //! - Domain registration expiration
 //! - DNS resolution (A, AAAA, CNAME, NS)
