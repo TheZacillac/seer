@@ -231,8 +231,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   registered"; `seer_info` answers without an expiry keep their abuse
   contact and verdict; WHOIS fills the registrar and dates RDAP left out; a
   failed DNS or CAA lookup is no longer "Resolves: No" or "No CAA policy";
-  two failed sides of a diff no longer "match"; TXT answers show once.
-- **TUI:** all six category grades fit an 80-column Audit lens; the SSL lens
+  a field of a diff whose check failed for either domain is marked `?`, not
+  as a match or a difference (also in the terminal, Markdown and TUI); TXT answers show once.
+- **TUI:** the Diff lens ignores record order; all six category grades fit an 80-column Audit lens; the SSL lens
   counts the certificate names it has no room for; the Blocklists and
   Routing lenses no longer say they scan CT logs.
 - **The GitHub Action installs seer into its own temporary folder**, so two

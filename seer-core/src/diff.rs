@@ -31,6 +31,36 @@ pub struct DomainDiff {
     pub errors: Vec<String>,
 }
 
+/// The check behind one group of [`DomainDiff`] fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffCheck {
+    Registration,
+    Dns,
+    Ssl,
+}
+
+impl DiffCheck {
+    /// How [`DomainDiff::errors`] names the check.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Registration => "registration lookup",
+            Self::Dns => "dns check",
+            Self::Ssl => "ssl check",
+        }
+    }
+}
+
+impl DomainDiff {
+    /// Whether `check` succeeded for both domains. When it did not, that
+    /// group's fields neither match nor differ: one side is unknown.
+    pub fn compared(&self, check: DiffCheck) -> bool {
+        ![&self.domain_a, &self.domain_b].iter().any(|domain| {
+            let failed = format!("{domain}: {} failed: ", check.name());
+            self.errors.iter().any(|e| e.starts_with(&failed))
+        })
+    }
+}
+
 /// Registration data comparison (registrar, organization, dates).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistrationDiff {
@@ -106,8 +136,16 @@ impl DomainDiffer {
 
         // The DNS and TLS failures are in the status response's own `errors`.
         let mut errors = failures(&[
-            (&domain_a, "registration lookup", lookup_a.as_ref().err()),
-            (&domain_b, "registration lookup", lookup_b.as_ref().err()),
+            (
+                &domain_a,
+                DiffCheck::Registration.name(),
+                lookup_a.as_ref().err(),
+            ),
+            (
+                &domain_b,
+                DiffCheck::Registration.name(),
+                lookup_b.as_ref().err(),
+            ),
         ]);
         errors.extend(sub_check_failures(&domain_a, &status_a));
         errors.extend(sub_check_failures(&domain_b, &status_b));
@@ -387,6 +425,18 @@ mod tests {
                 "a.test: ssl check failed: refused"
             ]
         );
+        // The lines `compared` reads are the ones written here.
+        let diff = DomainDiff {
+            domain_a: "b.test".into(),
+            domain_b: "a.test".into(),
+            registration: build_registration_diff(None, None),
+            dns: build_dns_diff(None, None),
+            ssl: build_ssl_diff(None, None),
+            errors: lines,
+        };
+        assert!(!diff.compared(DiffCheck::Dns));
+        assert!(!diff.compared(DiffCheck::Ssl));
+        assert!(diff.compared(DiffCheck::Registration));
     }
 
     #[test]

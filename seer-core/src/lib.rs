@@ -168,7 +168,7 @@ pub use confusables::{
     find_confusables, generate_candidates, ConfusableCandidate, ConfusableReport,
     RegisteredLookalike,
 };
-pub use diff::{DomainDiff, DomainDiffer};
+pub use diff::{DiffCheck, DomainDiff, DomainDiffer};
 pub use domain_info::{
     describe_epp_status, DomainInfo, DomainInfoSource, ExpiryStatus, StatusDescription,
 };

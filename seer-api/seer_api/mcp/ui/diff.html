@@ -18,6 +18,7 @@ thead th { font-size: 15px; font-weight: 650; }
 th.label, td.label { width: 9em; color: var(--color-text-secondary); font-weight: 400; }
 tr.group th { padding-top: 14px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-tertiary); }
 tr.differs td:not(.label) { background: color-mix(in srgb, var(--color-text-warning) 9%, transparent); }
+tr.unknown td.label::after { content: " ?"; }
 tr.differs td.label::after { content: " ≠"; color: var(--color-text-warning); font-weight: 700; }
 .list { font-family: var(--font-mono); font-size: 12.5px; }
 .only { color: var(--color-text-warning); font-weight: 600; }
@@ -29,12 +30,13 @@ tr.differs td.label::after { content: " ≠"; color: var(--color-text-warning); 
 "use strict";
 // seer:common.js
 
-// Section -> [field, label, kind] in display order. A field Seer adds later
+// Section, title, the check's name in `errors`, then [field, label, kind] in
+// display order. A field Seer adds later
 // still shows, under its own name, after these.
 const LAYOUT = [
-  ["registration", "Registration", [["registrar", "Registrar"], ["organization", "Organization"], ["created", "Created", "date"], ["expires", "Expires", "date"]]],
-  ["dns", "DNS", [["resolves", "Resolves", "bool"], ["a_records", "Addresses", "list"], ["nameservers", "Nameservers", "list"]]],
-  ["ssl", "Certificate", [["is_valid", "In date", "bool"], ["issuer", "Issuer"], ["valid_until", "Valid until", "date"], ["days_remaining", "Days left", "days"]]],
+  ["registration", "Registration", "registration lookup", [["registrar", "Registrar"], ["organization", "Organization"], ["created", "Created", "date"], ["expires", "Expires", "date"]]],
+  ["dns", "DNS", "dns check", [["resolves", "Resolves", "bool"], ["a_records", "Addresses", "list"], ["nameservers", "Nameservers", "list"]]],
+  ["ssl", "Certificate", "ssl check", [["is_valid", "In date", "bool"], ["issuer", "Issuer"], ["valid_until", "Valid until", "date"], ["days_remaining", "Days left", "days"]]],
 ];
 
 function same(a, b) {
@@ -61,7 +63,11 @@ function cell(value, kind, other) {
 
 function draw(p) {
   const rows = [];
-  for (const [key, title, fields] of LAYOUT) {
+  const errors = lines(p.errors);
+  for (const [key, title, check, fields] of LAYOUT) {
+    // A check that failed for either domain leaves that side unknown, so its
+    // fields neither match nor differ.
+    const unknown = [p.domain_a, p.domain_b].some((d) => errors.some((e) => e.startsWith(`${line(d)}: ${check} failed: `)));
     const section = isObject(p[key]) ? p[key] : {};
     const known = new Set(fields.map((f) => f[0]));
     const all = fields.concat(Object.keys(section).filter((k) => !known.has(k)).map((k) => [k, capitalize(k.replace(/_/g, " "))]));
@@ -69,14 +75,13 @@ function draw(p) {
     for (const [field, label, kind] of all) {
       const pair = Array.isArray(section[field]) ? section[field] : [null, null];
       const [a, b] = pair;
-      rows.push(el("tr", { class: same(a, b) ? "" : "differs" },
+      rows.push(el("tr", { class: unknown ? "unknown" : same(a, b) ? "" : "differs" },
         el("td", { class: "label" }, label),
-        el("td", {}, cell(a, kind, b)),
-        el("td", {}, cell(b, kind, a))));
+        el("td", {}, cell(a, kind, unknown ? a : b)),
+        el("td", {}, cell(b, kind, unknown ? b : a))));
     }
   }
   const differing = rows.filter((r) => r.className === "differs").length;
-  const errors = lines(p.errors);
   return [
     el("header", {},
       el("h1", {}, `${line(p.domain_a)} vs ${line(p.domain_b)}`),

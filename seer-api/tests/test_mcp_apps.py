@@ -511,6 +511,19 @@ _AVAILABLE_INFO = {**_INFO, "source": "available", "registrar": None}
             ["No differences in what could be checked"],
             ["Every compared field matches"],
         ),
+        (
+            "diff",
+            {
+                "domain_a": "a.example",
+                "domain_b": "b.example",
+                "registration": {"registrar": ["One", "Two"]},
+                "dns": {},
+                "ssl": {"issuer": [None, "CA"], "days_remaining": [None, 60]},
+                "errors": ["a.example: ssl check failed: refused"],
+            },
+            ["1 field differs"],
+            ["fields differ"],
+        ),
     ],
 )
 def test_cards_never_say_more_than_seer_checked(view, payload, shown, hidden):

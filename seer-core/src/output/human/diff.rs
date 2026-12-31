@@ -23,7 +23,7 @@ impl HumanFormatter {
         // Indents and gutters
         let label_indent = "    "; // 4 spaces inside section
         let section_indent = "  "; // 2 spaces before section title
-        let marker_gutter_width = 2; // "= " or "≠ "
+        let marker_gutter_width = 2; // "= ", "≠ " or "? "
                                      // Between label cell and marker: 2 spaces (inter-column gap).
                                      // Marker cell: "= " or "≠ " = 2 chars.
                                      // Total left pad before value column A = label_indent + label_width + 2 + 2.
@@ -76,9 +76,11 @@ impl HumanFormatter {
                 a_lines.resize(rows_needed, String::new());
                 b_lines.resize(rows_needed, String::new());
 
-                let marker_glyph = if row.matches { "=" } else { "≠" };
+                let marker_glyph = section.marker(row);
                 let color = |s: &str| -> String {
-                    if row.matches {
+                    if !section.compared {
+                        self.warning(s)
+                    } else if row.matches {
                         self.success(s)
                     } else {
                         self.error(s)
@@ -287,6 +289,7 @@ mod tests {
     fn compute_column_width_uses_widest_value_across_sections() {
         let sections = vec![DiffSection {
             title: "Registration",
+            compared: true,
             rows: vec![
                 DiffRow {
                     label: "Registrar",
@@ -312,6 +315,7 @@ mod tests {
     fn compute_column_width_respects_domain_width() {
         let sections = vec![DiffSection {
             title: "Registration",
+            compared: true,
             rows: vec![DiffRow {
                 label: "Registrar",
                 a_values: vec!["x".to_string()],
@@ -330,6 +334,7 @@ mod tests {
         let long_value = "x".repeat(100);
         let sections = vec![DiffSection {
             title: "Registration",
+            compared: true,
             rows: vec![DiffRow {
                 label: "Registrar",
                 a_values: vec![long_value],
@@ -346,6 +351,7 @@ mod tests {
         // Even with tiny inputs, width should not be zero.
         let sections = vec![DiffSection {
             title: "Registration",
+            compared: true,
             rows: vec![DiffRow {
                 label: "X",
                 a_values: vec!["a".to_string()],

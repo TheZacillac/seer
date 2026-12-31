@@ -1,8 +1,9 @@
 //! The rows of a domain comparison ([`crate::diff::DomainDiff`]), built once
 //! for both the human and the Markdown table: each field's label, its values
-//! on either side (one entry per rendered line) and whether they match.
+//! on either side (one entry per rendered line) and whether they match, differ
+//! or could not be compared.
 
-use crate::diff::DomainDiff;
+use crate::diff::{DiffCheck, DomainDiff};
 
 /// The placeholder rendered for `None` or empty values.
 pub(super) const EMPTY_PLACEHOLDER: &str = "—";
@@ -22,6 +23,20 @@ pub(super) struct DiffRow {
 pub(super) struct DiffSection {
     pub title: &'static str,
     pub rows: Vec<DiffRow>,
+    /// False when the check behind the section failed for either domain, so
+    /// its rows neither match nor differ.
+    pub compared: bool,
+}
+
+impl DiffSection {
+    /// The marker beside `row`: `=`, `≠`, or `?` when a side is unknown.
+    pub(super) fn marker(&self, row: &DiffRow) -> &'static str {
+        match (self.compared, row.matches) {
+            (false, _) => "?",
+            (true, true) => "=",
+            (true, false) => "≠",
+        }
+    }
 }
 
 /// Compares two `Option<String>` values for equality after trimming whitespace.
@@ -129,6 +144,7 @@ pub(super) fn build_diff_sections(diff: &DomainDiff) -> Vec<DiffSection> {
     vec![
         DiffSection {
             title: "Registration",
+            compared: diff.compared(DiffCheck::Registration),
             rows: vec![
                 text_row("Registrar", &reg.registrar),
                 text_row("Organization", &reg.organization),
@@ -138,6 +154,7 @@ pub(super) fn build_diff_sections(diff: &DomainDiff) -> Vec<DiffSection> {
         },
         DiffSection {
             title: "DNS",
+            compared: diff.compared(DiffCheck::Dns),
             rows: vec![
                 value_row("Resolves", &dns.resolves, opt_bool_or_placeholder),
                 list_row("A Records", &dns.a_records),
@@ -146,6 +163,7 @@ pub(super) fn build_diff_sections(diff: &DomainDiff) -> Vec<DiffSection> {
         },
         DiffSection {
             title: "SSL",
+            compared: diff.compared(DiffCheck::Ssl),
             rows: vec![
                 text_row("Issuer", &ssl.issuer),
                 text_row("Valid Until", &ssl.valid_until),
@@ -251,6 +269,23 @@ pub(super) mod tests {
             labels(2),
             ["Issuer", "Valid Until", "Days Remaining", "Valid"]
         );
+    }
+
+    /// Regression: a check that failed for one domain left its fields empty,
+    /// and every one of them was marked as a difference.
+    #[test]
+    fn a_failed_check_is_neither_a_match_nor_a_difference() {
+        let mut diff = make_sample_diff();
+        diff.ssl.issuer.1 = None;
+        diff.errors = vec!["google.com: ssl check failed: refused".to_string()];
+        let sections = build_diff_sections(&diff);
+        let markers = |i: usize| -> Vec<&str> {
+            let section = &sections[i];
+            section.rows.iter().map(|r| section.marker(r)).collect()
+        };
+        assert_eq!(markers(0), ["≠"; 4]);
+        assert_eq!(markers(1), ["=", "≠", "="]);
+        assert_eq!(markers(2), ["?"; 4]);
     }
 
     #[test]

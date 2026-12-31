@@ -3,7 +3,7 @@ use crate::output::diff_table::{build_diff_sections, DiffRow, EMPTY_PLACEHOLDER}
 
 impl MarkdownFormatter {
     /// One table per section of the shared diff rows (the human formatter's
-    /// rows), with a `=`/`≠` column for whether the two sides match.
+    /// rows), with a `=`/`≠`/`?` column for whether the two sides match.
     pub(super) fn format_diff(&self, diff: &crate::diff::DomainDiff) -> String {
         let (a, b) = (MdSafe(&diff.domain_a), MdSafe(&diff.domain_b));
         let mut output = vec![format!("## Domain Comparison: {a} vs {b}")];
@@ -22,7 +22,7 @@ impl MarkdownFormatter {
                     row.label,
                     cell(row, &row.a_values),
                     cell(row, &row.b_values),
-                    if row.matches { "=" } else { "≠" }
+                    section.marker(row)
                 ));
             }
         }
