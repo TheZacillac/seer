@@ -5,7 +5,10 @@
 //! create the parent dir owner-only, write the serialized content to a
 //! per-call-unique sibling temp file created owner-only, flush it to disk,
 //! then `rename` over the target (atomic on POSIX, so a reader never sees a
-//! torn file) and flush the directory entry. Extracted after the
+//! torn file) and flush the directory entry. A symlinked store is written
+//! through to its target, so the link survives. A store that fails to parse
+//! is backed up and reported once on stderr (or queued for the TUI, see
+//! [`defer_store_notices`]). Extracted after the
 //! per-call-unique temp-name fix had to be applied to multiple hand-copied
 //! versions of this routine — each store picks its file and codec, the
 //! envelope lives here.
@@ -113,6 +116,16 @@ pub(crate) fn write_atomic_owner_only(path: &Path, content: &str, tmp_ext: &str)
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
+    // A symlinked store (dotfiles managed by stow, chezmoi or a repo) is
+    // written through: the temp file goes beside the link's target and is
+    // renamed onto it, so the link survives. Only the `~/.seer` side gets
+    // the `0o700` above, never the target's directory.
+    let resolved = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.file_type().is_symlink())
+        .and_then(|_| std::fs::canonicalize(path).ok());
+    let path = resolved.as_deref().unwrap_or(path);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     let tmp_path = unique_tmp_path(path, tmp_ext);
     let write_tmp = || -> std::io::Result<()> {
         // A leftover from a crashed process that had the same PID would make
@@ -182,12 +195,19 @@ pub(crate) fn load_or_back_up<T: Default>(
 
     let backup = backup_path(path);
     match std::fs::rename(path, &backup) {
-        Ok(()) => tracing::warn!(
-            path = %path.display(),
-            backup = %backup.display(),
-            error = %failure,
-            "{what} file unreadable; moved to backup",
-        ),
+        Ok(()) => {
+            tracing::warn!(
+                path = %path.display(),
+                backup = %backup.display(),
+                error = %failure,
+                "{what} file unreadable; moved to backup",
+            );
+            store_notice(format!(
+                "Warning: {what} file {} could not be read; moved it to {} and started empty",
+                path.display(),
+                backup.display()
+            ));
+        }
         Err(rename_err) => tracing::error!(
             path = %path.display(),
             error = %rename_err,
@@ -195,6 +215,42 @@ pub(crate) fn load_or_back_up<T: Default>(
         ),
     }
     Ok(T::default())
+}
+
+/// Set by [`defer_store_notices`]: hold notices for [`take_store_notices`]
+/// rather than printing them.
+static DEFER_NOTICES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Tells the user that a store was reset. At the CLI's default log level a
+/// `warn!` is invisible, so this goes to stderr too (as `config.rs` does for
+/// a malformed config) — or, once a full-screen UI has called
+/// [`defer_store_notices`], into a queue it shows itself. A store is backed
+/// up on the first failed load, so each one says this at most once.
+fn store_notice(msg: String) {
+    if DEFER_NOTICES.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(mut queue) = NOTICES.lock() {
+            queue.push(msg);
+        }
+    } else {
+        eprintln!("{msg}");
+    }
+}
+
+/// From now on, hold store-reset notices for [`take_store_notices`] instead
+/// of printing them: the TUI calls this before it takes over the screen,
+/// where a stray stderr line would garble the display.
+pub fn defer_store_notices() {
+    DEFER_NOTICES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The store-reset notices held since the last call (see
+/// [`defer_store_notices`]), oldest first.
+pub fn take_store_notices() -> Vec<String> {
+    NOTICES
+        .lock()
+        .map(|mut queue| std::mem::take(&mut *queue))
+        .unwrap_or_default()
 }
 
 /// `<path>.corrupt`, or `<path>.corrupt.<unix-seconds>[.<n>]` when a previous
@@ -312,6 +368,69 @@ mod tests {
             assert!(!path.with_extension("corrupt").exists());
         }
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    /// Regression: a store that failed to parse was moved aside with only a
+    /// `warn!`, invisible at the CLI's log level, so `seer watch` went on
+    /// with an empty list and exited 0. The reset is now said out loud.
+    #[test]
+    fn a_reset_store_is_reported() {
+        let dir = TmpDir::new("notice");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("watchlist.toml");
+        std::fs::write(&path, "domains = [").unwrap();
+        // Other tests may print theirs: once deferred, all are queued.
+        defer_store_notices();
+        let parse = |_: &str| -> std::result::Result<Vec<u8>, String> { Err("bad".into()) };
+        assert!(load_or_back_up(&path, "watchlist", parse)
+            .unwrap()
+            .is_empty());
+        let notices = take_store_notices();
+        let backup = path.with_extension("corrupt");
+        assert!(
+            notices.iter().any(|n| n.contains("watchlist file")
+                && n.contains(&path.display().to_string())
+                && n.contains(&backup.display().to_string())),
+            "{notices:?}"
+        );
+    }
+
+    /// Regression: saving over a symlinked store replaced the link with a
+    /// regular file, so the dotfiles copy stopped receiving changes.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_store_is_written_through_and_keeps_its_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TmpDir::new("symlink");
+        let dotfiles = dir.0.join("dotfiles");
+        let seer = dir.0.join(".seer");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::create_dir_all(&seer).unwrap();
+        std::fs::set_permissions(&dotfiles, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = dotfiles.join("config.toml");
+        std::fs::write(&target, "old").unwrap();
+        let link = seer.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomic_owner_only(&link, "new", "toml").unwrap();
+
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode(&dotfiles),
+            0o755,
+            "the target's directory is left alone"
+        );
+        assert_eq!(mode(&seer), 0o700);
+        assert_eq!(
+            std::fs::read_dir(&dotfiles).unwrap().count(),
+            1,
+            "no temp left"
+        );
     }
 
     /// Unique scratch dir per test invocation, removed on drop.

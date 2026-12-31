@@ -175,6 +175,8 @@ pub use domain_info::{
 #[cfg(feature = "cli")]
 pub use drift::{DriftReport, FieldChange};
 pub use evidence::{EvidenceBundle, EvidenceCollector, HttpCapture};
+#[cfg(feature = "cli")]
+pub use fsutil::{defer_store_notices, take_store_notices};
 pub use headers::{
     audit_headers, CookieFinding, Disclosure, HeaderFinding, HeaderReport, HeaderVerdict,
     DEFAULT_HEADER_TIMEOUT,
