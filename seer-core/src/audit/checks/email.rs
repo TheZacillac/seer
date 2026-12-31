@@ -386,6 +386,7 @@ fn dmarc_findings(domain: &str, d: &DmarcPolicy) -> Vec<Finding> {
                 "DMARC reports go to a domain that has not authorized them",
             )
             .evidence(unauthorized.join(", "))
+            .subjects(unauthorized)
             .fix("Have the report receiver publish `v=DMARC1` at <your-domain>._report._dmarc.<their-domain> (RFC 7489 §7.1), or send reports to an address in your own domain."),
         );
     }
@@ -721,6 +722,7 @@ mod tests {
             out.findings[0].evidence.as_deref(),
             Some("reports.example.org")
         );
+        assert_eq!(out.findings[0].subjects, ["reports.example.org"]);
         assert!(IDS.contains(&out.findings[0].id));
     }
 

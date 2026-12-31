@@ -294,6 +294,7 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
         out.push(
             new("web.cookie.insecure", severity, "Cookie set without Secure")
                 .evidence(names.join(", "))
+                .subjects(names)
                 .fix("Set the Secure flag on every cookie."),
         );
     }
@@ -317,13 +318,13 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Session cookie missing HttpOnly or SameSite",
             )
             .evidence(loose.join(", "))
+            .subjects(loose)
             .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies (CSRF cookies need SameSite only)."),
         );
     }
-    let banners: Vec<String> = r
-        .disclosures
+    let versioned: Vec<_> = r.disclosures.iter().filter(|d| d.versioned).collect();
+    let banners: Vec<String> = versioned
         .iter()
-        .filter(|d| d.versioned)
         .map(|d| format!("{}: {}", d.header, d.value))
         .collect();
     if !banners.is_empty() {
@@ -334,6 +335,8 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Server discloses software versions",
             )
             .evidence(banners.join("; "))
+            // The header, not its value: a version bump is not a new finding.
+            .subjects(versioned.iter().map(|d| d.header.clone()))
             .fix("Remove version numbers from Server / X-Powered-By headers."),
         );
     }
@@ -569,6 +572,10 @@ mod tests {
         assert_eq!(f[0].evidence.as_deref(), Some("sid"));
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[1].evidence.as_deref(), Some("sid_pref"));
+        // Baseline subjects: stable names, never the banner's version.
+        assert_eq!(f[0].subjects, ["sid"]);
+        assert_eq!(f[1].subjects, ["sid_pref"]);
+        assert_eq!(f[2].subjects, ["server"]);
     }
 
     /// Regression: analytics and preference cookies (`_ga`, `GeoIP`) were

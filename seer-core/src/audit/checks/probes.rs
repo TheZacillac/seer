@@ -313,6 +313,7 @@ pub(crate) fn assess_ports(host: &str, mut open: Vec<SocketAddr>) -> Vec<Finding
         "A remote-access, database or management port accepts connections",
     )
     .evidence(listed.join(", "))
+    .subjects(open.iter().map(ToString::to_string))
     .fix("Close the port at the firewall, or allow only known addresses or a VPN.")]
 }
 
@@ -479,6 +480,8 @@ mod tests {
         let f = assess_ports("h", vec!["192.0.2.1:3389".parse().unwrap()]);
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[0].evidence.as_deref(), Some("192.0.2.1:3389 (RDP)"));
+        // Regression: no subjects, so a baseline accepted every later port.
+        assert_eq!(f[0].subjects, ["192.0.2.1:3389"]);
         assert!(assess_ports("h", vec![]).is_empty());
         let f = assess_guess(
             "example.com",

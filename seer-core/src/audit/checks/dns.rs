@@ -319,6 +319,23 @@ pub(crate) fn assess_delegation(domain: &str, r: &DelegationReport) -> Vec<Findi
                 Severity::Medium,
                 "Parent and zone NS sets differ",
             )
+            .evidence(
+                [
+                    ("not in the zone", &r.missing_from_zone),
+                    ("not at the parent", &r.missing_from_parent),
+                ]
+                .iter()
+                .filter(|(_, hosts)| !hosts.is_empty())
+                .map(|(side, hosts)| format!("{side}: {}", hosts.join(", ")))
+                .collect::<Vec<_>>()
+                .join("; "),
+            )
+            .subjects(
+                r.missing_from_zone
+                    .iter()
+                    .chain(&r.missing_from_parent)
+                    .cloned(),
+            )
             .fix("Make the registrar's NS list and the zone's own NS records identical."),
         );
     }
@@ -607,10 +624,19 @@ mod tests {
         let mut d = delegation();
         d.lame = vec![lame("ns2.example.com", LameKind::ErrorRcode)];
         d.missing_from_zone = vec!["ns3.example.com".into()];
+        d.missing_from_parent = vec!["ns4.example.com".into()];
         d.in_sync = false;
+        let f = assess_delegation("example.com", &d);
         assert_eq!(
-            ids(&assess_delegation("example.com", &d)),
+            ids(&f),
             vec!["dns.delegation.lame", "dns.delegation.out-of-sync"]
+        );
+        // Regression: no subjects (a baseline accepted any later mismatch)
+        // and no evidence.
+        assert_eq!(f[1].subjects, ["ns3.example.com", "ns4.example.com"]);
+        assert_eq!(
+            f[1].evidence.as_deref(),
+            Some("not in the zone: ns3.example.com; not at the parent: ns4.example.com")
         );
 
         let mut d = delegation();
