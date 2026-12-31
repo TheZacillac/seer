@@ -950,7 +950,7 @@ mod tests {
     fn dnssec_depth_notes_what_each_tier_does_not_verify() {
         assert_eq!(dnssec_depth(AuthenticationTier::Unsigned).1, None);
         let digest = dnssec_depth(AuthenticationTier::DigestOnly).1.unwrap();
-        assert!(digest.contains("RRSIG signatures, validity periods"));
+        assert!(digest.contains("RRSIG signatures and the chain to the root are NOT"));
     }
 
     #[test]
