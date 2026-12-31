@@ -6,8 +6,11 @@
 //! what a dangling record looks like),
 //! and audits each of those for what is theirs alone: the `web`, `tls` and
 //! `takeover` categories (registration, mail and DNS belong to the domain
-//! and are graded once, on it). [`EstateReport`] rolls the results up: the
-//! worst grade, each finding with the hosts that have it, and one gate.
+//! and are graded once, on it). Opt-in checks never run on a host, from
+//! `--with` or `[audit] with`, and a host that refuses HTTPS (a mail or VPN
+//! host named in CT) has `web.headers` not applicable rather than a High.
+//! [`EstateReport`] rolls the results up: the worst grade, each finding
+//! with the hosts that have it, and one gate.
 //!
 //! The number of hosts audited is capped ([`EstateOptions::limit`]); a
 //! capped or cut-short enumeration is said in the report, never hidden.
