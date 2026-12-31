@@ -548,8 +548,16 @@ fn grade_frame_options(
 
     match xfo_value(value).as_str() {
         "DENY" | "SAMEORIGIN" => (HeaderVerdict::Strict, None),
+        // HTML: conflicting values block framing when a known one is among
+        // them, and are ignored otherwise.
         v if v.contains(',') => (
-            HeaderVerdict::Weak,
+            if v.split(", ")
+                .any(|t| matches!(t, "DENY" | "SAMEORIGIN" | "ALLOWALL"))
+            {
+                HeaderVerdict::Present
+            } else {
+                HeaderVerdict::Weak
+            },
             Some(format!(
                 "Conflicting values '{v}'; send one: DENY or SAMEORIGIN."
             )),
@@ -867,6 +875,11 @@ fn build_notes(
 /// unit-testable without any network.
 pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderReport {
     let csp_policies = parse_csp_policies(response.header_all("content-security-policy"));
+    // Repeated lines are one comma-joined value (RFC 9110).
+    let joined = |name: &str| {
+        let values: Vec<&str> = response.header_all(name).collect();
+        (!values.is_empty()).then(|| values.join(", "))
+    };
     let csp_report_only = response
         .header("content-security-policy-report-only")
         .is_some();
@@ -886,7 +899,7 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
         ),
         (
             "x-frame-options",
-            grade_frame_options(response.header("x-frame-options"), &csp_policies),
+            grade_frame_options(joined("x-frame-options").as_deref(), &csp_policies),
         ),
         (
             "x-content-type-options",
@@ -894,7 +907,7 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
         ),
         (
             "referrer-policy",
-            grade_referrer_policy(response.header("referrer-policy")),
+            grade_referrer_policy(joined("referrer-policy").as_deref()),
         ),
         (
             "permissions-policy",
@@ -949,8 +962,7 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
             // Show every delivered value (repeated header lines are one
             // comma-joined field per RFC 9110), not just the first — CSP in
             // particular is graded across all of them.
-            let values: Vec<&str> = response.header_all(name).collect();
-            let value = (!values.is_empty()).then(|| values.join(", "));
+            let value = joined(name);
             Some(HeaderFinding {
                 header: (*name).to_string(),
                 present: value.is_some(),
@@ -1464,12 +1476,45 @@ mod tests {
         );
     }
 
+    /// Regression: only the first line of a repeated header was graded.
+    #[test]
+    fn repeated_header_lines_grade_like_one_joined_line() {
+        let grade = |name: &str, values: &[&str]| {
+            let head = ResponseHead {
+                final_url: "https://x.test/".into(),
+                status: 200,
+                redirects: 0,
+                headers: values.iter().map(|v| (name.into(), (*v).into())).collect(),
+            };
+            let report = build_report("x.test".into(), &head);
+            let found = report.headers.into_iter().find(|h| h.header == name);
+            found.unwrap().verdict
+        };
+        let policy = "referrer-policy";
+        assert_eq!(
+            grade(policy, &["strict-origin", "unsafe-url"]),
+            HeaderVerdict::Weak
+        );
+        assert_eq!(
+            grade(policy, &["unsafe-url", "strict-origin"]),
+            HeaderVerdict::Strict
+        );
+        let frame = "x-frame-options";
+        assert_eq!(
+            grade(frame, &["DENY", "SAMEORIGIN"]),
+            HeaderVerdict::Present
+        );
+        assert_eq!(grade(frame, &["DENY, SAMEORIGIN"]), HeaderVerdict::Present);
+        assert_eq!(grade(frame, &["DENY", "DENY"]), HeaderVerdict::Strict);
+    }
+
     #[test]
     fn a_duplicated_frame_options_value_is_that_value() {
         let grade = |v| grade_frame_options(Some(v), &[]).0;
         assert_eq!(grade("SAMEORIGIN, SAMEORIGIN"), HeaderVerdict::Strict);
         assert_eq!(grade("deny,DENY"), HeaderVerdict::Strict);
-        assert_eq!(grade("DENY, SAMEORIGIN"), HeaderVerdict::Weak);
+        assert_eq!(grade("DENY, SAMEORIGIN"), HeaderVerdict::Present);
+        assert_eq!(grade("ALLOW-FROM a, FOO"), HeaderVerdict::Weak);
         let restricted = csp(&["frame-ancestors 'self'"]);
         assert_eq!(
             grade_frame_options(Some("SAMEORIGIN, SAMEORIGIN"), &restricted).0,

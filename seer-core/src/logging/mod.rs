@@ -379,11 +379,12 @@ pub fn set_enabled_in_config(
 
     match lines.iter().position(|l| is_logging_header(l)) {
         Some(header) => {
-            let end = lines[header + 1..]
-                .iter()
-                .position(|l| is_header(l) || l.trim().starts_with("[["))
-                .map_or(lines.len(), |i| header + 1 + i);
             for (key, value) in assignments {
+                // Found again for each key: an insert below moves it.
+                let end = lines[header + 1..]
+                    .iter()
+                    .position(|l| is_header(l) || l.trim().starts_with("[["))
+                    .map_or(lines.len(), |i| header + 1 + i);
                 let existing = (header + 1..end).find(|&i| {
                     lines[i]
                         .split('=')
@@ -694,6 +695,27 @@ mod tests {
         assert_eq!(s.enabled_source, super::SettingSource::Config);
         assert_eq!(s.level, "info");
         assert!(s.dir.ends_with(".seer/logs"), "{}", s.dir.display());
+    }
+
+    /// Regression: the inserted `enabled` moved the section's last line out
+    /// of the searched range, so `level` was written twice.
+    #[test]
+    fn a_level_on_the_last_line_is_replaced_not_repeated() {
+        for (text, want) in [
+            (
+                "[logging]\nlevel = \"info\"\n",
+                "[logging]\nenabled = true\nlevel = \"debug\"\n",
+            ),
+            (
+                "[logging]\nlevel = \"info\"\n[repl]\n",
+                "[logging]\nenabled = true\nlevel = \"debug\"\n[repl]\n",
+            ),
+        ] {
+            assert_eq!(
+                crate::logging::set_enabled_in_config(text, true, Some("debug")).unwrap(),
+                want
+            );
+        }
     }
 
     #[test]

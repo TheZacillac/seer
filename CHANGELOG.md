@@ -156,8 +156,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Duplicated `X-Frame-Options` and `X-Content-Type-Options` values are
   graded as browsers read them.** `SAMEORIGIN, SAMEORIGIN` and
   `nosniff, nosniff` (a proxy and the app both adding the header) are
-  Strict, not Weak; conflicting X-Frame-Options values stay Weak, with a
-  note that says so.
+  Strict, not Weak. Conflicting X-Frame-Options values (`DENY, SAMEORIGIN`)
+  block framing in browsers, so they count as present, with a note to send
+  one. `X-Frame-Options` and `Referrer-Policy` sent on several lines grade
+  like the same values on one line.
 - **Revocation: the OCSP path no longer trusts the issuer by name.** The
   leaf must verify under the issuer certificate the server sent before a
   stapled or fetched OCSP answer counts (the CRL path already required
@@ -165,7 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one; other hashes are not read.
 - **`parked` no longer calls shops and registrar pages for sale or parked.**
   The generic phrases "make an offer" and "domain parking" are gone; "make
-  an offer on this domain" replaces the first.
+  an offer on this domain" replaces the first, and "is available for
+  purchase" must name the domain.
 - **A DMARC aggregate report with a blank line before `<?xml` is read**
   instead of being refused as unparseable XML.
 - **Availability fallback skips a DNS probe it would ignore.** When RDAP
@@ -177,9 +180,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   notice, repeated on exit), so `seer watch --fail-on` no longer goes quiet on an empty list.
 - **Symlinked `~/.seer` files stay linked.** Saving a store or `seer logs
   on/off` wrote a new file over a symlink (stow, chezmoi); it now writes
-  through to the link's target.
+  through to the link's target, also when that file does not exist yet. A
+  store that does not parse is backed up beside the target.
 - **`seer logs export --redact` hides the home directory** (paths now start
-  with `~`) and names with an underscore inside a label (`mail_server.`).
+  with `~`), names with an underscore inside a label (`mail_server.`), and
+  names with combining marks or emoji (`हिन्दी.com`).
+- **`seer evidence --verify` refuses a bundle with registration entries the
+  RDAP reader drops** (an extra malformed event, a list turned into text);
+  such a file still verified.
+- **RDAP redaction placeholders are left out of every contact field**, not
+  only the name and organization, so WHOIS can fill them in `seer info`.
+- **`seer abuse` answers for an IP address** (`8.8.8.8`,
+  `https://8.8.8.8/x`) with the network's abuse contact, and says when a DNS
+  lookup failed instead of "has no public address".
+- **`seer logs on --level`** works when `level` is the last line of a
+  `[logging]` table without `enabled`.
+- **A config file that cannot be read is reported on stderr**, like a
+  malformed one.
 - **TUI Status lens:** the code is coloured by class (it was always green),
   a failed HTTPS shows its cause in the headline, and every other failed
   check gets a row.

@@ -120,11 +120,8 @@ pub(crate) fn write_atomic_owner_only(path: &Path, content: &str, tmp_ext: &str)
     // written through: the temp file goes beside the link's target and is
     // renamed onto it, so the link survives. Only the `~/.seer` side gets
     // the `0o700` above, never the target's directory.
-    let resolved = std::fs::symlink_metadata(path)
-        .ok()
-        .filter(|m| m.file_type().is_symlink())
-        .and_then(|_| std::fs::canonicalize(path).ok());
-    let path = resolved.as_deref().unwrap_or(path);
+    let resolved = link_target(path);
+    let path = resolved.as_path();
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     let tmp_path = unique_tmp_path(path, tmp_ext);
     let write_tmp = || -> std::io::Result<()> {
@@ -156,6 +153,15 @@ pub(crate) fn write_atomic_owner_only(path: &Path, content: &str, tmp_ext: &str)
         }
     }
     Ok(())
+}
+
+/// The file `path` leads to when it is a symlink, whether or not that file
+/// exists yet; else `path` itself.
+fn link_target(path: &Path) -> PathBuf {
+    let Ok(target) = std::fs::read_link(path) else {
+        return path.to_path_buf();
+    };
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.with_file_name("").join(target))
 }
 
 /// Loads a `~/.seer` store, never letting unreadable data be overwritten.
@@ -193,8 +199,10 @@ pub(crate) fn load_or_back_up<T: Default>(
         }
     };
 
-    let backup = backup_path(path);
-    match std::fs::rename(path, &backup) {
+    // The bad data is in the link's target; moving the link would keep it.
+    let file = link_target(path);
+    let backup = backup_path(&file);
+    match std::fs::rename(&file, &backup) {
         Ok(()) => {
             tracing::warn!(
                 path = %path.display(),
@@ -431,6 +439,32 @@ mod tests {
             1,
             "no temp left"
         );
+    }
+
+    /// Regression: a dangling link was replaced by a regular file, and a
+    /// corrupt store's link was moved instead of the corrupt file.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_or_corrupt_linked_store_keeps_its_link() {
+        let dir = TmpDir::new("dangling");
+        let dotfiles = dir.0.join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let link = dir.0.join("watchlist.toml");
+        std::os::unix::fs::symlink("dotfiles/watchlist.toml", &link).unwrap();
+        let is_link = || std::fs::symlink_metadata(&link).unwrap().is_symlink();
+
+        write_atomic_owner_only(&link, "bad", "toml").unwrap();
+        assert!(is_link());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "bad");
+
+        let loaded: String = load_or_back_up(&link, "watchlist", |_| Err("bad".into())).unwrap();
+        assert_eq!(loaded, "");
+        assert!(is_link());
+        let backup = dotfiles.join("watchlist.corrupt");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "bad");
+        write_atomic_owner_only(&link, "new", "toml").unwrap();
+        assert!(is_link());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
     }
 
     /// Unique scratch dir per test invocation, removed on drop.

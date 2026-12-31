@@ -68,9 +68,10 @@ pub const MARKETPLACES: &[(&str, &str)] = &[
 /// domain: a bare "make an offer" is on any shop listing.
 pub const FOR_SALE_PHRASES: &[&str] = &[
     "buy this domain",
+    "domain is available for purchase",
     "domain is for sale",
+    "domain name is available for purchase",
     "domain name is for sale",
-    "is available for purchase",
     "make an offer on this domain",
     "this domain may be for sale",
     "purchase this domain",
@@ -341,6 +342,7 @@ mod tests {
         for body in [
             "<title>Bikes</title><button>Make an offer</button>",
             "<title>Registrar</title><a href=/parking>Domain parking</a>",
+            "The print edition is available for purchase",
         ] {
             let r = classify(
                 "shop.test",

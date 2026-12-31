@@ -1122,16 +1122,13 @@ curl -fsSL https://raw.githubusercontent.com/TheZacillac/seer/main/.claude/skill
 
 ## 🌏 Global DNS Propagation Servers
 
-Propagation checks query **30 nameservers** across **6 regions**:
+Propagation checks query **20 public resolvers** in **3 regions** (where the operator is based; most answer from the site nearest you):
 
 | Region | Servers |
 |--------|---------|
-| 🇺🇸 **North America** | Google `8.8.8.8` · Cloudflare `1.1.1.1` · OpenDNS · Quad9 · Level3 |
-| 🇪🇺 **Europe** | DNS.Watch · Mullvad · dns0.eu · Yandex · UncensoredDNS |
-| 🌏 **Asia Pacific** | AliDNS · 114DNS · Tencent DNSPod · TWNIC · HiNet |
-| 🌎 **Latin America** | Claro Brasil · Telefonica Brasil · Antel Uruguay · Telmex · CenturyLink |
-| 🌍 **Africa** | Liquid Telecom · SEACOM · Safaricom · MTN South Africa · Telecom Egypt |
-| 🌐 **Middle East** | Etisalat UAE · STC Saudi · Bezeq Israel · Turk Telekom · Ooredoo Qatar |
+| 🇺🇸 **North America** | Google `8.8.8.8` · Cloudflare `1.1.1.1` · OpenDNS · Level3 · Hurricane Electric · UltraDNS · Control D |
+| 🇪🇺 **Europe** | Quad9 `9.9.9.10` · DNS4EU · AdGuard · DNS.SB · CZ.NIC ODVR · Yandex |
+| 🌏 **Asia Pacific** | 114DNS · DNSPod · Volcengine · 360 DNS · HiNet · KT · LG U+ |
 
 ---
 

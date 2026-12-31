@@ -321,16 +321,10 @@ impl SeerConfig {
             return Self::default();
         };
 
-        if !path.exists() {
-            return Self::default();
-        }
-
         match std::fs::read_to_string(&path) {
             Ok(content) => Self::parse_or_default(&content, &path),
-            Err(e) => {
-                debug!(?path, error = %e, "Could not read config, using defaults");
-                Self::default()
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => Self::warn_and_default("unreadable", &path, &e),
         }
     }
 
@@ -398,23 +392,25 @@ impl SeerConfig {
                 }
                 config.clamped()
             }
-            Err(e) => {
-                tracing::warn!(?path, error = %e, "Failed to parse config, using defaults");
-                // Config loads several times per process (startup + per-command
-                // and per-client construction); warn on stderr only once — the
-                // CLI always loads first at startup, so the warning also lands
-                // before the TUI enters its alternate screen.
-                static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-                WARN_ONCE.call_once(|| {
-                    eprintln!(
-                        "Warning: ignoring malformed config file {} (using defaults):\n{}",
-                        path.display(),
-                        e
-                    );
-                });
-                Self::default()
-            }
+            Err(e) => Self::warn_and_default("malformed", path, &e),
         }
+    }
+
+    /// The defaults, after saying that the file at `path` was ignored.
+    fn warn_and_default(what: &str, path: &std::path::Path, e: &dyn std::fmt::Display) -> Self {
+        tracing::warn!(?path, error = %e, "Ignoring {what} config, using defaults");
+        // Config loads several times per process (startup + per-command
+        // and per-client construction); warn on stderr only once — the
+        // CLI always loads first at startup, so the warning also lands
+        // before the TUI enters its alternate screen.
+        static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+        WARN_ONCE.call_once(|| {
+            eprintln!(
+                "Warning: ignoring {what} config file {} (using defaults):\n{e}",
+                path.display(),
+            );
+        });
+        Self::default()
     }
 
     /// The dotted paths of keys and tables in `content` that no setting

@@ -298,8 +298,9 @@ static_regex! {
     /// One alternation, so a single left-to-right pass tokenizes each
     /// value: emails, then IPv6 candidates (validated in code; the first
     /// form ends in a dotted quad, as `::ffff:192.0.2.1` does), IPv4,
-    /// domain names. Names may be Unicode (`пример.рф`), not just ASCII.
-    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>\b(?:[\p{L}\p{N}_](?:[\p{L}\p{N}_-]{0,61}[\p{L}\p{N}])?\.)+\p{L}(?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])\b\.?)";
+    /// domain names. Names may be Unicode (`пример.рф`), not just ASCII:
+    /// `\p{M}` and the two joiners are part of Indic, Thai and NFD labels.
+    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}[\p{L}\p{M}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>(?:[\p{L}\p{N}\p{So}_](?:[\p{L}\p{M}\p{N}\p{So}_\u200C\u200D-]{0,61}[\p{L}\p{M}\p{N}\p{So}])?\.)+\p{L}(?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])\b\.?)";
 }
 
 /// Top-level keys never redacted: they carry no remote value and the
@@ -618,6 +619,13 @@ mod tests {
             ("lookup пример.рф failed", &["пример", "рф"]),
             ("user bob@exämple.com", &["bob", "exämple"]),
             ("münchen.de answered", &["münchen"]),
+            ("lookup हिन्दी.com failed", &["हिन्", "com"]),
+            ("lookup उदाहरण.भारत failed", &["उदाहरण", "भार"]),
+            ("lookup 💩.la failed", &["💩", "la"]),
+            ("lookup i❤\u{FE0F}.ws failed", &["i❤", "ws"]),
+            ("lookup ไทยที่.ไทย failed", &["ไทย"]),
+            ("lookup mu\u{308}nchen.de failed", &["nchen", "mu"]),
+            ("lookup නම\u{0DCA}\u{200D}රී.com failed", &["නම", "com"]),
             ("peer:2001:db8::1 refused", &["2001", "db8"]),
             ("v=spf1 ip6:2001:db8:85a3::/48 -all", &["2001", "85a3"]),
             ("nameserver:2606:4700:4700::1111", &["2606", "4700"]),
