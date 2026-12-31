@@ -615,8 +615,22 @@ fn apply_audit(
     if let Some(previous) = previous {
         // A check that did not finish cannot re-report its findings: keep
         // the ones the baseline had, so they are not "new" again next run.
+        // An entry without subjects (recorded by an older seer) accepts any
+        // port or CVE, so it gives way to the fresh one that names them.
         if !complete {
-            fresh.findings.extend(previous.findings.iter().cloned());
+            let kept: Vec<_> = previous
+                .findings
+                .iter()
+                .filter(|old| {
+                    !old.subjects.is_empty()
+                        || !fresh
+                            .findings
+                            .iter()
+                            .any(|f| f.id == old.id && f.host == old.host && !f.subjects.is_empty())
+                })
+                .cloned()
+                .collect();
+            fresh.findings.extend(kept);
         }
         if let Ok(compared) = report.with_baseline(&previous) {
             if let Some(diff) = &compared.baseline {
@@ -1075,6 +1089,31 @@ mod tests {
         assert!(audit.new.is_empty());
         assert!(result.issues.is_empty());
         assert_eq!(baselines.domains["x.test"].findings.len(), 1);
+    }
+
+    /// Regression: an incomplete run kept the old entry without subjects next
+    /// to the new one that names its ports, so a port opened later was
+    /// never reported.
+    #[test]
+    fn an_incomplete_run_does_not_keep_an_entry_that_accepts_anything() {
+        use crate::audit::checks::CheckOutput;
+        use crate::audit::{Category, Finding};
+        const ID: &str = "web.ports.risky-open";
+        let run = |ports: &[&str], baselines: &mut AuditBaselines| {
+            let mut output = CheckOutput::default();
+            let finding = Finding::new(ID, Category::Web, Severity::Medium, "x.test", "Open");
+            let finding = finding.subjects(ports.iter().copied());
+            output.ran("web.ports", Category::Web, vec![finding]);
+            output.incomplete("tls.certificate", Category::Tls, "timed out");
+            let report = AuditReport::assemble("x.test".into(), "x.test".into(), output, None);
+            let mut result = result_with(None, None, &[]);
+            apply_audit(&mut result, Ok(report), baselines);
+            result.audit.unwrap().new.len()
+        };
+        let mut baselines = AuditBaselines::default();
+        audited(&[(ID, Severity::Medium)], true, &mut baselines);
+        assert_eq!(run(&["21"], &mut baselines), 0);
+        assert_eq!(run(&["21", "6379"], &mut baselines), 1);
     }
 
     #[test]

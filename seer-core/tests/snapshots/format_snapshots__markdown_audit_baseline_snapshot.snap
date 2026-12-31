@@ -10,6 +10,7 @@ expression: markdown ().format_audit (& fixture_audit_baseline())
 - **Baseline**: 1 new, 1 resolved, 5 unchanged since 2026-05-01
 - **New**: `tls.caa.missing`
 - **Resolved**: `web.headers.csp-missing`
+- **Note**: the audit is incomplete, so a finding listed as resolved may only be unchecked; record the baseline from a complete run
 - **Note**: 2 accepted finding(s) were recorded without naming what they cover (ports, CVEs, TLS versions), so new ones pass; record the baseline again (--record) to catch them
 
 | Category | Grade | Checks |

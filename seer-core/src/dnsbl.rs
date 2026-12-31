@@ -118,8 +118,8 @@ pub const BLOCKLISTS: &[Blocklist] = &[
 
 /// MX hosts whose addresses are checked, in preference order.
 const MAX_MX_HOSTS: usize = 5;
-/// Addresses checked in all (web first, then MX).
-const MAX_ADDRESSES: usize = 8;
+/// Addresses checked in all (mail first, then web).
+const MAX_ADDRESSES: usize = 16;
 /// Blocklist queries in flight at once.
 const CONCURRENCY: usize = 10;
 
@@ -635,7 +635,7 @@ mod tests {
     async fn mail_addresses_come_first_and_a_capped_role_is_unchecked() {
         let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
             ("shop.example", WireType::A) => {
-                MockReply::Answer((1..=9).map(|d| a_rdata([93, 184, 216, d])).collect())
+                MockReply::Answer((1..=17).map(|d| a_rdata([93, 184, 216, d])).collect())
             }
             ("shop.example", WireType::MX) => MockReply::Answer(vec![mx(10, "mail.shop.example.")]),
             ("mail.shop.example", WireType::A) => {
@@ -652,7 +652,7 @@ mod tests {
             .iter()
             .map(|t| (t.value.as_str(), t.role))
             .collect();
-        // The shared address is the mail host's; the ninth web address
+        // The shared address is the mail host's; the seventeenth web address
         // falls past the cap.
         assert_eq!(roles[0], ("93.184.216.1", TargetRole::Mx));
         assert_eq!(roles.len(), MAX_ADDRESSES + 1);
@@ -660,6 +660,32 @@ mod tests {
             .iter()
             .all(|(_, r)| *r == TargetRole::Web));
         assert_eq!(report.unchecked, vec![TargetRole::Web]);
+    }
+
+    /// Regression: the cap was eight, so five mail hosts behind a four-address
+    /// CDN never got a complete answer.
+    #[tokio::test]
+    async fn five_mail_hosts_and_four_web_addresses_are_all_checked() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => {
+                MockReply::Answer((1..=4).map(|d| a_rdata([93, 184, 216, d])).collect())
+            }
+            ("shop.example", WireType::MX) => MockReply::Answer(
+                (1..=5)
+                    .map(|n| mx(n, &format!("mx{n}.shop.example.")))
+                    .collect(),
+            ),
+            (host, WireType::A) if host.starts_with("mx") => {
+                MockReply::Answer(vec![a_rdata([93, 184, 217, host.as_bytes()[2]])])
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report = check_blocklists(&mock_dns_resolver_default(port), "shop.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.targets.len(), 10);
+        assert!(report.unchecked.is_empty());
     }
 
     /// A failed A or MX lookup leaves those targets unasked: the report

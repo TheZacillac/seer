@@ -40,7 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mismatch or TLS version. Their
   SARIF fingerprints change once. A baseline file recorded before this
   keeps passing: it accepts them all until it is recorded again, and the
-  report says so (`any_subject` in the JSON). `seer watch --audit` records
+  report says so (`any_subject` in the JSON). An accepted
+  `dns.dnssec.broken` also accepts the other DNSSEC findings on that host,
+  which a newer seer can now read. `seer watch --audit` records
   its own again on the next run.
   `dns.delegation.out-of-sync` now says which nameservers differ.
 - **`https-rr` follows an AliasMode record one hop** (RFC 9460 §2.4.2):
@@ -59,8 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (3 minutes at the default 5 s); a name not resolved by then is `unknown`.
 - **Blocklist check: mail addresses first.** An address shared by the web
   and mail hosts is now checked as the mail host's, so a listed shared
-  address raises the Medium mail finding, and the eight-address cap cuts
-  web addresses before mail ones. A role cut by the cap is reported
+  address raises the Medium mail finding, and the address cap (now 16,
+  was 8) cuts web addresses before mail ones. A role cut by the cap is reported
   `unchecked`, and the audit's `email.blocklist` check is then incomplete,
   not clean.
 - **`reverse` on a domain looks up its addresses.** `seer reverse`, the
@@ -104,7 +106,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (not as "DS matches no DNSKEY"), a stale DS lists the zone's keys, a zone
   whose signatures the upstream rejects stays `misconfigured` (exit 1), a host
   inside a broken zone gets a verdict, and `seer dnssec dnssec-failed.org`
-  no longer times out on hosts with black-holed IPv6.
+  no longer times out on hosts with black-holed IPv6. One server's SERVFAIL
+  is no verdict: a second must agree. A DNSKEY read no server answered is an
+  error, not `misconfigured`, and a lapsed signature on a zone without a DS
+  is not Critical, since nothing validates it.
+- **An audit of a host below its registrable domain can be complete.** Its
+  registration check looks up the registrable domain, and the RPKI check
+  does not apply when the host has no nameservers of its own. A CI gate on
+  a subdomain can therefore fail once on registration findings it missed.
+- **Smaller audit fixes.** An estate audit checks each host for takeover,
+  not a guessed `www.` below it too. `web.ports` is incomplete, not clean,
+  when this machine has no route to the host. A silently dropped port 25
+  costs 5 s, not the full 10. An incomplete audit compared with a
+  baseline says that a finding listed as resolved may only be unchecked.
 - `seer audit --estate` no longer runs `[audit] with` opt-in checks
   (`dns.guess`, `web.ports`, `web.exposure`, …) on every host, and a host
   without an HTTPS listener (a mail or VPN host in CT) no longer gets a
@@ -112,12 +126,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web.content` counts the page it loaded (after a redirect to a brand
   domain) as first-party, not only the audited domain.
 - DMARC `p=quarantine; pct=0` is graded as not enforcing
-  (`email.dmarc.policy-none`), since receivers then apply `none`.
+  (`email.dmarc.policy-none`), since receivers then apply `none`. A baseline
+  that accepted it as `email.dmarc.partial` must be recorded again.
 - A DKIM key published as a PKCS#1 `RSAPublicKey` has its size read, so a
   weak one is flagged.
 - SARIF and JUnit drop bidi and zero-width characters from remote evidence.
 - `follow … ANY` no longer reports records removed and re-added when one
-  type's sub-query fails; that round is a failed round.
+  type's sub-query fails. Each type is compared with its own last answer,
+  and the round fails only when every type did.
 - `delegation` reports a nameserver's authoritative "no NS records" answer
   as `no-ns-records`, not as an empty answer.
 - **An empty WHOIS reply is a failure, not a blank record.** A server that

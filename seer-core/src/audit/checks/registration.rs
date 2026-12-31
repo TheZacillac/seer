@@ -74,13 +74,13 @@ impl<'a> From<&'a DomainInfo> for Registration<'a> {
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         let mut out = CheckOutput::default();
-        match ctx.auditor.lookup.lookup(ctx.domain).await {
-            Ok(LookupResult::Available { data, .. }) => {
-                match availability_outcome(ctx.domain, &data) {
-                    Ok(findings) => out.ran(CHECK, Category::Registration, findings),
-                    Err(reason) => out.incomplete(CHECK, Category::Registration, reason),
-                }
-            }
+        // Registries know the registrable domain, not a host below it.
+        let domain = crate::psl::registrable_domain(ctx.domain).unwrap_or(ctx.domain);
+        match ctx.auditor.lookup.lookup(domain).await {
+            Ok(LookupResult::Available { data, .. }) => match availability_outcome(domain, &data) {
+                Ok(findings) => out.ran(CHECK, Category::Registration, findings),
+                Err(reason) => out.incomplete(CHECK, Category::Registration, reason),
+            },
             Ok(result) => {
                 let info = DomainInfo::from_lookup_result(&result);
                 let facts = Registration::from(&info);
@@ -91,7 +91,7 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
                         "the registry returned no expiry, status or age",
                     );
                 } else {
-                    out.ran(CHECK, Category::Registration, findings(ctx.domain, &facts));
+                    out.ran(CHECK, Category::Registration, findings(domain, &facts));
                 }
             }
             Err(e) => out.failed(CHECK, Category::Registration, &e),

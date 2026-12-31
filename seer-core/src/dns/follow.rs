@@ -11,12 +11,12 @@
 //!   on the server shows at the next round rather than when a cached answer
 //!   expires. No retry is added here: a round that fails is recorded with
 //!   its (sanitized) error and the loop goes on.
-//! - **The baseline is the last successful round.** A failed round has no
-//!   records, and comparing against it would report every record as removed
-//!   and then re-added; so a failed round is never a change and never
-//!   becomes the baseline, and the first success has nothing to differ from.
-//!   An ANY round in which any type's sub-query failed is a failed round
-//!   too, since that type would otherwise read as removed.
+//! - **Each record type is compared with its last successful answer.** A
+//!   failed lookup has no records, and comparing against it would report
+//!   every record as removed and then re-added; so it is never a change and
+//!   never becomes the baseline, and a type's first success has nothing to
+//!   differ from. For ANY, a type whose sub-query failed is left out of that
+//!   round's records (and logged); the round fails only when every type did.
 //! - **Membership is decided on `RecordData::comparison_key`** (domain-name
 //!   fields case-folded, case-sensitive data verbatim); `added` / `removed`
 //!   carry the values as the server sent them.
@@ -27,7 +27,7 @@
 //!   fields are public. A cancel signal ends the run between rounds or
 //!   during the wait, with the result marked `interrupted`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,7 +37,7 @@ use tokio::sync::watch;
 use tracing::{debug, instrument};
 
 use super::records::{DnsRecord, RecordType};
-use super::resolver::DnsResolver;
+use super::resolver::{DnsResolver, ANY_TYPES};
 use crate::error::{Result, SeerError};
 
 /// Upper bound on follow iterations. A non-interactive caller (API / Python
@@ -264,11 +264,15 @@ impl DnsFollower {
         let started_at = Timestamp::now();
         // Bounded by `validate` above.
         let mut iterations: Vec<FollowIteration> = Vec::with_capacity(config.iterations);
-        // The last successful observation, if any. `None` until an iteration
-        // succeeds, so a first iteration that errors can't become an empty
+        // Each type's last successful observation. Absent until the type is
+        // read once, so a first round that errors can't become an empty
         // baseline that the first success then "changes" (added = every
         // record).
-        let mut baseline: Option<Observation> = None;
+        let mut baseline: HashMap<RecordType, Observation> = HashMap::new();
+        let asked = match record_type {
+            RecordType::ANY => &ANY_TYPES[..],
+            _ => std::slice::from_ref(&record_type),
+        };
         let mut total_changes = 0;
         let mut interrupted = false;
 
@@ -295,42 +299,41 @@ impl DnsFollower {
 
             // Uncached, so a change on a custom nameserver shows at the next
             // iteration rather than when a cached answer expires.
-            let (records, error) = match self
+            let (records, failed, error) = match self
                 .resolver
                 .resolve_uncached_prepared(&domain, record_type, nameserver)
                 .await
             {
-                Ok(records) => (records, None),
+                Ok((records, failed)) => (records, failed, None),
                 Err(e) => {
                     debug!(domain = %domain, error = %e, "DNS follow query failed");
                     // Sanitized for external return; full detail logged above.
-                    (Vec::new(), Some(e.sanitized_message()))
+                    (Vec::new(), asked.to_vec(), Some(e.sanitized_message()))
                 }
             };
 
-            let current = observe(&records);
-
-            // Compare with the last successful iteration. Keys fold case only
-            // for domain-name fields (see `RecordData::comparison_key`), so a
-            // resolver applying 0x20 randomization is not a spurious change
-            // while a real case change in TXT data still is; `added` /
-            // `removed` carry the values as the server returned them.
-            let (changed, added, removed) = match (&baseline, &error) {
-                (Some(previous), None) => diff_observations(&current, previous),
-                // No successful observation yet (nothing to compare), or this
-                // iteration errored: a transient resolver failure yields an
-                // empty record set that would otherwise look like every record
-                // was removed (and re-added on recovery), inflating
-                // total_changes with phantom events.
-                _ => (false, Vec::new(), Vec::new()),
-            };
+            let (mut added, mut removed) = (Vec::new(), Vec::new());
+            // Compare each type that answered with its last successful answer.
+            // Keys fold case only for domain-name fields (see
+            // `RecordData::comparison_key`), so a resolver applying 0x20
+            // randomization is not a spurious change while a real case change
+            // in TXT data still is.
+            for &t in asked.iter().filter(|t| !failed.contains(t)) {
+                let current = observe(records.iter().filter(|r| r.record_type == t));
+                if let Some(previous) = baseline.get(&t) {
+                    let (_, a, r) = diff_observations(&current, previous);
+                    added.extend(a);
+                    removed.extend(r);
+                }
+                baseline.insert(t, current);
+            }
+            added.sort();
+            removed.sort();
+            let changed = !added.is_empty() || !removed.is_empty();
 
             if changed {
                 total_changes += 1;
             }
-
-            // Capture before `error` is moved into the iteration struct.
-            let error_is_none = error.is_none();
 
             let iteration = FollowIteration {
                 iteration: iteration_num,
@@ -352,14 +355,6 @@ impl DnsFollower {
             }
 
             iterations.push(iteration);
-            // Only a successful iteration becomes the baseline, so the last
-            // known-good observation survives an errored iteration: the next
-            // success is compared against real prior values rather than an
-            // empty set (which would fabricate a full re-addition).
-            if error_is_none {
-                baseline = Some(current);
-            }
-
             // Sleep before next iteration (unless this is the last one)
             if i < config.iterations - 1 {
                 let sleep_duration = Duration::from_secs(config.interval_secs);
@@ -415,9 +410,9 @@ async fn cancelled_during(rx: &mut watch::Receiver<bool>, duration: Duration) ->
 /// value as the server returned it.
 type Observation = BTreeMap<String, String>;
 
-fn observe(records: &[DnsRecord]) -> Observation {
+fn observe<'a>(records: impl IntoIterator<Item = &'a DnsRecord>) -> Observation {
     records
-        .iter()
+        .into_iter()
         .map(|r| (r.data.comparison_key(), r.data.to_string()))
         .collect()
 }
@@ -639,7 +634,7 @@ mod tests {
     /// success without that type, so its records read as removed, then
     /// added back the round after: two changes that never happened.
     #[tokio::test]
-    async fn an_any_round_with_a_failed_type_is_an_error_not_a_change() {
+    async fn an_any_type_that_fails_is_left_out_and_is_not_a_change() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use hickory_resolver::proto::op::ResponseCode;
@@ -649,6 +644,8 @@ mod tests {
         use crate::dns::test_support::{mock_dns_resolver, spawn_mock_dns_fn, MockReply};
 
         // TXT SERVFAILs during round 2 only (the callback counts rounds).
+        // HTTPS never works, as on a server that does not know the type:
+        // that must not fail every round. A changes in round 3.
         let round = Arc::new(AtomicUsize::new(1));
         let port = spawn_mock_dns_fn({
             let round = Arc::clone(&round);
@@ -659,9 +656,15 @@ mod tests {
                 WireType::TXT => MockReply::Answer(vec![HickoryRData::TXT(
                     wire::TXT::try_new([b"v=spf1 -all".as_slice()].into_iter()).unwrap(),
                 )]),
-                WireType::A => MockReply::Answer(vec![HickoryRData::A(wire::A(
-                    std::net::Ipv4Addr::new(192, 0, 2, 7),
-                ))]),
+                WireType::HTTPS => MockReply::Rcode(ResponseCode::NotImp),
+                WireType::A => {
+                    MockReply::Answer(vec![HickoryRData::A(wire::A(std::net::Ipv4Addr::new(
+                        192,
+                        0,
+                        2,
+                        6 + (round.load(Ordering::SeqCst) / 3) as u8,
+                    )))])
+                }
                 _ => MockReply::NoData,
             }
         })
@@ -689,14 +692,12 @@ mod tests {
             .await
             .expect("follow against the mock fixture");
 
-        assert!(result.iterations[0].success());
-        assert!(
-            !result.iterations[1].success(),
-            "{:?}",
-            result.iterations[1]
-        );
-        assert!(result.iterations[2].success());
-        assert_eq!(result.total_changes, 0);
+        assert!(result.iterations.iter().all(FollowIteration::success));
+        assert_eq!(result.iterations[1].records.len(), 1, "TXT is left out");
+        assert!(!result.iterations[1].changed);
+        assert_eq!(result.iterations[2].added, ["192.0.2.7"]);
+        assert_eq!(result.iterations[2].removed, ["192.0.2.6"]);
+        assert_eq!(result.total_changes, 1);
     }
 
     /// Regression: `follow` prepared the name and the resolver prepared it

@@ -116,7 +116,7 @@ impl MarkdownFormatter {
                 let ids: Vec<String> = keys.iter().map(|k| k.id.clone()).collect();
                 b.code_list(label, &ids);
             }
-            if let Some(advice) = baseline_advice(diff) {
+            for advice in baseline_advice(report) {
                 b.raw("Note", advice);
             }
         }

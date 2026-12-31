@@ -184,7 +184,7 @@ impl HumanFormatter {
                     rows.kv(label, self.value(&sanitize_line(&ids.join(", "))));
                 }
             }
-            if let Some(advice) = baseline_advice(diff) {
+            for advice in baseline_advice(report) {
                 rows.kv("Note", self.warning(&advice));
             }
         }

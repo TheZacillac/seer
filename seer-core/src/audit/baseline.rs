@@ -154,12 +154,19 @@ impl AuditBaseline {
 
     /// True when the baseline accepts `key`: an entry for the same finding,
     /// at least as severe, covers it. A subject counts as covered when any
-    /// entry names it; an entry without subjects covers them all.
+    /// entry names it; an entry without subjects covers them all. An accepted
+    /// broken chain also accepts every other DNSSEC finding on that host: a
+    /// later seer can read more of a broken zone than the one that recorded it.
     fn accepts(&self, key: &FindingKey) -> bool {
         let entries: Vec<&FindingKey> = self
             .findings
             .iter()
-            .filter(|e| e.covers(key) && e.as_severe_as(key))
+            .filter(|e| {
+                let hidden_by_break = e.id == DNSSEC_BROKEN
+                    && e.host == key.host
+                    && key.id.starts_with("dns.dnssec.");
+                (e.covers(key) || hidden_by_break) && e.as_severe_as(key)
+            })
             .collect();
         !entries.is_empty()
             && (entries.iter().any(|e| e.subjects.is_empty())
@@ -381,6 +388,14 @@ mod tests {
             let diff = compared.baseline.unwrap();
             assert_eq!((diff.new.len(), diff.resolved.len()), (0, 0), "{id}");
         }
+        // Regression: hygiene findings an older seer could not read on a
+        // broken zone are not news, but fixing the chain still shows.
+        let old = AuditBaseline::of(&report(&[(DNSSEC_BROKEN, Severity::Critical)], None));
+        let walkable = ("dns.dnssec.zone-walkable", Severity::Low);
+        let more = report(&[(DNSSEC_BROKEN, Severity::Critical), walkable], None);
+        assert!(more.with_baseline(&old).unwrap().passed);
+        let repaired = report(&[walkable], None).with_baseline(&old).unwrap();
+        assert_eq!(repaired.baseline.unwrap().resolved.len(), 1);
         // Not the other way round: a broken DS is worse news than a lapse.
         let old = AuditBaseline::of(&now);
         let broken = report(&[(DNSSEC_BROKEN, Severity::Critical)], None);

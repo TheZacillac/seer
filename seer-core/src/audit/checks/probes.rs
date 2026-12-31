@@ -271,22 +271,34 @@ fn run_ports<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
                     .map(move |(port, _)| SocketAddr::new(a.ip(), *port))
             })
             .collect();
-        let open: Vec<SocketAddr> = futures::stream::iter(targets)
+        let results: Vec<_> = futures::stream::iter(targets)
             .map(|target| async move {
                 let connect = tokio::net::TcpStream::connect(target);
-                matches!(
-                    tokio::time::timeout(CONNECT_TIMEOUT, connect).await,
-                    Ok(Ok(_))
-                )
-                .then_some(target)
+                let result = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
+                // A timeout is a port that dropped the packet: closed.
+                (target, result.map_or(Ok(false), |r| r.map(|_| true)))
             })
             .buffer_unordered(PORT_CONCURRENCY)
-            .filter_map(|open| async move { open })
             .collect()
             .await;
-        out.ran(PORTS_CHECK, W, assess_ports(ctx.host, open));
+        match open_ports(results) {
+            Some(open) => out.ran(PORTS_CHECK, W, assess_ports(ctx.host, open)),
+            None => out.incomplete(PORTS_CHECK, W, "this machine has no route to the host"),
+        }
         out
     })
+}
+
+/// The ports that accepted, or `None` when no connect ever left this machine
+/// (an IPv6-only host seen from IPv4), which says nothing about them. Pure.
+fn open_ports(results: Vec<(SocketAddr, std::io::Result<bool>)>) -> Option<Vec<SocketAddr>> {
+    let unrouted =
+        |(_, r): &(_, std::io::Result<bool>)| r.as_ref().is_err_and(crate::dns::is_local_no_route);
+    if !results.is_empty() && results.iter().all(unrouted) {
+        return None;
+    }
+    let open = |(target, r): (SocketAddr, _)| matches!(r, Ok(true)).then_some(target);
+    Some(results.into_iter().filter_map(open).collect())
 }
 
 /// An open risky port is Medium, as in `web.exposure`. Pure.
@@ -313,7 +325,12 @@ pub(crate) fn assess_ports(host: &str, mut open: Vec<SocketAddr>) -> Vec<Finding
         "A remote-access, database or management port accepts connections",
     )
     .evidence(listed.join(", "))
-    .subjects(open.iter().map(ToString::to_string))
+    // Ports only: CDN addresses rotate, and each would read as a new finding.
+    .subjects(
+        open.iter()
+            .map(|a| a.port().to_string())
+            .collect::<std::collections::BTreeSet<_>>(),
+    )
     .fix("Close the port at the firewall, or allow only known addresses or a VPN.")]
 }
 
@@ -481,7 +498,10 @@ mod tests {
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[0].evidence.as_deref(), Some("192.0.2.1:3389 (RDP)"));
         // Regression: no subjects, so a baseline accepted every later port.
-        assert_eq!(f[0].subjects, ["192.0.2.1:3389"]);
+        assert_eq!(f[0].subjects, ["3389"]);
+        // Regression: a rotating address made the same port a new finding.
+        let addrs = ["192.0.2.2:3389", "192.0.2.3:3389"].map(|a| a.parse().unwrap());
+        assert_eq!(assess_ports("h", addrs.to_vec())[0].subjects, ["3389"]);
         assert!(assess_ports("h", vec![]).is_empty());
         let f = assess_guess(
             "example.com",
@@ -492,5 +512,19 @@ mod tests {
             f[0].evidence.as_deref(),
             Some("admin.example.com, dev.example.com")
         );
+    }
+
+    /// Regression: a host this machine cannot route to read as "no risky
+    /// port open".
+    #[test]
+    fn ports_are_unknown_only_when_nothing_was_routable() {
+        use std::io::ErrorKind::{ConnectionRefused, NetworkUnreachable};
+        let at = |port: u16| SocketAddr::from(([192, 0, 2, 1], port));
+        let unrouted = |port| (at(port), Err(NetworkUnreachable.into()));
+        assert_eq!(open_ports(vec![unrouted(21), unrouted(22)]), None);
+        let refused = (at(22), Err(ConnectionRefused.into()));
+        assert_eq!(open_ports(vec![unrouted(21), refused]), Some(vec![]));
+        let open = open_ports(vec![(at(21), Ok(true)), (at(22), Ok(false))]);
+        assert_eq!(open, Some(vec![at(21)]));
     }
 }

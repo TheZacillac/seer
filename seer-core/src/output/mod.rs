@@ -331,17 +331,27 @@ fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
     (!conditions.is_empty()).then(|| conditions.join(", "))
 }
 
-/// The advice for a baseline recorded before findings named their subjects,
-/// or `None` when every accepted finding is pinned to what it covered.
-fn baseline_advice(diff: &crate::audit::BaselineDiff) -> Option<String> {
-    (diff.any_subject > 0).then(|| {
+/// What to know before trusting the comparison: findings listed as resolved by
+/// an audit that did not finish, and a baseline recorded before findings
+/// named their subjects.
+fn baseline_advice(report: &crate::audit::AuditReport) -> Vec<String> {
+    let Some(diff) = &report.baseline else {
+        return Vec::new();
+    };
+    let unsure = (!report.complete && !diff.resolved.is_empty()).then(|| {
+        "the audit is incomplete, so a finding listed as resolved may only be unchecked; \
+         record the baseline from a complete run"
+            .to_string()
+    });
+    let any_subject = (diff.any_subject > 0).then(|| {
         format!(
             "{} accepted finding(s) were recorded without naming what they cover (ports, \
              CVEs, TLS versions), so new ones pass; record the baseline again (--record) \
              to catch them",
             diff.any_subject
         )
-    })
+    });
+    unsure.into_iter().chain(any_subject).collect()
 }
 
 /// Why the overall letter is lower than its score, in the words every

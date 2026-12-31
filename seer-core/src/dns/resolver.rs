@@ -97,7 +97,7 @@ const DEFAULT_UPSTREAM: &str = "default (Google Public DNS)";
 /// (typically one HINFO or a single RRset), so seer queries these types
 /// concurrently instead. One list for [`DnsResolver::resolve`] and
 /// [`DnsResolver::query`], so the two cannot drift.
-const ANY_TYPES: [RecordType; 11] = [
+pub(crate) const ANY_TYPES: [RecordType; 11] = [
     RecordType::A,
     RecordType::AAAA,
     RecordType::CNAME,
@@ -1011,17 +1011,16 @@ impl DnsResolver {
 
     /// [`resolve_uncached`](Self::resolve_uncached) for a name already
     /// prepared, which it must not prepare again (see [`PreparedName`]):
-    /// `follow` prepares its name once, before the first iteration. Unlike
-    /// `resolve`, an ANY with any failed sub-query is an error: `follow`
-    /// diffs each round, and a type left out would read as its records
-    /// removed, then added back.
+    /// `follow` prepares its name once, before the first iteration. Also
+    /// returns the types an ANY could not read, whose records `follow` must
+    /// not take for removed.
     pub(crate) async fn resolve_uncached_prepared(
         &self,
         domain: &PreparedName,
         record_type: RecordType,
         nameserver: Option<&str>,
-    ) -> Result<Vec<DnsRecord>> {
-        self.resolve_prepared(domain, record_type, nameserver, true, true)
+    ) -> Result<(Vec<DnsRecord>, Vec<RecordType>)> {
+        self.resolve_prepared(domain, record_type, nameserver, true)
             .await
     }
 
@@ -1036,20 +1035,20 @@ impl DnsResolver {
     ) -> Result<Vec<DnsRecord>> {
         // Input first: a bad name must not cost a nameserver-hostname lookup.
         let domain = prepare_query(domain, record_type)?;
-        self.resolve_prepared(&domain, record_type, nameserver, fresh, false)
+        self.resolve_prepared(&domain, record_type, nameserver, fresh)
             .await
+            .map(|(records, _)| records)
     }
 
-    /// [`resolve_on`](Self::resolve_on) past name preparation; an ANY with
-    /// a failed sub-query fails as a whole when `whole_any`.
+    /// [`resolve_on`](Self::resolve_on) past name preparation, with the
+    /// types an ANY could not read.
     async fn resolve_prepared(
         &self,
         domain: &PreparedName,
         record_type: RecordType,
         nameserver: Option<&str>,
         fresh: bool,
-        whole_any: bool,
-    ) -> Result<Vec<DnsRecord>> {
+    ) -> Result<(Vec<DnsRecord>, Vec<RecordType>)> {
         let target = self.upstream(nameserver, fresh).await?;
 
         debug!(
@@ -1057,7 +1056,10 @@ impl DnsResolver {
             "Resolving DNS"
         );
 
-        match record_type {
+        if record_type == RecordType::ANY {
+            return self.resolve_any(&target, domain).await;
+        }
+        let records = match record_type {
             RecordType::SRV => match parse_srv_query(domain) {
                 // dig-style `_service._proto.name` queries resolve directly.
                 Some((service, protocol, name)) => {
@@ -1068,9 +1070,9 @@ impl DnsResolver {
                 // as an input error (permanent), not a transient DNS failure.
                 None => Err(srv_format_error()),
             },
-            RecordType::ANY => self.resolve_any(&target, domain, whole_any).await,
             single => self.resolve_type(&target, domain, single).await,
-        }
+        }?;
+        Ok((records, Vec::new()))
     }
 
     /// Core SRV resolution against an already-built resolver, behind the
@@ -1181,8 +1183,7 @@ impl DnsResolver {
         &self,
         target: &ResolveTarget<'_>,
         domain: &str,
-        whole_any: bool,
-    ) -> Result<Vec<DnsRecord>> {
+    ) -> Result<(Vec<DnsRecord>, Vec<RecordType>)> {
         // Query the ANY types concurrently — previously these ran serially,
         // making `ANY` ~7x slower than a single query (#61). `join_all`
         // preserves input order, so the merged record list keeps the
@@ -1196,14 +1197,15 @@ impl DnsResolver {
         .await;
 
         // An empty answer still counts as success; only when every type
-        // errored is that error surfaced (or any, for `whole_any`). A record
-        // list has nowhere to carry the failed types — `query()` reports them.
+        // errored is that error surfaced.
         let (record_sets, failed) = fold_any(results)?;
-        if let Some((record_type, e)) = failed.into_iter().next().filter(|_| whole_any) {
+        for (record_type, e) in &failed {
             warn!(%domain, %record_type, error = %e, "ANY lookup incomplete: one type failed");
-            return Err(e);
         }
-        Ok(dedupe_records(record_sets.into_iter().flatten()))
+        Ok((
+            dedupe_records(record_sets.into_iter().flatten()),
+            failed.into_iter().map(|(t, _)| t).collect(),
+        ))
     }
 }
 
@@ -3992,7 +3994,8 @@ mod tests {
         let records = resolver
             .resolve_uncached_prepared(&tld, RecordType::A, Some("127.0.0.1"))
             .await
-            .expect("a prepared single label resolves");
+            .expect("a prepared single label resolves")
+            .0;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].name, "com");
 
