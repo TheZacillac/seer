@@ -50,6 +50,7 @@ from .._contract import (
     AUDIT_CHECK_NAME_MAX_LENGTH,
     AUDIT_CHECKS_MAX,
     BULK_LIMIT,
+    CONCURRENCY_DEFAULT,
     DOMAIN_MAX_LENGTH,
     EXPIRING_SOON_DAYS,
     HEAVY_LIMIT,
@@ -222,7 +223,7 @@ def _require_domains(arguments: dict[str, Any]) -> list[str]:
     return domains
 
 
-def _get_concurrency(arguments: dict[str, Any], default: int = 10) -> int:
+def _get_concurrency(arguments: dict[str, Any], default: int = CONCURRENCY_DEFAULT) -> int:
     """Extract and validate an optional concurrency argument."""
     concurrency = arguments.get("concurrency", default)
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
@@ -333,7 +334,7 @@ def _scan(binding: str) -> Handler:
 
     async def run(arguments: dict[str, Any]) -> Any:
         domain = _require_str(arguments, "domain")
-        concurrency = _get_concurrency(arguments, default=10)
+        concurrency = _get_concurrency(arguments)
         return await run_bulk(getattr(seer, binding), domain, concurrency)
 
     return run
@@ -343,7 +344,7 @@ def _bulk(
     binding: str,
     *,
     record_type: bool = False,
-    default_concurrency: int = 10,
+    default_concurrency: int = CONCURRENCY_DEFAULT,
 ) -> Handler:
     """``seer.<binding>(domains, [record_type,] concurrency)``.
 
@@ -400,7 +401,7 @@ async def _subdomains(arguments: dict[str, Any]) -> Any:
     if not isinstance(resolve, bool):
         raise ValueError(f"'resolve' must be a boolean (got {type(resolve).__name__})")
     if resolve:
-        concurrency = _get_concurrency(arguments, default=10)
+        concurrency = _get_concurrency(arguments)
         return await run_bulk(seer.subdomains_classify, domain, concurrency)
     return await run_heavy(seer.subdomains, domain)
 
@@ -442,7 +443,9 @@ def _domains(verb: str) -> dict[str, Any]:
     }
 
 
-def _concurrency(what: str = "Number of concurrent requests", default: int = 10) -> dict[str, Any]:
+def _concurrency(
+    what: str = "Number of concurrent requests", default: int = CONCURRENCY_DEFAULT
+) -> dict[str, Any]:
     return {
         "type": "integer",
         "description": f"{what} (default: {default}, max: {MAX_CONCURRENCY})",
