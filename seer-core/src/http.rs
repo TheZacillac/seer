@@ -404,17 +404,15 @@ impl GuardedFetcher {
             let Some(location) = location else {
                 return Ok(response);
             };
-            let location = location.to_str().map_err(|_| {
-                SendError::Other(SeerError::HttpError(
-                    "redirect location is not valid text".to_string(),
-                ))
-            })?;
+            // Raw UTF-8 bytes (`/café` unencoded) are read as browsers read
+            // them; `join` percent-encodes them.
+            let location = String::from_utf8_lossy(location.as_bytes());
             // Resolve relative Locations against the current URL; fall back to
             // an absolute parse. The result is re-validated at the top of the
             // next iteration before any connect.
             url = url
-                .join(location)
-                .or_else(|_| Url::parse(location))
+                .join(&location)
+                .or_else(|_| Url::parse(&location))
                 .map_err(|e| {
                     SendError::Other(SeerError::HttpError(format!("invalid redirect URL: {}", e)))
                 })?;
@@ -659,6 +657,28 @@ mod tests {
             "got {}",
             resp.head.final_url
         );
+    }
+
+    #[tokio::test]
+    async fn a_location_with_raw_utf8_bytes_is_followed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/start"))
+            .respond_with(ResponseTemplate::new(301).insert_header("location", "/café"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/caf%C3%A9"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("arrived"))
+            .mount(&server)
+            .await;
+
+        let resp = GuardedFetcher::new()
+            .allowing_private_hosts()
+            .get(&format!("{}/start", server.uri()))
+            .await
+            .unwrap();
+        assert_eq!((resp.head.status, resp.body.as_str()), (200, "arrived"));
     }
 
     /// Every redirect hop is guarded, not only the first: a fixture that
