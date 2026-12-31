@@ -1005,10 +1005,13 @@ makes a good one) of printable ASCII; any other key stops the server. A client t
 ten wrong keys in a minute gets a 429 until the minute ends. A connection
 that does not send a complete request within `header_timeout_secs` is
 closed, and so is one that leaves a response unread for
-`write_timeout_secs`. At most `max_connections` are open at once, and
+`write_timeout_secs`. A request head over 32 KiB gets a 431. At most `max_connections` are open at once, and
 `max_connections_per_client` from one address (an IPv6 client is its /64);
 connections from `trusted_proxies` and from this machine are not counted
-per client.
+per client. These caps make a connection flood cost more addresses, not
+stop it: a listener exposed straight to the internet (above all over IPv6,
+where one allocation holds many /64s) belongs behind a proxy that limits
+connections.
 
 Configure it in `~/.seer/config.toml`:
 
@@ -1026,7 +1029,7 @@ cache_ttl_secs = 60                      # reuse successes this long; 0 = off (0
 header_timeout_secs = 10                 # close a connection that sends no full request in this time (1-60)
 write_timeout_secs = 30                  # close a connection that reads none of a response for this long (1-300)
 max_connections = 1024                   # connections open at once (16-65536)
-max_connections_per_client = 128         # ... per client address (1-65536)
+max_connections_per_client = 32          # ... per client address (1-65536)
 metrics = false                          # true: serve /metrics (Prometheus text) to the API key only
 ```
 
