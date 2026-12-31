@@ -1191,7 +1191,8 @@ impl DelegationChecker {
     fn build_direct_resolver(&self, host: &str, ip: IpAddr) -> Result<TokioResolver> {
         let config = single_server_config(ip, self.seams.direct_port(host), true);
         let mut builder =
-            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+                .with_tls_config(super::resolver::tls_client_config());
         apply_direct_opts(builder.options_mut(), self.timeout);
         builder
             .build()

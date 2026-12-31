@@ -36,7 +36,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::future::{self, Either};
@@ -48,7 +48,7 @@ use hickory_resolver::lookup::Lookup;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::rr::{Name, RecordType as HickoryRecordType};
-use hickory_resolver::TokioResolver;
+use hickory_resolver::{TlsConfig, TokioResolver};
 use tracing::{debug, instrument};
 
 use super::names::{
@@ -145,14 +145,27 @@ pub(crate) fn apply_standard_opts(opts: &mut ResolverOpts, timeout: Duration) {
     opts.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
 }
 
+/// hickory's TLS client config for DoT and DoH, built once. Given none,
+/// `ResolverBuilder::build` makes its own, and seer builds a resolver per
+/// uncached or one-off lookup (propagation, follow, delegation probes). A
+/// clone shares the verifier and its root store.
+static TLS_CLIENT_CONFIG: LazyLock<rustls::ClientConfig> = LazyLock::new(|| {
+    TlsConfig::new()
+        .expect("TLS config cannot fail with the bundled webpki root store")
+        .config
+});
+
+/// A copy of [`TLS_CLIENT_CONFIG`], for a resolver builder or the transport.
+pub(crate) fn tls_client_config() -> rustls::ClientConfig {
+    TLS_CLIENT_CONFIG.clone()
+}
+
 /// Build a TokioResolver pre-configured with the given upstream config and
 /// our standard options (timeout, retries, no hosts-file consultation).
 ///
-/// Build only fails when hickory cannot construct its rustls TLS context
-/// (needed for DoT/DoH upstreams). With the `webpki-roots` feature supplying
-/// the root store, that construction is infallible in practice, but the
-/// fallible signature is kept honest so a future root-store change degrades
-/// to a typed error instead of a panic.
+/// hickory's build is fallible only for its own rustls TLS context, which
+/// is passed in ([`tls_client_config`]); the signature stays fallible so a
+/// future hickory change degrades to a typed error instead of a panic.
 fn build_resolver(config: ResolverConfig, timeout: Duration) -> Result<TokioResolver> {
     build_resolver_with(config, |opts| apply_standard_opts(opts, timeout))
 }
@@ -162,7 +175,8 @@ fn build_resolver_with(
     config: ResolverConfig,
     configure: impl FnOnce(&mut ResolverOpts),
 ) -> Result<TokioResolver> {
-    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+        .with_tls_config(tls_client_config());
     configure(builder.options_mut());
     builder
         .build()
@@ -1378,6 +1392,15 @@ mod tests {
     use hickory_resolver::proto::rr::rdata::svcb::{SvcParamValue, SVCB};
     use hickory_resolver::proto::rr::rdata::CAA;
     use hickory_resolver::proto::rr::{RData as HickoryRData, Record};
+
+    /// DNS-5: every resolver build used to make its own rustls client config
+    /// (root store, verifier). The copies handed out now share one.
+    #[test]
+    fn resolvers_share_one_tls_client_config() {
+        let (a, b) = (tls_client_config(), tls_client_config());
+        assert!(Arc::ptr_eq(a.crypto_provider(), b.crypto_provider()));
+        build_resolver(google_or_pinned(None), DEFAULT_DNS_TIMEOUT).unwrap();
+    }
 
     /// Regression: an intermittent 5-second stall on every default-resolver
     /// lookup, and an outright `seer doctor` FAIL, on hosts that advertise an
