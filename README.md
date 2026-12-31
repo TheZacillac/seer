@@ -846,9 +846,10 @@ use seer_core::{SmartLookup, DnsResolver, RecordType, StatusClient};
 
 #[tokio::main]
 async fn main() -> seer_core::Result<()> {
-    // Smart lookup (RDAP → WHOIS fallback)
+    // Smart lookup (RDAP and WHOIS raced; RDAP preferred)
     let lookup = SmartLookup::new();
     let result = lookup.lookup("example.com").await?;
+    println!("registrar: {:?}", result.registrar());
 
     // DNS resolution
     let resolver = DnsResolver::new();
@@ -861,10 +862,11 @@ async fn main() -> seer_core::Result<()> {
     let answer = resolver.query("www.example.com", RecordType::A, None).await?;
     println!("{} with {} answers", answer.status, answer.answers.len());
 
-    // Domain status check
+    // Domain status check: HTTPS after redirects, plain HTTP beside it
     let client = StatusClient::new();
     let status = client.check("example.com").await?;
-    println!("HTTP: {:?}", status.http_status);
+    println!("HTTPS: {:?} at {:?}", status.http_status, status.final_url);
+    println!("HTTP: {:?}", status.plain_http.map(|p| p.status));
 
     Ok(())
 }

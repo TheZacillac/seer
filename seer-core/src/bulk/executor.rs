@@ -1,3 +1,9 @@
+//! [`BulkExecutor`]: runs a batch of [`BulkOperation`]s concurrently, with
+//! an optional delay between dispatches, and returns or streams each
+//! [`BulkResult`] in completion order. Raw WHOIS bodies are trimmed before
+//! results are buffered, so a large batch cannot hold a megabyte per row.
+//! [`parse_domains_from_file`] reads the domain lists the CLI is given.
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;

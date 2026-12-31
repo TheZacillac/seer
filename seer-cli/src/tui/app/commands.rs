@@ -48,7 +48,7 @@ impl App {
                     }
                 }
                 // `:tld <tld>` selects the TLD switcher slot rather than treating
-                // the argument as a domain — using `fetch_with` here would clobber
+                // the argument as a domain — `set_domain_and_fetch` here would clobber
                 // the session domain with e.g. ".io".
                 if lens == "tld" {
                     if let Some(t) = target {

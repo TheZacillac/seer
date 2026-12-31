@@ -37,9 +37,9 @@ in `seer-core`. The other four parse input, call core and present results.
 
 | Area | Files |
 |------|-------|
-| Registration | `lookup.rs` (RDAP-first, WHOIS fallback), `block.rs` (BSA GlobalBlock notices in WHOIS and RDAP 404s), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
+| Registration | `lookup.rs` (RDAP and WHOIS raced, availability fallback), `block.rs` (BSA GlobalBlock notices in WHOIS and RDAP 404s), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
 | DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `names.rs` (query-name preparation), `rdata.rs` (wire RData → `RecordData`), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
-| Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `status/`, `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat), `smtp.rs` (STARTTLS probe of the MX hosts, MTA-STS policy file, TLSA match), `dependencies.rs` (registrable nameserver and mail-host domains), `subdomains/issuance.rs` (certificates in the CT logs) |
+| Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `revocation.rs` (OCSP, then CRL), `status/` (HTTPS and plain HTTP side by side), `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat), `smtp.rs` (STARTTLS probe of the MX hosts, MTA-STS policy file, TLSA match), `dependencies.rs` (registrable nameserver and mail-host domains), `subdomains/issuance.rs` (certificates in the CT logs) |
 | Intelligence | `abuse.rs` (registrar and network abuse contacts), `parked.rs` (parked / for sale / live), `stack.rs` (DNS, mail and web providers), `sweep.rs` (one label across TLDs), `portfolio.rs` (roll-up of a domain list), `evidence.rs` (hashed capture), `zone.rs` (zone file against live DNS), `mailreport.rs` (DMARC aggregate and TLS-RPT readers), `svcb.rs` (HTTPS records, HTTP/3, ECH) |
 | Assessment | `audit/` (finding model, scorer, `CHECKS` adapters and their `Selection`, `export.rs` for SARIF and JUnit, `estate.rs` for the domain-plus-subdomains roll-up), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
@@ -53,7 +53,8 @@ in `seer-core`. The other four parse input, call core and present results.
   for the CLI, REPL and TUI. `payload.rs` is the serializable result enum.
 - `dig_args.rs` / `dns_args.rs` — the one dig and compare/follow grammars.
 - `bulk.rs`, `manage.rs` (watch/history/config/logs), `ops.rs` (shared pieces,
-  `BULK_OPS`, `STORE_LOCK`), `bulk_csv.rs` (each op's CSV layout), `utils.rs`.
+  `BULK_OPS`, `STORE_LOCK`), `bulk_csv.rs` (each op's CSV layout),
+  `clipboard.rs` (OSC52 copy), `utils.rs`.
 - `repl/` — `catalog.rs` is the command table driving completion, hints,
   help and usage errors (plus the welcome screen's `STARTERS` and `TIPS`);
   `banner.rs` lays the welcome screen out (`[repl] banner`).
@@ -73,9 +74,13 @@ in `seer-core`. The other four parse input, call core and present results.
 - `seer-api/seer_api/` — `main.py` (app wiring, middleware order, startup checks),
   `guards.py` (auth and the loopback, Host, Origin and /mcp-rate guards),
   `_run.py` (`run_seer` dispatch + deadline, the bulk-job and heavy-call caps), `_core.py` (seer-core's contract, loaded once),
-  `errors.py` (exception → status), `ssrf.py`, `routers/`, `mcp/server.py` (the
-  `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps views, with their HTML in
-  `mcp/ui/` and the shared pieces in `mcp/ui/_common.*`).
+  `errors.py` (exception → status), `ssrf.py`, `limiting.py` (rate-limit
+  keys and store), `middleware.py` (request log, body cap), `streaming.py`
+  (the SSE bulk endpoints), `_env.py` (validated env integers), `routers/`,
+  `mcp/server.py` (the `_TOOLS` registry; `_UI_RESOURCES`, the MCP Apps
+  views, with their HTML in `mcp/ui/` and the shared pieces in
+  `mcp/ui/_common.*`), `mcp/_drain.py` (stdio: answer every request sent
+  before EOF).
 
 ### seer-server/src
 
