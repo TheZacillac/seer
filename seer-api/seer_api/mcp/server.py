@@ -10,7 +10,9 @@ its result in. The views are the ``_UI_RESOURCES`` table, served by
 import asyncio
 import json
 import logging
+import os
 import re
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from importlib.resources import files
@@ -62,7 +64,7 @@ from .._contract import (
     TLD_TOKEN_RE,
 )
 from .._env import rate_limit_storage_uri
-from .._run import run_bulk, run_heavy, run_seer
+from .._run import run_bulk, run_heavy, run_seer, stop_dispatch
 from ..errors import ServerBusy, clean_message
 from ..ssrf import guarded
 from ._drain import drain_grace, drain_on_eof
@@ -1339,6 +1341,14 @@ def run():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     asyncio.run(main())
+    # A call the client is gone for can't be cancelled, and exit would wait
+    # for its thread; its answer can't be delivered, so leave without it.
+    if not stop_dispatch(wait=0.5):
+        logger.info("exiting with a cancelled call still running")
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 
 
 if __name__ == "__main__":

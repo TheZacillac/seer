@@ -20,8 +20,9 @@ that reuses an id while its first request is running waits for both answers.
 Closing stdin is also how an MCP host shuts a stdio server down: the spec has
 it close stdin, wait, then SIGTERM. The SDK's own client waits 2 s
 (`mcp.client.stdio.PROCESS_TERMINATION_TIMEOUT`), so the default grace stays
-inside that: a host that quits mid-call still sees the server exit by itself,
-and a slow call is not left running for a client that is gone. Scripts that
+inside that: a host that quits mid-call still sees the server exit by itself.
+A cancelled call keeps running on its dispatch thread (it cannot be
+stopped), so `server.run` then ends the process without waiting for it. Scripts that
 pipe slow calls (`seer_audit`) raise `SEER_MCP_DRAIN_SECONDS`; `drain_grace`
 reads it, clamped to `MAX_DRAIN_SECONDS`.
 """
