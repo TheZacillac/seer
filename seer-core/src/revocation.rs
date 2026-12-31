@@ -165,8 +165,13 @@ pub(crate) async fn check(
     };
     let now = UnixTime::now();
     // The CRL path checks this itself; OCSP must not trust the issuer by name.
-    if !certifies(leaf, issuer, KeyUsage::server_auth(), now) {
-        return unknown("the issuer sent does not sign this certificate");
+    // Only the signature: an expired leaf can still be a revoked one.
+    if !verifies(
+        issuer,
+        parsed.tbs_certificate.as_ref(),
+        &parsed.signature_value.data,
+    ) {
+        return unknown("the certificate does not verify under the issuer sent");
     }
     let mut reasons = Vec::new();
 
@@ -697,6 +702,25 @@ mod tests {
         assert!(ocsp(fixture!("bad.ca.ocsp"), &p.good, &p.ca).is_err());
     }
 
+    /// Regression: an expired leaf was said not to be signed by its issuer,
+    /// which hid that it is revoked.
+    #[tokio::test]
+    async fn an_expired_leaf_can_still_be_a_revoked_one() {
+        let der = |b: &[u8]| CertificateDer::from(b.to_vec());
+        let status = check(
+            &GuardedFetcher::new(),
+            &der(fixture!("expired.der")),
+            Some(&der(fixture!("expired_ca.der"))),
+            Some(fixture!("expired.ca.ocsp")),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(
+            matches!(status, RevocationStatus::Revoked { .. }),
+            "{status:?}"
+        );
+    }
+
     #[test]
     fn an_ocsp_response_from_an_uncertified_key_is_not_believed() {
         let p = pki();
@@ -756,12 +780,6 @@ mod tests {
     #[tokio::test]
     async fn an_issuer_that_did_not_sign_the_leaf_settles_nothing() {
         let p = pki();
-        assert!(certifies(
-            &p.good,
-            &p.ca,
-            KeyUsage::server_auth(),
-            UnixTime::now()
-        ));
         let status = check(
             &GuardedFetcher::new(),
             &p.bad,
@@ -773,7 +791,7 @@ mod tests {
         assert_eq!(
             status,
             RevocationStatus::Unknown {
-                reason: "the issuer sent does not sign this certificate".into()
+                reason: "the certificate does not verify under the issuer sent".into()
             }
         );
     }
