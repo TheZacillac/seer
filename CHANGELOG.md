@@ -190,6 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such a file still verified.
 - **RDAP redaction placeholders are left out of every contact field**, not
   only the name and organization, so WHOIS can fill them in `seer info`.
+- **A cancelled first RDAP lookup no longer breaks the next ones.** When the
+  caller went away while the IANA bootstrap was loading (a client that hung
+  up, a lookup WHOIS answered first), the load was cancelled and every RDAP
+  lookup failed until the retry interval had passed.
 - **`seer abuse` answers for an IP address** (`8.8.8.8`,
   `https://8.8.8.8/x`) with the network's abuse contact, and says when a DNS
   lookup failed instead of "has no public address".
