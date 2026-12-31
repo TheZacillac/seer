@@ -532,9 +532,11 @@ addition to the normal output. SARIF has one rule per finding id and one
 result per finding (Critical and High are `error`, Medium `warning`, Low
 and Info `note`), with the host as its location. JUnit has one suite per
 category: each check is a test (skipped when it was incomplete or did not
-apply) and each finding is a test that fails when it is above Info. With
-`--baseline`, accepted findings are `unchanged` in SARIF and pass in JUnit,
-so both files agree with the exit code.
+apply) and each finding is a test that fails when it is above Info; a last
+`gate` suite has one test that fails, with the reason, whenever the gate
+does (a grade below `--fail-under`, an ungraded audit). With `--baseline`,
+accepted findings are `unchanged` in SARIF and pass in JUnit, so both files
+agree with the exit code.
 
 #### GitHub Action
 
