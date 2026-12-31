@@ -12,7 +12,7 @@ expression: human ().format_audit (& fixture_audit_baseline())
 [1;96mBaseline[0m: [97m1 new, 1 resolved, 5 unchanged since 2026-05-01[0m
 [1;96mNew[0m: [97mtls.caa.missing[0m
 [1;96mResolved[0m: [97mweb.headers.csp-missing[0m
-[1;96mNote[0m: [1;93m2 accepted finding(s) were recorded without the ports, CVEs or hosts they cover, so new ones pass; record the baseline again (--record) to catch them[0m
+[1;96mNote[0m: [1;93m2 accepted finding(s) were recorded without naming what they cover (ports, CVEs, TLS versions), so new ones pass; record the baseline again (--record) to catch them[0m
 
 [1;96mBiggest wins[0m
   [97m+11 → C[0m Subdomain can be taken over [90m(takeover.cname.vulnerable)[0m

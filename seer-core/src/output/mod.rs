@@ -336,8 +336,9 @@ fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
 fn baseline_advice(diff: &crate::audit::BaselineDiff) -> Option<String> {
     (diff.any_subject > 0).then(|| {
         format!(
-            "{} accepted finding(s) were recorded without the ports, CVEs or hosts they \
-             cover, so new ones pass; record the baseline again (--record) to catch them",
+            "{} accepted finding(s) were recorded without naming what they cover (ports, \
+             CVEs, TLS versions), so new ones pass; record the baseline again (--record) \
+             to catch them",
             diff.any_subject
         )
     })
