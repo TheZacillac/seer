@@ -172,9 +172,11 @@ run()
 """
 
 
-def test_the_server_exits_without_waiting_for_a_cancelled_call():
+@pytest.mark.parametrize("stdout_closed", [False, True])
+def test_the_server_exits_without_waiting_for_a_cancelled_call(stdout_closed):
     """Regression: the cancelled call's dispatch thread kept the process
-    alive until the call ended, though its answer could not be delivered."""
+    alive until the call ended, though its answer could not be delivered. A
+    host that is gone altogether has closed its end of stdout as well."""
     call = JSONRPCRequest(
         jsonrpc="2.0",
         id=2,
@@ -186,14 +188,20 @@ def test_the_server_exits_without_waiting_for_a_cancelled_call():
         for m in (_INITIALIZE, _INITIALIZED, call)
     )
     started = time.monotonic()
-    done = subprocess.run(
+    server = subprocess.Popen(
         [sys.executable, "-c", _SLOW_SERVER, str(Path(__file__).resolve().parents[1])],
-        input=stdin,
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env={**os.environ, "SEER_MCP_DRAIN_SECONDS": "0"},
-        timeout=25,
     )
-    assert done.returncode == 0, done.stderr
+    with server:
+        if stdout_closed:
+            server.stdout.close()
+            server.stdout = None
+        out, err = server.communicate(stdin, timeout=25)
     assert time.monotonic() - started < 15, "the exit waited for the cancelled call"
-    assert '"id":1' in done.stdout.replace(" ", "")
+    if not stdout_closed:
+        assert server.returncode == 0, err
+        assert '"id":1' in out.replace(" ", "")

@@ -8,6 +8,7 @@ its result in. The views are the ``_UI_RESOURCES`` table, served by
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -1343,15 +1344,22 @@ def run():
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    asyncio.run(main())
-    # A call the client is gone for can't be cancelled, and exit would wait
-    # for its thread; its answer can't be delivered, so leave without it.
-    if not stop_dispatch(wait=0.5):
-        logger.info("exiting with a cancelled call still running")
-        logging.shutdown()
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0)
+    status = 1
+    try:
+        asyncio.run(main())
+        status = 0
+    finally:
+        # A call the client is gone for can't be cancelled, and exit would wait
+        # for its thread; its answer can't be delivered, so leave without it.
+        # Also when main() raised: a client that closed both pipes makes the
+        # SDK's last write a BrokenPipeError.
+        if not stop_dispatch(wait=0.5):
+            logger.info("exiting with a cancelled call still running", exc_info=status != 0)
+            logging.shutdown()
+            with contextlib.suppress(OSError):
+                sys.stdout.flush()
+                sys.stderr.flush()
+            os._exit(status)
 
 
 if __name__ == "__main__":

@@ -45,7 +45,8 @@ def _run(tmp_path: Path, step: str, stubs: dict[str, str], env: dict[str, str]):
     output = tmp_path / "output"
     output.touch()
     done = subprocess.run(
-        ["bash", "-c", _script(step)],
+        # As the runner starts `shell: bash`.
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", _script(step)],
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(tmp_path),
@@ -81,7 +82,10 @@ _INSTALL_STUBS = {
     "gh": textwrap.dedent(
         """\
         case "$1/$2" in
-          api/*/releases/tags/*) [ -z "${SEER_TEST_NO_RELEASE:-}" ] ;;
+          api/*/releases/tags/*)
+            if [ -n "${SEER_TEST_NO_RELEASE:-}" ]; then
+              echo "gh: $SEER_TEST_NO_RELEASE" >&2; exit 1
+            fi ;;
           api/*) echo v0.70.0 ;;
           attestation/*) echo "$*" >> "$HOME/attested"; exit "${SEER_TEST_ATTEST:-0}" ;;
         esac"""
@@ -149,10 +153,18 @@ def test_a_commit_pin_installs_the_release_its_cargo_toml_names(tmp_path):
 
 def test_a_commit_pin_without_its_release_falls_back_to_latest(tmp_path):
     _cargo_toml(tmp_path, "0.71.0")
-    done, urls, _ = _install(tmp_path, "", "main", SEER_TEST_NO_RELEASE="1")
+    done, urls, _ = _install(tmp_path, "", "main", SEER_TEST_NO_RELEASE="Not Found (HTTP 404)")
     assert done.returncode == 0, done.stderr
     assert "/releases/download/v0.70.0/" in urls[0]
     assert "::notice::" in done.stdout and "v0.71.0" in done.stdout
+
+
+def test_a_failed_release_lookup_is_an_error_not_latest(tmp_path):
+    _cargo_toml(tmp_path, "0.70.1")
+    done, urls, _ = _install(tmp_path, "", "main", SEER_TEST_NO_RELEASE="Bad Gateway (HTTP 502)")
+    assert done.returncode == 1
+    assert "::error::" in done.stdout and "HTTP 502" in done.stdout
+    assert not urls
 
 
 def test_a_cargo_toml_version_that_is_not_a_tag_is_not_used(tmp_path):

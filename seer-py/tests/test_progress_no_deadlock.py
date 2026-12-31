@@ -72,7 +72,9 @@ def test_every_progress_event_arrives_before_the_call_returns():
 
     def slow_cb(completed, total, domain):
         events.append((completed, total, domain))
-        time.sleep(0.05)
+        # Longer than the 100 ms between bulk rows, so the last events are
+        # still queued when the rows are done.
+        time.sleep(0.3)
 
     rows = _within(10, lambda: seer.bulk_dig(_INVALID, "A", 2, progress=slow_cb))
     assert len(rows) == len(_INVALID)

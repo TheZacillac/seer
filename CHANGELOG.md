@@ -169,11 +169,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (or branch) ref installed the latest release; it now installs the
   version in that commit's `Cargo.toml`, and falls back to the latest
   release, with a notice, only when that one is not published.
+- **A failing audit in the GitHub Action reaches code scanning.** The runner's
+  `bash -e` ended the Audit step at seer's exit code 1, before its outputs, so
+  the SARIF upload was skipped and the Gate step never spoke.
 - **The GitHub Action works on Windows runners.** It wrote Git Bash's
   `/c/...` path to `GITHUB_PATH`, so the Audit step's bare `seer` was not
   found; it now runs the binary by the path the install step outputs, and
   writes a Windows path (`cygpath -w`) to `GITHUB_PATH` for later steps.
-- **`seer-mcp` exits promptly when stdin closes mid-call.** A cancelled
+- **`seer-mcp` exits promptly when its client goes away mid-call.** A cancelled
   call's dispatch thread kept the process alive until the call ended,
   though its answer could no longer be delivered.
 - **The MCP bulk status view no longer shows "Down" when only HTTPS

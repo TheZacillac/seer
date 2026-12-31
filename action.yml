@@ -74,12 +74,17 @@ runs:
             SEER_VERSION="$SEER_ACTION_REF"
           else
             # A SHA or branch pin: the release this checkout's workspace names.
-            pinned=v$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s&&/^version *=/{gsub(/"/,"",$3);print $3;exit}' "$GITHUB_ACTION_PATH/Cargo.toml" 2>/dev/null || true)
-            if [[ "$pinned" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-              && gh api "repos/$repo/releases/tags/$pinned" --silent 2>/dev/null; then
-              SEER_VERSION="$pinned"
-            else
+            pinned=v$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s&&/^version *=/{gsub(/["\r]/,"",$3);print $3;exit}' "$GITHUB_ACTION_PATH/Cargo.toml" 2>/dev/null || true)
+            if ! [[ "$pinned" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               SEER_VERSION=latest
+            elif err=$(gh api "repos/$repo/releases/tags/$pinned" --silent 2>&1); then
+              SEER_VERSION="$pinned"
+            elif [[ "$err" == *"HTTP 404"* ]]; then
+              SEER_VERSION=latest
+            else
+              echo "::error::could not look up seer release $pinned: $err"; exit 1
+            fi
+            if [ "$SEER_VERSION" = latest ]; then
               echo "::notice::no seer release $pinned for this action ref; installing the latest release; set 'version' to pin one"
             fi
           fi
@@ -155,7 +160,9 @@ runs:
         SEER_SARIF: ${{ inputs.sarif-file }}
         SEER_BIN: ${{ steps.install.outputs.seer }}
       run: |
-        set -uo pipefail
+        # +e: the runner starts bash with -e, and a failing audit must still
+        # reach the outputs below.
+        set +e -uo pipefail
         args=(audit "$SEER_DOMAIN" --sarif "$SEER_SARIF")
         [ -n "$SEER_FAIL_UNDER" ] && args+=(--fail-under "$SEER_FAIL_UNDER")
         [ -n "$SEER_SKIP" ] && args+=(--skip "$SEER_SKIP")
