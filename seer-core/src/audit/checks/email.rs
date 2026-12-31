@@ -82,8 +82,16 @@ fn dmarc_policy(d: &DmarcPolicy) -> Option<String> {
     d.effective_policy.as_deref().map(str::to_ascii_lowercase)
 }
 
+/// `quarantine` with `pct=0` enforces nothing: mail outside `pct` gets the
+/// next lower policy, `none` (RFC 7489 §6.6.4). `reject` drops to
+/// `quarantine`, which still enforces.
 fn enforcing(d: &DmarcPolicy) -> bool {
-    d.present && matches!(dmarc_policy(d).as_deref(), Some("reject" | "quarantine"))
+    d.present
+        && match dmarc_policy(d).as_deref() {
+            Some("reject") => true,
+            Some("quarantine") => d.percent != Some(0),
+            _ => false,
+        }
 }
 
 /// Maps a posture report to per-mechanism runs and findings. Pure.
@@ -694,6 +702,18 @@ mod tests {
         let mut p = hardened();
         p.dmarc.percent = Some(50);
         assert_eq!(ids(&assess("example.com", &p)), vec!["email.dmarc.partial"]);
+
+        // Regression: `quarantine; pct=0` applies `none` to all mail
+        // (RFC 7489 §6.6.4), but was graded as partial. `reject` stays so.
+        let mut p = hardened();
+        p.dmarc.percent = Some(0);
+        assert_eq!(ids(&assess("example.com", &p)), vec!["email.dmarc.partial"]);
+        p.dmarc.policy = Some("quarantine".into());
+        p.dmarc.effective_policy = Some("quarantine".into());
+        assert_eq!(
+            ids(&assess("example.com", &p)),
+            vec!["email.dmarc.policy-none"]
+        );
     }
 
     /// Only a destination known to lack the authorization record is a
