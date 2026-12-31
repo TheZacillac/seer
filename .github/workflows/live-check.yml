@@ -59,6 +59,10 @@ jobs:
           run $new subdomains wikipedia.org --resolve | tail -15
           run $new doctor
           run $new https-rr cloudflare.com
+          for d in cloudflare.com example.com wikipedia.org; do
+            run $old audit $d > /dev/null; run $new audit $d | tail -3
+          done
+          for i in 1 2 3; do run $new --format json rdap example.com | tail -1; done
           run $new abuse 8.8.8.8
           run $new abuse https://8.8.8.8/x
           run $new abuse www.cloudflare.com

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -392,7 +393,8 @@ def test_read_only_cards_send_nothing_to_the_chat(uri):
 
 def _card(view: str, payload) -> str:
     """The card `view` draws for `payload`, as text with pills as `[text|tone]`."""
-    if shutil.which("node") is None:
+    # CI's image ships node; there, its absence is a failure, not a skip.
+    if shutil.which("node") is None and not os.environ.get("CI"):
         pytest.skip("needs node")
     html = asyncio.run(server.read_ui_resource(f"ui://seer/{view}.html")).contents[0].text
     done = subprocess.run(

@@ -300,7 +300,7 @@ static_regex! {
     /// form ends in a dotted quad, as `::ffff:192.0.2.1` does), IPv4,
     /// domain names. Names may be Unicode (`пример.рф`), not just ASCII:
     /// `\p{M}` and the two joiners are part of Indic, Thai and NFD labels.
-    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}[\p{L}\p{M}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>(?:[\p{L}\p{N}\p{So}_](?:[\p{L}\p{M}\p{N}\p{So}_\u200C\u200D-]{0,61}[\p{L}\p{M}\p{N}\p{So}])?\.)+\p{L}(?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])\b\.?)";
+    SENSITIVE = r"(?i)(?P<email>[\p{L}\p{M}\p{N}._%+-]+@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}[\p{L}\p{M}\p{N}-]+)|(?P<v6>(?:[0-9a-f]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})|(?P<v4>\b(?:\d{1,3}\.){3}\d{1,3}\b)|(?P<domain>(?:[\p{L}\p{N}\p{So}\x{1F3FB}-\x{1F3FF}↔_](?:[\p{L}\p{M}\p{N}\p{So}\x{1F3FB}-\x{1F3FF}↔_\u200C\u200D-]{0,61}[\p{L}\p{M}\p{N}\p{So}\x{1F3FB}-\x{1F3FF}↔])?\.)+\p{L}(?:[\p{L}\p{M}\p{N}-]{0,61}[\p{L}\p{M}\p{N}])\b\.?)";
 }
 
 /// Top-level keys never redacted: they carry no remote value and the
@@ -622,6 +622,8 @@ mod tests {
             ("lookup हिन्दी.com failed", &["हिन्", "com"]),
             ("lookup उदाहरण.भारत failed", &["उदाहरण", "भार"]),
             ("lookup 💩.la failed", &["💩", "la"]),
+            ("lookup 👍🏽.ws failed", &["👍", "🏽", "ws"]),
+            ("lookup ↔.ws failed", &["↔", "ws"]),
             ("lookup i❤\u{FE0F}.ws failed", &["i❤", "ws"]),
             ("lookup ไทยที่.ไทย failed", &["ไทย"]),
             ("lookup mu\u{308}nchen.de failed", &["nchen", "mu"]),

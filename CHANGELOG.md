@@ -168,7 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`parked` no longer calls shops and registrar pages for sale or parked.**
   The generic phrases "make an offer" and "domain parking" are gone; "make
   an offer on this domain" replaces the first, and "is available for
-  purchase" must name the domain.
+  purchase" counts only as "domain (name) is available for purchase".
 - **A DMARC aggregate report with a blank line before `<?xml` is read**
   instead of being refused as unparseable XML.
 - **Availability fallback skips a DNS probe it would ignore.** When RDAP
@@ -233,6 +233,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Routing lenses no longer say they scan CT logs.
 - **The GitHub Action installs seer into its own temporary folder**, so two
   jobs on one self-hosted runner cannot run each other's version.
+- The GitHub Action no longer uploads an earlier run's SARIF file when an
+  audit fails before writing its own.
 - **`seer-mcp` exits promptly when its client goes away mid-call.** A cancelled
   call's dispatch thread kept the process alive until the call ended,
   though its answer could no longer be delivered.

@@ -538,7 +538,7 @@ enum Commands {
     /// Find who to report a domain to: the registrar's abuse contact and
     /// the networks behind its web, DNS and mail
     Abuse {
-        /// Domain, host or URL
+        /// Domain, host, URL or IP address
         target: String,
     },
     /// Classify a domain as parked, for sale, redirecting or live

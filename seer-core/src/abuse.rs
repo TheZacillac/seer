@@ -13,11 +13,12 @@
 //!   network holding the first public address, from the RIR's RDAP answer
 //!   for that address.
 //!
-//! The input may be a domain, a host or a URL. Registration is looked up
+//! The input may be a domain, a host, a URL or an IP address. Registration is looked up
 //! for the registrable domain (PSL); addresses are resolved for the host
 //! as given. One RIR lookup is made per distinct network, and at most
 //! `MAX_NETWORK_LOOKUPS` in all. A lookup that fails is a note, never an
-//! error: a report with only the registrar contact is still useful.
+//! error: a report with only the registrar contact is still useful. An IP
+//! address has only its network, so there a failed lookup is the error.
 
 use std::net::IpAddr;
 
@@ -133,10 +134,11 @@ impl AbuseLookup {
         }
     }
 
-    /// The abuse contacts for `target` (a domain, a host or a URL).
+    /// The abuse contacts for `target` (a domain, a host, a URL or an IP address).
     ///
     /// # Errors
-    /// Only for a target that is not a valid public host name.
+    /// For a target that is not a valid public host name or address, and for an
+    /// address whose network lookup fails.
     pub async fn lookup(&self, target: &str) -> Result<AbuseReport> {
         let host = host_of(target)?;
         if let Ok(ip) = host.parse::<IpAddr>() {
@@ -290,7 +292,7 @@ fn host_of(target: &str) -> Result<String> {
 /// else normalized as a host name.
 fn address_or_host(host: &str) -> Result<String> {
     match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(ip) => Ok(ip.to_string()),
+        Ok(ip) => Ok(ip.to_canonical().to_string()),
         Err(_) => normalize_host(host),
     }
 }
@@ -430,6 +432,7 @@ mod tests {
         assert_eq!(host_of("https://192.0.2.7/x").unwrap(), "192.0.2.7");
         assert_eq!(host_of("http://[2001:db8::1]:80/").unwrap(), "2001:db8::1");
         assert_eq!(host_of("2001:db8::1").unwrap(), "2001:db8::1");
+        assert_eq!(host_of("::ffff:192.0.2.7").unwrap(), "192.0.2.7");
     }
 
     #[tokio::test]

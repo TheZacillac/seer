@@ -104,7 +104,8 @@ runs:
           *) echo "::error::no seer release build for $RUNNER_OS/$RUNNER_ARCH"; exit 1 ;;
         esac
         archive="seer-cli-$target.$ext"
-        work=$(mktemp -d)
+        # Emptied by the runner for every job, and never mounted noexec.
+        work=$(mktemp -d "${RUNNER_TEMP//\\//}/seer.XXXXXX")
         cd "$work"
         base="https://github.com/$repo/releases/download/$SEER_VERSION"
         curl --proto '=https' --tlsv1.2 -fLsS -o "$archive" "$base/$archive"
@@ -168,6 +169,8 @@ runs:
         [ -n "$SEER_SKIP" ] && args+=(--skip "$SEER_SKIP")
         [ "$SEER_NO_THIRD_PARTY" = "true" ] && args+=(--no-third-party)
         [ -n "$SEER_BASELINE" ] && args+=(--baseline "$SEER_BASELINE")
+        # An earlier run's report must not go up as this domain's.
+        rm -f -- "$SEER_SARIF"
         "$SEER_BIN" --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
         code=${PIPESTATUS[0]}
         echo "sarif-file=$SEER_SARIF" >> "$GITHUB_OUTPUT"

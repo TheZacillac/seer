@@ -942,8 +942,8 @@ _TOOLS: dict[str, _Tool] = {
     "seer_abuse": _Tool(
         "Find who to report a domain to: the registrar's abuse contact and the abuse "
         "contacts of the networks behind its web address, first nameserver and first mail "
-        "host, each with the roles it holds.",
-        _DOMAIN_SCHEMA,
+        "host, each with the roles it holds. An IP address gives its network's contact.",
+        _object("domain", domain=_string("Domain name, URL or IP address (e.g., 'example.com')")),
         _single("abuse"),
         MODERATE_LIMIT,
     ),

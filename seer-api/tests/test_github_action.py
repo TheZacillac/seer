@@ -50,6 +50,7 @@ def _run(tmp_path: Path, step: str, stubs: dict[str, str], env: dict[str, str]):
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
             "GITHUB_PATH": str(tmp_path / "path"),
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
@@ -251,6 +252,14 @@ def test_a_missing_sarif_file_is_a_warning(tmp_path):
     done, outputs = _audit(tmp_path, "exit 1", tmp_path / "out.sarif")
     assert "sarif-written" not in outputs
     assert "::warning::" in done.stdout
+
+
+def test_an_earlier_runs_sarif_is_not_reported_as_this_ones(tmp_path):
+    """Regression: a second domain whose audit failed to start uploaded the
+    first domain's report under its own category."""
+    (tmp_path / "out.sarif").write_text('{"uri": "example.org"}')
+    _, outputs = _audit(tmp_path, "exit 1", tmp_path / "out.sarif")
+    assert "sarif-written" not in outputs
 
 
 def test_inputs_never_reach_a_script_as_text():
