@@ -902,7 +902,11 @@ mod tests {
         assert_eq!(r.ldh_name.as_deref(), Some("x.com"));
         assert_eq!(r.status, ["active"]);
         assert!(r.links.is_empty() && r.nameservers.is_empty());
-        assert_eq!(r.events.len(), 1, "the event without eventAction is dropped");
+        assert_eq!(
+            r.events.len(),
+            1,
+            "the event without eventAction is dropped"
+        );
         assert_eq!(r.entities[0].handle.as_deref(), Some("R1"));
         assert!(r.entities[0].roles.is_empty());
 

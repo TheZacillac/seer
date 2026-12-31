@@ -202,8 +202,9 @@ impl AvailabilityChecker {
 
     /// Like [`check`](Self::check), but reuses protocol outcomes already
     /// gathered by the caller (the smart-lookup RDAP+WHOIS race), issuing only
-    /// the queries that are genuinely missing or were grace-truncated. The DNS
-    /// presence probe runs exactly as in `check`.
+    /// the queries that are genuinely missing or were grace-truncated. With a
+    /// failed WHOIS in hand, the DNS presence probe runs only when the
+    /// registry signals leave the verdict to it (`Fallback::NeedsDns`).
     ///
     /// Routing through the same pure deciders (`decide_from_rdap` /
     /// [`classify_fallback`]) guarantees an identical verdict to `check` for
@@ -230,12 +231,21 @@ impl AvailabilityChecker {
         let result = match rdap {
             Ok(response) => decide_from_rdap(&domain, response),
             Err(rdap_err) => {
-                // Reuse the prior WHOIS result; only re-query when absent. The
-                // DNS presence probe always runs (it is the tie-breaker
-                // `decide_fallback` consults), concurrently with a fresh WHOIS
-                // query when one is needed.
+                // Reuse the prior WHOIS result; only re-query when absent. With
+                // WHOIS in hand the DNS tie-breaker is probed only when
+                // `classify_fallback` asks for it, as `lookup_concurrent` does;
+                // a fresh WHOIS query runs concurrently with the probe instead
+                // (no wall-clock cost).
                 let (whois_result, dns_presence) = match prior_whois {
-                    PriorWhois::Failed(e) => (Err(e), self.dns_resolver.presence(&domain).await),
+                    PriorWhois::Failed(e) => {
+                        let whois = Err(e);
+                        let presence =
+                            match classify_fallback(&domain, Some(&rdap_err), whois.as_ref()) {
+                                Fallback::NeedsDns(_) => self.dns_resolver.presence(&domain).await,
+                                _ => DnsPresence::Unknown,
+                            };
+                        (whois, presence)
+                    }
                     PriorWhois::Missing => tokio::join!(
                         self.whois_client.lookup(&domain),
                         self.dns_resolver.presence(&domain),
@@ -1264,6 +1274,36 @@ mod tests {
         assert!(!r.available);
         assert_eq!(r.confidence, "medium");
         assert_eq!(r.method, "rdap");
+    }
+
+    #[tokio::test]
+    async fn check_with_prior_skips_the_dns_probe_an_rdap_404_settles() {
+        use crate::dns::test_support::{mock_dns_resolver_default, spawn_mock_dns_fn, MockReply};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let queries = Arc::new(AtomicUsize::new(0));
+        let seen = queries.clone();
+        let port = spawn_mock_dns_fn(move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            MockReply::NxDomain
+        })
+        .await;
+        let checker = AvailabilityChecker {
+            dns_resolver: mock_dns_resolver_default(port),
+            ..AvailabilityChecker::new()
+        };
+        let rdap_404 = SeerError::RdapError("query failed with status 404".to_string());
+        let r = checker
+            .check_with_prior(
+                "example.test",
+                PriorRdap::Failed(rdap_404),
+                PriorWhois::Failed(SeerError::WhoisError("connection refused".into())),
+            )
+            .await
+            .unwrap();
+        assert!(r.available);
+        assert_eq!(r.method, "rdap");
+        assert_eq!(queries.load(Ordering::SeqCst), 0, "no DNS probe was needed");
     }
 
     // --- nameservers count as registration data (DENIC, .de) ----------
