@@ -66,6 +66,9 @@ const SOURCE_BUDGET_TIMEOUTS: u32 = 3;
 pub struct SubdomainEnumerator {
     /// Per-request timeout; a source's budget is a multiple of it.
     timeout: Duration,
+    /// A cap on the whole enumeration, shared by the sources (see
+    /// [`with_overall_budget`](Self::with_overall_budget)).
+    overall: Option<Duration>,
 }
 
 impl Default for SubdomainEnumerator {
@@ -79,6 +82,7 @@ impl SubdomainEnumerator {
     pub fn new() -> Self {
         Self {
             timeout: DEFAULT_CT_TIMEOUT,
+            overall: None,
         }
     }
 
@@ -91,6 +95,16 @@ impl SubdomainEnumerator {
     /// Sets the per-request timeout (each source's budget scales with it).
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Ends the whole enumeration within `budget`, for a caller with a
+    /// deadline of its own (seer-server's request timeout). Each source but
+    /// the last gets two-thirds of what is left and the last gets the rest,
+    /// so a slow crt.sh still leaves Cert Spotter time to answer, where
+    /// crt.sh alone could use the caller's whole deadline.
+    pub fn with_overall_budget(mut self, budget: Duration) -> Self {
+        self.overall = Some(budget);
         self
     }
 
@@ -110,7 +124,13 @@ impl SubdomainEnumerator {
     pub async fn enumerate(&self, domain: &str) -> Result<SubdomainResult> {
         let domain = crate::validation::normalize_domain(domain)?;
         debug!(domain = %domain, "Enumerating subdomains via CT logs");
-        enumerate_with_sources(&domain, &sources::default_sources(), self.timeout).await
+        enumerate_with_sources(
+            &domain,
+            &sources::default_sources(),
+            self.timeout,
+            self.overall,
+        )
+        .await
     }
 }
 
@@ -118,18 +138,30 @@ impl SubdomainEnumerator {
 /// response. Records the last error so a total failure surfaces a real cause.
 /// Each source runs under its own `SOURCE_BUDGET_TIMEOUTS` budget, so a
 /// primary that eats its whole budget still leaves the fallback its share.
+/// With an `overall` cap, each source's deadline is also held to its share
+/// of it (see [`SubdomainEnumerator::with_overall_budget`]).
 async fn enumerate_with_sources(
     domain: &str,
     srcs: &[Source],
     timeout: Duration,
+    overall: Option<Duration>,
 ) -> Result<SubdomainResult> {
     let mut last_err: Option<SeerError> = None;
+    let end = overall.map(|budget| Instant::now() + budget);
 
-    for src in srcs {
-        let budget = http::Budget {
-            timeout,
-            deadline: Instant::now() + timeout * SOURCE_BUDGET_TIMEOUTS,
-        };
+    for (index, src) in srcs.iter().enumerate() {
+        let now = Instant::now();
+        let mut deadline = now + timeout * SOURCE_BUDGET_TIMEOUTS;
+        if let Some(end) = end {
+            let left = end.saturating_duration_since(now);
+            let share = if index + 1 == srcs.len() {
+                left
+            } else {
+                left * 2 / 3
+            };
+            deadline = deadline.min(now + share);
+        }
+        let budget = http::Budget { timeout, deadline };
         let fetched = match &src.fetch {
             Fetch::Paged(spec) => fetch_paginated(domain, &src.base, spec, budget).await,
             Fetch::Single { build_url, parse } => {
@@ -361,7 +393,7 @@ mod tests {
             },
         ];
 
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(result.source, "fallback");
@@ -387,7 +419,7 @@ mod tests {
             },
         }];
 
-        let err = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT).await;
+        let err = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None).await;
         assert!(err.is_err());
     }
 
@@ -443,7 +475,7 @@ mod tests {
             }),
         }];
 
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(
@@ -493,7 +525,7 @@ mod tests {
 
         // Page cap of 1 with a next cursor.
         let srcs = vec![paged_source(server.uri(), 1)];
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(result.subdomains, vec!["a.example.com"]);
@@ -501,11 +533,61 @@ mod tests {
 
         // Page 2 fails (terminal 400): partial names, truncated.
         let srcs = vec![paged_source(server.uri(), 10)];
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(result.subdomains, vec!["a.example.com"]);
         assert!(result.truncated);
+    }
+
+    /// Regression: seer-server's request deadline (30 s) was no longer than
+    /// crt.sh's per-request timeout, so a slow crt.sh used all of it and
+    /// the route returned 504 without asking Cert Spotter. With an overall
+    /// budget the first source gets two-thirds and the fallback still answers.
+    #[tokio::test]
+    async fn an_overall_budget_leaves_the_fallback_its_share() {
+        let slow = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("[]")
+                    .set_delay(Duration::from_secs(30)),
+            )
+            .mount(&slow)
+            .await;
+        let fallback = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"[{"dns_names":["c.example.com"]}]"#),
+            )
+            .mount(&fallback)
+            .await;
+        let srcs = vec![
+            Source {
+                name: "slow",
+                base: slow.uri(),
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?q={}", b, d),
+                    parse: sources::parse_crtsh,
+                },
+            },
+            Source {
+                name: "fallback",
+                base: fallback.uri(),
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?domain={}", b, d),
+                    parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
+                },
+            },
+        ];
+        let overall = Duration::from_millis(1500);
+        let started = std::time::Instant::now();
+        let result =
+            enumerate_with_sources("example.com", &srcs, Duration::from_secs(30), Some(overall))
+                .await
+                .unwrap();
+        assert_eq!(result.source, "fallback");
+        assert!(started.elapsed() < overall, "took {:?}", started.elapsed());
     }
 
     /// Regression: enumeration had no overall bound (4 attempts × 30s plus
@@ -550,7 +632,7 @@ mod tests {
         ];
         let timeout = Duration::from_millis(200);
         let started = std::time::Instant::now();
-        let result = enumerate_with_sources("example.com", &srcs, timeout)
+        let result = enumerate_with_sources("example.com", &srcs, timeout, None)
             .await
             .unwrap();
         let elapsed = started.elapsed();

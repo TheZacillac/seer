@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **DNS lookups no longer stall on networks that drop IPv6.** Google's
+  IPv4 servers are asked first, and its IPv6 servers only when IPv4 cannot
+  be reached at all (an IPv6-only host). A SERVFAIL from IPv4 used to be
+  sent on to the IPv6 servers, which on a network with an IPv6 route but no
+  IPv6 transit cost about 10 s and came back as a timeout instead of
+  SERVFAIL. Posture, CAA and the audit's DNS checks on a domain with broken
+  DNSSEC were the usual victims.
+- **seer-server's `/subdomains` and `/takeover` fail over from a slow
+  crt.sh.** crt.sh could use the whole request deadline, so the route
+  returned 504 without asking Cert Spotter. The CT read now gets
+  two-thirds of `request_timeout_secs`, crt.sh two-thirds of that and
+  Cert Spotter the rest (`SubdomainEnumerator::with_overall_budget`). The
+  CLI keeps its per-source budgets.
+
 ## [0.72.0] - 2027-01-01
 
 ### Added

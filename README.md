@@ -1037,11 +1037,12 @@ front never stores them. The heaviest operations (audit, trace,
 subdomains, takeover, confusables) also share a pool of 8 slots. The
 audit runs under its own deadline, `[timeouts] audit_secs` plus 5
 seconds from the moment it starts. The others use
-`request_timeout_secs`, and the two that read Certificate Transparency
-logs (subdomains, takeover) can outlast it when a log is slow: raise
-`request_timeout_secs` (up to 120)
-and lower `[timeouts] ct_secs` so a slow log fails over sooner. A very
-large zone may still not finish; that is a 504, and nothing is cached.
+`request_timeout_secs`. The two that read Certificate Transparency logs
+(subdomains, takeover) give the logs two-thirds of it: crt.sh gets
+two-thirds of that, and Cert Spotter the rest, so a slow crt.sh no longer
+turns into a 504. Raise `request_timeout_secs` (up to 120) to give both
+more time. A very large zone may still not finish; that is a 504, and
+nothing is cached.
 
 List only your reverse proxies in `trusted_proxies`. Any address inside
 a trusted range can choose the address it is rate-limited as, so a

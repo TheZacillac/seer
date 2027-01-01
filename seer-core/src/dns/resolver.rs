@@ -31,6 +31,13 @@
 //! truncated is asked once more over TCP of the same servers
 //! ([`lookup_with_tcp_fallback`], shared with the DNSSEC checker), as a
 //! truncated reply requires.
+//!
+//! Nor is the default upstream's IPv6 fallback. Google's IPv4 servers are
+//! asked first, and its IPv6 servers, in a resolver of their own, only when
+//! the IPv4 ones cannot be reached at all (no route, connection refused), as
+//! on an IPv6-only host. A SERVFAIL or a timeout from IPv4 stands: in one
+//! mixed pool hickory sent a SERVFAIL on to the IPv6 servers, which on a
+//! network that drops IPv6 cost two timeouts (see `split_families`).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -141,7 +148,9 @@ pub(crate) fn apply_standard_opts(opts: &mut ResolverOpts, timeout: Duration) {
     // With the order pinned, the parallel pair is deterministically the two
     // IPv4 servers. IPv6 entries stay in the list and remain reachable as
     // fallback: on a genuinely IPv6-only host the IPv4 sends fail immediately
-    // with ENETUNREACH rather than timing out, so failover stays fast.
+    // with ENETUNREACH rather than timing out, so failover stays fast. The
+    // default upstream goes further and keeps its IPv6 servers in a resolver
+    // of their own (`split_families`), so a SERVFAIL never reaches them.
     opts.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
 }
 
@@ -244,6 +253,47 @@ pub(crate) async fn lookup_with_tcp_fallback(
 struct ResolveTarget<'a> {
     resolver: Cow<'a, TokioResolver>,
     config: ResolverConfig,
+    /// The default upstream's IPv6 servers, asked only when its IPv4 ones
+    /// cannot be reached at all (see [`ipv4_unusable`]).
+    ipv6: Option<(Cow<'a, TokioResolver>, ResolverConfig)>,
+}
+
+/// `config` split by address family: its IPv4 servers, and its IPv6 servers
+/// as a fallback when it lists both. hickory moves on to the next server
+/// after a SERVFAIL, so in one mixed pool a SERVFAIL from Google's IPv4
+/// servers went on to its IPv6 ones; where IPv6 is routed but drops packets,
+/// that waited out two DNS timeouts and then reported a timeout instead of
+/// the SERVFAIL. The four addresses are one service, so the IPv4 answer
+/// stands.
+fn split_families(config: &ResolverConfig) -> (ResolverConfig, Option<ResolverConfig>) {
+    let empty =
+        || ResolverConfig::from_parts(config.domain().cloned(), config.search().to_vec(), vec![]);
+    let (mut ipv4, mut ipv6) = (empty(), empty());
+    for server in config.name_servers() {
+        let family = if server.ip.is_ipv4() {
+            &mut ipv4
+        } else {
+            &mut ipv6
+        };
+        family.add_name_server(server.clone());
+    }
+    match (
+        ipv4.name_servers().is_empty(),
+        ipv6.name_servers().is_empty(),
+    ) {
+        (false, false) => (ipv4, Some(ipv6)),
+        _ => (config.clone(), None),
+    }
+}
+
+/// True when `error` says the servers could not be reached at all (no
+/// route, connection refused), as on an IPv6-only host asking IPv4
+/// servers, rather than that they answered or timed out.
+fn ipv4_unusable(error: &NetError) -> bool {
+    matches!(
+        error,
+        NetError::Io(_) | NetError::NoConnections | NetError::ConnectionClosed
+    )
 }
 
 /// How long a resolver built for a custom nameserver is reused (see
@@ -339,14 +389,6 @@ fn tcp_only(config: &ResolverConfig) -> ResolverConfig {
         tcp.add_name_server(server);
     }
     tcp
-}
-
-/// Build the default (Google DNS over UDP/TCP) resolver.
-///
-/// Infallible (see [`build_plain_resolver`]): the `new()`/`with_timeout()`
-/// constructors predate DoT/DoH support.
-fn build_default_resolver(timeout: Duration) -> TokioResolver {
-    build_plain_resolver(default_upstream_config(), timeout)
 }
 
 /// The default upstream: Google Public DNS over UDP with TCP fallback, IPv4
@@ -463,6 +505,10 @@ pub struct DnsResolver {
     /// Cached default resolver (Google DNS). Reused across all queries
     /// that don't specify a custom nameserver.
     default_resolver: TokioResolver,
+    /// The default upstream's IPv6 servers (see [`split_families`]), with
+    /// the config they were built from: asked only when its IPv4 servers
+    /// cannot be reached.
+    default_ipv6: Option<(TokioResolver, ResolverConfig)>,
     /// The config `default_resolver` was built from, kept so
     /// [`resolve_uncached`](Self::resolve_uncached) can build a fresh one.
     default_config: ResolverConfig,
@@ -512,10 +558,13 @@ impl DnsResolver {
     /// A resolver with `timeout` and every other setting at its default:
     /// the one place the cached resolver and transport are built, once each.
     fn with_timeout_only(timeout: Duration) -> Self {
+        let (ipv4, ipv6) = split_families(&default_upstream_config());
         Self {
             timeout,
-            default_resolver: build_default_resolver(timeout),
-            default_config: default_upstream_config(),
+            default_resolver: build_plain_resolver(ipv4.clone(), timeout),
+            default_ipv6: ipv6
+                .map(|config| (build_plain_resolver(config.clone(), timeout), config)),
+            default_config: ipv4,
             transport: Transport::new(timeout),
             port_override: None,
             allow_private_hosts: false,
@@ -579,8 +628,36 @@ impl DnsResolver {
             single_server_config(std::net::Ipv4Addr::LOCALHOST.into(), port, false);
         self.default_resolver = build_resolver(self.default_config.clone(), self.timeout)
             .expect("a plain UDP resolver builds");
+        self.default_ipv6 = None;
         self.custom = Arc::default();
         self
+    }
+
+    /// Test-only: a default upstream of two loopback fixtures, `ipv4` asked
+    /// first and `ipv6` standing in for the IPv6 servers asked only when
+    /// `ipv4` cannot be reached.
+    #[cfg(test)]
+    pub(crate) fn with_default_upstreams(
+        mut self,
+        ipv4: ResolverConfig,
+        ipv6: ResolverConfig,
+    ) -> Self {
+        self.default_resolver = build_plain_resolver(ipv4.clone(), self.timeout);
+        self.default_config = ipv4;
+        self.default_ipv6 = Some((build_plain_resolver(ipv6.clone(), self.timeout), ipv6));
+        self.custom = Arc::default();
+        self
+    }
+
+    /// A new resolver for the default upstream's IPv6 servers, for a copy or
+    /// a call that must start with an empty cache.
+    fn fresh_ipv6(&self, timeout: Duration) -> Option<(TokioResolver, ResolverConfig)> {
+        self.default_ipv6.as_ref().map(|(_, config)| {
+            (
+                build_plain_resolver(config.clone(), timeout),
+                config.clone(),
+            )
+        })
     }
 
     /// The nameserver a query actually uses: the caller's choice, or (in test
@@ -602,6 +679,7 @@ impl DnsResolver {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.default_resolver = build_plain_resolver(self.default_config.clone(), timeout);
+        self.default_ipv6 = self.fresh_ipv6(timeout);
         self.transport = Transport::new(timeout);
         self.custom = Arc::default();
         self
@@ -635,6 +713,7 @@ impl DnsResolver {
         Ok(ResolveTarget {
             resolver: Cow::Owned(resolver),
             config,
+            ipv6: None,
         })
     }
 
@@ -645,6 +724,7 @@ impl DnsResolver {
         Ok(ResolveTarget {
             resolver: Cow::Owned(build_resolver(config.clone(), self.timeout)?),
             config,
+            ipv6: None,
         })
     }
 
@@ -653,6 +733,10 @@ impl DnsResolver {
         ResolveTarget {
             resolver: Cow::Borrowed(&self.default_resolver),
             config: self.default_config.clone(),
+            ipv6: self
+                .default_ipv6
+                .as_ref()
+                .map(|(resolver, config)| (Cow::Borrowed(resolver), config.clone())),
         }
     }
 
@@ -665,6 +749,9 @@ impl DnsResolver {
                 self.timeout,
             )),
             config: self.default_config.clone(),
+            ipv6: self
+                .fresh_ipv6(self.timeout)
+                .map(|(resolver, config)| (Cow::Owned(resolver), config)),
         }
     }
 
@@ -696,7 +783,15 @@ impl DnsResolver {
             // The resolver sends a lookup that timed out once more
             // (`RESOLVER_SENDS`), so only this deadline holds it to one
             // per-query timeout.
-            let lookup = self.default_resolver.lookup_ip(spec.host.as_str());
+            let lookup = async {
+                let first = self.default_resolver.lookup_ip(spec.host.as_str()).await;
+                match (&first, &self.default_ipv6) {
+                    (Err(e), Some((ipv6, _))) if ipv4_unusable(e) => {
+                        ipv6.lookup_ip(spec.host.as_str()).await
+                    }
+                    _ => first,
+                }
+            };
             let response = tokio::time::timeout(self.timeout, lookup)
                 .await
                 .unwrap_or(Err(NetError::Timeout))
@@ -1004,6 +1099,7 @@ impl DnsResolver {
     pub(crate) fn emptied(&self) -> Self {
         Self {
             default_resolver: build_plain_resolver(self.default_config.clone(), self.timeout),
+            default_ipv6: self.fresh_ipv6(self.timeout),
             custom: Arc::default(),
             ..self.clone()
         }
@@ -1136,15 +1232,23 @@ impl DnsResolver {
             return Err(unsupported_record_type(record_type));
         };
 
-        let response = match lookup_with_tcp_fallback(
+        let mut result = lookup_with_tcp_fallback(
             &target.resolver,
             &target.config,
             self.timeout,
             domain,
             wire_type,
         )
-        .await
-        {
+        .await;
+        if let (Err(e), Some((resolver, config))) = (&result, &target.ipv6) {
+            if ipv4_unusable(e) {
+                debug!(error = %e, "IPv4 servers unreachable; asking the IPv6 ones");
+                result =
+                    lookup_with_tcp_fallback(resolver, config, self.timeout, domain, wire_type)
+                        .await;
+            }
+        }
+        let response = match result {
             Ok(response) => response,
             Err(e) if e.is_no_records_found() => return Ok(vec![]),
             Err(e) => {
@@ -2591,6 +2695,76 @@ mod tests {
         assert_eq!(queries.load(std::sync::atomic::Ordering::SeqCst), 4);
     }
 
+    #[test]
+    fn the_default_upstream_splits_into_ipv4_first_and_ipv6_fallback() {
+        let (ipv4, ipv6) = split_families(&default_upstream_config());
+        assert!(ipv4.name_servers().iter().all(|s| s.ip.is_ipv4()));
+        let ipv6 = ipv6.expect("GOOGLE lists IPv6 servers");
+        assert!(ipv6.name_servers().iter().all(|s| s.ip.is_ipv6()));
+        assert_eq!(ipv4.name_servers().len() + ipv6.name_servers().len(), 4);
+        // One family alone is kept as it is.
+        let single = single_server_config(Ipv4Addr::LOCALHOST.into(), 53, false);
+        assert!(split_families(&single).1.is_none());
+    }
+
+    /// Regression: hickory moves on to the next server after a SERVFAIL, so
+    /// a SERVFAIL from Google's IPv4 servers went on to its IPv6 ones. Where
+    /// IPv6 is routed but drops packets, a lookup then took two DNS timeouts
+    /// and ended as a timeout. The IPv4 SERVFAIL now stands, at once, and
+    /// the IPv6 servers are not asked.
+    #[tokio::test]
+    async fn an_ipv4_servfail_is_not_sent_on_to_the_ipv6_servers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let servfail = spawn_mock_dns_fn(|_, _| MockReply::Rcode(ResponseCode::ServFail)).await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = asked.clone();
+        let black_hole = spawn_mock_dns_fn(move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            MockReply::NoReply
+        })
+        .await;
+        let loopback = |port| single_server_config(Ipv4Addr::LOCALHOST.into(), port, false);
+        let timeout = Duration::from_secs(1);
+        let resolver = DnsResolver::new()
+            .with_timeout(timeout)
+            .with_default_upstreams(loopback(servfail), loopback(black_hole));
+        let started = Instant::now();
+        let err = resolver
+            .resolve("broken.seer.test", RecordType::TXT, None)
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < timeout, "{:?}", started.elapsed());
+        assert!(err.to_string().contains("Server Failure"), "{err}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// The IPv6 servers still answer when the IPv4 ones cannot be reached at
+    /// all, as on an IPv6-only host (here: a TCP-only server that refuses).
+    #[tokio::test]
+    async fn unreachable_ipv4_servers_fall_back_to_the_ipv6_ones() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let refused = tcp_only(&single_server_config(
+            Ipv4Addr::LOCALHOST.into(),
+            closed_port,
+            false,
+        ));
+        let answers =
+            spawn_mock_dns_fn(|_, _| MockReply::Answer(vec![a_rdata([192, 0, 2, 7])])).await;
+        let resolver = DnsResolver::new()
+            .with_timeout(Duration::from_secs(1))
+            .with_default_upstreams(
+                refused,
+                single_server_config(Ipv4Addr::LOCALHOST.into(), answers, false),
+            );
+        let records = resolver
+            .resolve("seer.test", RecordType::A, None)
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+    }
+
     /// Regression: each TXT character-string was decoded on its own, so a
     /// character split across two of them became replacement characters.
     #[test]
@@ -3415,6 +3589,7 @@ mod tests {
         let target = ResolveTarget {
             resolver: Cow::Owned(build_resolver(config.clone(), r.timeout).unwrap()),
             config,
+            ipv6: None,
         };
         let records = r
             .resolve_records(&target, "big.seer.test", RecordType::A)

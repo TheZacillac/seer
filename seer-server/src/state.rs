@@ -81,7 +81,12 @@ impl Clients {
             ssl: SslChecker::from_config(config),
             status: StatusClient::from_config(config),
             availability: AvailabilityChecker::from_config(config),
-            subdomains: SubdomainEnumerator::from_config(config),
+            // Two-thirds of the request deadline, so a slow crt.sh still
+            // leaves Cert Spotter time, and `resolve=true` and the takeover
+            // scan a third for their own lookups.
+            subdomains: SubdomainEnumerator::from_config(config).with_overall_budget(
+                Duration::from_secs(config.server.request_timeout_secs) * 2 / 3,
+            ),
             dnssec: DnssecChecker::from_config(config),
             delegation: DelegationChecker::from_config(config),
             differ: DomainDiffer::from_config(config),

@@ -397,10 +397,12 @@ step). The tables:
   only keyed callers may have. Don't add a response path that sends a
   keyed success with a bare `max-age`.
 - **seer-server's fan-out routes share the default deadline.** Only the
-  audit has its own. `/subdomains` and `/takeover` can hit
-  `request_timeout_secs` when CT logs are slow, `/confusables` when
-  registries are (one lookup per candidate); that is a 504 with every
-  slot returned, not a bug.
+  audit has its own. The CT read of `/subdomains` and `/takeover` is held
+  to two-thirds of `request_timeout_secs` (`with_overall_budget`), crt.sh
+  two-thirds of that and Cert Spotter the rest, so a slow crt.sh fails
+  over instead of using the whole deadline. `/confusables` can still hit
+  the deadline when registries are slow (one lookup per candidate); that
+  is a 504 with every slot returned, not a bug.
 - **seer-server mirrors seer-api's paths and JSON, not its edge:**
   validation failures are 400 (FastAPI: 422), and there is no server-side
   Origin/Host refusal — the tier gate and CORS are the controls. A wrong
