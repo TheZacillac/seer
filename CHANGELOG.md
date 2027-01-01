@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **An audit baseline records the seer that wrote it** (`recorded_by`).
+  One without it, from 0.70 or earlier, keeps passing on the two findings
+  that seer could not report (a DMARC `quarantine; pct=0` policy and a
+  subdomain's registration), and the report counts them (`older_rules` in
+  the JSON) and says to record it again. Older seers ignore the new field.
 - **Docs brought up to date.** The status docs (module overview, seer-api
   README, the `seer_status` MCP tool description) now say HTTPS and plain
   HTTP are both asked on every check; seer-core has a crate overview on
@@ -70,7 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   domain name itself and show "no PTR records". They now resolve the domain
   and look up each of its addresses (the first 16). When one of those
   lookups fails, the names found are still printed, the failure goes to
-  stderr and the command exits 1, as `dig` does with several types. IP
+  stderr under its address and the command exits 1, as `dig` does with
+  several types (README → Exit Codes). IP
   addresses and `in-addr.arpa` / `ip6.arpa` names work as before.
 - **`takeover --host` and `--estate-limit` are checked.** A `--host` that
   is no host name (`''`, `not a host!`) is a usage error in the CLI and
@@ -97,9 +103,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   category** (`seer-audit/<domain>`, was `seer-audit`). Two domains in one
   job made the second upload fail, and in a matrix each replaced the
   other's alerts. Alerts already open under `seer-audit` stay open until that
-  configuration is deleted in the repository's code-scanning settings.
+  configuration is deleted; the README's GitHub Action section says how.
 
 ### Fixed
+- **SARIF carries what GitHub code scanning requires.** Each rule has a
+  `fullDescription` and a `help` text, each location a `region` (line 1),
+  and each result a `primaryLocationLineHash`, the only fingerprint code
+  scanning reads. Without it, findings that differ only in their subjects
+  (two open ports on one host) could be merged into one alert. Alert
+  fingerprints change once.
 - **DNSSEC on a broken zone.** The DNSKEY set (keys and signatures, now one
   DO+CD query) and the zone walk's SOA are read with CD, so a validating
   upstream no longer SERVFAILs them: a lapsed signature is reported as one
@@ -113,7 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An audit of a host below its registrable domain can be complete.** Its
   registration check looks up the registrable domain, and the RPKI check
   does not apply when the host has no nameservers of its own. A CI gate on
-  a subdomain can therefore fail once on registration findings it missed.
+  a subdomain gets registration findings it missed before; a baseline
+  recorded by 0.70 or earlier accepts them until it is recorded again.
 - **Smaller audit fixes.** An estate audit checks each host for takeover,
   not a guessed `www.` below it too. `web.ports` is incomplete, not clean,
   when this machine has no route to the host. A silently dropped port 25
@@ -127,7 +140,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   domain) as first-party, not only the audited domain.
 - DMARC `p=quarantine; pct=0` is graded as not enforcing
   (`email.dmarc.policy-none`), since receivers then apply `none`. A baseline
-  that accepted it as `email.dmarc.partial` must be recorded again.
+  recorded by 0.70 or earlier that accepted it as `email.dmarc.partial`
+  still accepts it, until it is recorded again.
 - A DKIM key published as a PKCS#1 `RSAPublicKey` has its size read, so a
   weak one is flagged.
 - SARIF and JUnit drop bidi and zero-width characters from remote evidence.

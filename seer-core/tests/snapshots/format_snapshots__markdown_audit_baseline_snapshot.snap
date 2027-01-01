@@ -1,5 +1,6 @@
 ---
 source: seer-core/tests/format_snapshots.rs
+assertion_line: 2222
 expression: markdown ().format_audit (& fixture_audit_baseline())
 ---
 ## Security audit: example.com
@@ -12,6 +13,7 @@ expression: markdown ().format_audit (& fixture_audit_baseline())
 - **Resolved**: `web.headers.csp-missing`
 - **Note**: the audit is incomplete, so a finding listed as resolved may only be unchecked; record the baseline from a complete run
 - **Note**: 2 accepted finding(s) were recorded without naming what they cover (ports, CVEs, TLS versions), so new ones pass; record the baseline again (--record) to catch them
+- **Note**: 1 accepted finding(s) pass only because seer 0.70 or earlier recorded the baseline and could not report them (a DMARC pct=0 policy, a subdomain's registration); record the baseline again (--record) to gate on them
 
 | Category | Grade | Checks |
 | --- | --- | --- |

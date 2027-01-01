@@ -333,7 +333,7 @@ fn audit_gate(report: &crate::audit::AuditReport) -> Option<String> {
 
 /// What to know before trusting the comparison: findings listed as resolved by
 /// an audit that did not finish, and a baseline recorded before findings
-/// named their subjects.
+/// named their subjects or by a seer that could not report some of them.
 fn baseline_advice(report: &crate::audit::AuditReport) -> Vec<String> {
     let Some(diff) = &report.baseline else {
         return Vec::new();
@@ -351,7 +351,19 @@ fn baseline_advice(report: &crate::audit::AuditReport) -> Vec<String> {
             diff.any_subject
         )
     });
-    unsure.into_iter().chain(any_subject).collect()
+    let older_rules = (diff.older_rules > 0).then(|| {
+        format!(
+            "{} accepted finding(s) pass only because seer 0.70 or earlier recorded the \
+             baseline and could not report them (a DMARC pct=0 policy, a subdomain's \
+             registration); record the baseline again (--record) to gate on them",
+            diff.older_rules
+        )
+    });
+    unsure
+        .into_iter()
+        .chain(any_subject)
+        .chain(older_rules)
+        .collect()
 }
 
 /// Why the overall letter is lower than its score, in the words every

@@ -29,6 +29,8 @@ const VERSION: u32 = 1;
 
 const DNSSEC_BROKEN: &str = "dns.dnssec.broken";
 const DNSSEC_EXPIRED: &str = "dns.dnssec.signature-expired";
+const DMARC_PARTIAL: &str = "email.dmarc.partial";
+const DMARC_NONE: &str = "email.dmarc.policy-none";
 
 /// What identifies a finding across runs.
 ///
@@ -86,6 +88,11 @@ pub struct AuditBaseline {
     /// The audited domain (normalized).
     pub domain: String,
     pub recorded_at: Timestamp,
+    /// The seer version that recorded it. A file without one was recorded
+    /// by 0.70 or earlier, and accepts what that seer could not report
+    /// (counted in [`BaselineDiff::older_rules`]) until it is recorded again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_by: Option<String>,
     /// Accepted findings, sorted, so the file diffs cleanly.
     pub findings: BTreeSet<FindingKey>,
 }
@@ -109,6 +116,12 @@ pub struct BaselineDiff {
     /// before seer kept them, it accepts any subject until recorded again.
     #[serde(skip_serializing_if = "is_zero")]
     pub any_subject: usize,
+    /// How many of the unchanged findings pass only because the baseline was
+    /// recorded by seer 0.70 or earlier, which could not report them: a DMARC
+    /// `quarantine; pct=0` policy it accepted as partial enforcement, and the
+    /// registration findings of a host below its registrable domain.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub older_rules: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -122,6 +135,7 @@ impl AuditBaseline {
             version: VERSION,
             domain: report.domain.clone(),
             recorded_at: Timestamp::now(),
+            recorded_by: Some(env!("CARGO_PKG_VERSION").to_string()),
             findings: report.findings.iter().map(FindingKey::from).collect(),
         }
     }
@@ -158,6 +172,10 @@ impl AuditBaseline {
     /// broken chain also accepts every other DNSSEC finding on that host: a
     /// later seer can read more of a broken zone than the one that recorded it.
     fn accepts(&self, key: &FindingKey) -> bool {
+        self.accepts_now(key) || self.older_rules(key)
+    }
+
+    fn accepts_now(&self, key: &FindingKey) -> bool {
         let entries: Vec<&FindingKey> = self
             .findings
             .iter()
@@ -176,16 +194,37 @@ impl AuditBaseline {
                     .all(|s| entries.iter().any(|e| e.subjects.contains(s))))
     }
 
+    /// True when a baseline recorded by seer 0.70 or earlier accepts `key`
+    /// because that seer could not report it. `quarantine; pct=0` was
+    /// `email.dmarc.partial` (Low) and is `email.dmarc.policy-none` (Medium),
+    /// and a host below its registrable domain had no registration check.
+    /// Recording the baseline again ends both.
+    fn older_rules(&self, key: &FindingKey) -> bool {
+        self.recorded_by.is_none()
+            && ((key.id.starts_with("registration.") && key.host != self.domain)
+                || (key.id == DMARC_NONE && self.accepted_partial(&key.host)))
+    }
+
+    fn accepted_partial(&self, host: &str) -> bool {
+        self.findings
+            .iter()
+            .any(|e| e.id == DMARC_PARTIAL && e.host == host)
+    }
+
     fn diff(&self, report: &AuditReport) -> BaselineDiff {
         let current: BTreeSet<FindingKey> = report.findings.iter().map(FindingKey::from).collect();
         let (unchanged, new): (Vec<_>, Vec<_>) =
             current.iter().cloned().partition(|key| self.accepts(key));
         let still_there = |entry: &FindingKey| {
             current.iter().any(|key| {
-                entry.covers(key)
-                    && (entry.subjects.is_empty()
-                        || key.subjects.is_empty()
-                        || !entry.subjects.is_disjoint(&key.subjects))
+                (entry.id == DMARC_PARTIAL
+                    && key.id == DMARC_NONE
+                    && key.host == entry.host
+                    && self.recorded_by.is_none())
+                    || entry.covers(key)
+                        && (entry.subjects.is_empty()
+                            || key.subjects.is_empty()
+                            || !entry.subjects.is_disjoint(&key.subjects))
             })
         };
         let any_subject = unchanged
@@ -196,6 +235,10 @@ impl AuditBaseline {
                     .iter()
                     .any(|e| e.id == key.id && e.host == key.host && e.subjects.is_empty())
             })
+            .count();
+        let older_rules = unchanged
+            .iter()
+            .filter(|key| !self.accepts_now(key))
             .count();
         BaselineDiff {
             recorded_at: self.recorded_at,
@@ -208,6 +251,7 @@ impl AuditBaseline {
                 .collect(),
             unchanged: unchanged.len(),
             any_subject,
+            older_rules,
         }
     }
 }
@@ -400,6 +444,73 @@ mod tests {
         let old = AuditBaseline::of(&now);
         let broken = report(&[(DNSSEC_BROKEN, Severity::Critical)], None);
         assert!(!broken.with_baseline(&old).unwrap().passed);
+    }
+
+    /// Regression: upgrading past 0.70 failed a gate whose domain had not
+    /// changed, in two cases that seer could not report: `quarantine; pct=0`
+    /// (then accepted as partial) and a subdomain's registration (then not
+    /// checked). A baseline 0.70 recorded accepts both, says so, and stops
+    /// once recorded again.
+    #[test]
+    fn what_an_older_seer_could_not_report_stays_accepted_until_recorded_again() {
+        let audit = |domain: &str, findings: Vec<Finding>| {
+            let mut output = CheckOutput::default();
+            output.ran("x", Category::Email, findings);
+            AuditReport::assemble(domain.into(), domain.into(), output, None)
+        };
+        let finding = |id: &'static str, severity, host: &str| {
+            Finding::new(id, Category::Email, severity, host, "t")
+        };
+        let older = |report: &AuditReport| AuditBaseline {
+            recorded_by: None,
+            ..AuditBaseline::of(report)
+        };
+
+        let partial = audit(
+            "example.com",
+            vec![finding(DMARC_PARTIAL, Severity::Low, "example.com")],
+        );
+        let none = audit(
+            "example.com",
+            vec![finding(DMARC_NONE, Severity::Medium, "example.com")],
+        );
+        let compared = none.clone().with_baseline(&older(&partial)).unwrap();
+        assert!(compared.passed);
+        let diff = compared.baseline.unwrap();
+        assert_eq!(
+            (diff.new.len(), diff.resolved.len(), diff.older_rules),
+            (0, 0, 1)
+        );
+        assert!(
+            !none
+                .clone()
+                .with_baseline(&AuditBaseline::of(&partial))
+                .unwrap()
+                .passed
+        );
+
+        let host = "www.example.com";
+        let expiring = finding("registration.expiry.soon", Severity::High, "example.com");
+        let before = audit(host, vec![]);
+        let after = audit(host, vec![expiring.clone()]);
+        let compared = after.clone().with_baseline(&older(&before)).unwrap();
+        assert!(compared.passed);
+        assert_eq!(compared.baseline.unwrap().older_rules, 1);
+        assert!(
+            !after
+                .clone()
+                .with_baseline(&AuditBaseline::of(&before))
+                .unwrap()
+                .passed
+        );
+        // The registrable domain itself always had the check.
+        let apex = audit("example.com", vec![expiring]);
+        assert!(
+            !apex
+                .with_baseline(&older(&audit("example.com", vec![])))
+                .unwrap()
+                .passed
+        );
     }
 
     #[test]
