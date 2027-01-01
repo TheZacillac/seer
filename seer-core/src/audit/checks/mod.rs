@@ -502,9 +502,12 @@ mod tests {
         })
         .await;
         // Separate resolvers, so neither cache can hide a second lookup.
+        // A generous timeout: the fixture's 500 ms let a slow Windows runner
+        // time out the first send, and hickory's one re-send counted twice.
+        let resolver = || mock_dns_resolver_default(port).with_timeout(Duration::from_secs(5));
         let mut auditor = Auditor::new();
-        auditor.dns = mock_dns_resolver_default(port);
-        auditor.smtp = crate::smtp::SmtpProber::new().with_dns(mock_dns_resolver_default(port));
+        auditor.dns = resolver();
+        auditor.smtp = crate::smtp::SmtpProber::new().with_dns(resolver());
         let ctx = AuditContext::new(&auditor, "m.test", "m.test");
         let specs = [email::SPEC, smtp::SPEC];
         let out = run_specs(&specs, &ctx, Duration::from_secs(10), Selection::ALL).await;
