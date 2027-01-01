@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2027-01-01
+
 ### Changed
 - **An audit baseline records the seer that wrote it** (`recorded_by`).
   One without it, from 0.70 or earlier, keeps passing on the two findings
@@ -3624,7 +3626,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.70.1...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.71.0...HEAD
+[0.71.0]: https://github.com/TheZacillac/seer/compare/v0.70.1...v0.71.0
 [0.70.1]: https://github.com/TheZacillac/seer/compare/v0.70.0...v0.70.1
 [0.70.0]: https://github.com/TheZacillac/seer/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/TheZacillac/seer/compare/v0.68.0...v0.69.0
