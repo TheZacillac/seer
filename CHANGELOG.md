@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0] - 2027-01-01
+
 ### Added
 - **Opt-in audit checks are easier to find and turn on.**
   `seer audit --list-checks` lists the six opt-in checks with what each
@@ -3642,7 +3644,8 @@ Two notable breaking changes landed in this period:
   The human and markdown formatters group both fields by record type and
   omit the per-type subheader when only one type is present.
 
-[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.71.0...HEAD
+[Unreleased]: https://github.com/TheZacillac/seer/compare/v0.72.0...HEAD
+[0.72.0]: https://github.com/TheZacillac/seer/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/TheZacillac/seer/compare/v0.70.1...v0.71.0
 [0.70.1]: https://github.com/TheZacillac/seer/compare/v0.70.0...v0.70.1
 [0.70.0]: https://github.com/TheZacillac/seer/compare/v0.69.0...v0.70.0
