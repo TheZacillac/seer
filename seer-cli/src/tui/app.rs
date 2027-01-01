@@ -666,7 +666,10 @@ impl App {
             LensKey::History => FetchReq::History,
             LensKey::Subdomains => FetchReq::Subdomains(d),
             LensKey::Headers => FetchReq::Headers(d),
-            LensKey::Audit => FetchReq::Audit(d),
+            LensKey::Audit => FetchReq::Audit {
+                domain: d,
+                opt_ins: o.choice(key, OptId::AuditOptIns)? == 1,
+            },
             LensKey::Takeover => FetchReq::Takeover(d),
             LensKey::Blocklist => FetchReq::Blocklist(d),
             LensKey::Routing => FetchReq::Routing(d),
@@ -2302,7 +2305,7 @@ mod tests {
         assert!(
             actions.iter().any(|a| matches!(
                 a,
-                Action::Fetch { req: FetchReq::Audit(d), .. } if d == "example.com"
+                Action::Fetch { req: FetchReq::Audit { domain: d, .. }, .. } if d == "example.com"
             )),
             "expected Fetch(Audit(example.com)), got {actions:?}",
         );

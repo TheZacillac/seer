@@ -181,6 +181,7 @@ impl MarkdownFormatter {
                     MdCode(r.check),
                     MdSafe(reason)
                 )),
+                CheckStatus::NotApplicable { reason } if reason == crate::audit::OPT_IN => None,
                 CheckStatus::NotApplicable { reason } => {
                     Some(format!("- `{}` — n/a: {}", MdCode(r.check), MdSafe(reason)))
                 }
@@ -189,6 +190,16 @@ impl MarkdownFormatter {
         if !skipped.is_empty() {
             out.extend([String::new(), "### Not run".to_string(), String::new()]);
             out.extend(skipped);
+        }
+        let opt_ins = report.opt_ins_not_run();
+        if !opt_ins.is_empty() {
+            let names: Vec<String> = opt_ins.iter().map(|c| format!("`{}`", MdCode(c))).collect();
+            out.extend([
+                String::new(),
+                format!("**Opt-in checks not run:** {}", names.join(", ")),
+                String::new(),
+                MdSafe(crate::output::AUDIT_OPT_IN_HINT).to_string(),
+            ]);
         }
         out.join("\n")
     }

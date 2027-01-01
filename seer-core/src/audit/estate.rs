@@ -247,7 +247,7 @@ fn host_options(audit: &AuditOptions) -> AuditOptions {
     skip.extend(
         super::checks::CHECKS
             .iter()
-            .filter(|s| s.opt_in)
+            .filter(|s| s.opt_in.is_some())
             .flat_map(|s| s.checks.iter().map(|(c, _)| c.to_string())),
     );
     AuditOptions {
@@ -521,7 +521,7 @@ mod tests {
         let mut options = host_options(&AuditOptions::default());
         let opt_ins: Vec<_> = CHECKS
             .iter()
-            .filter(|s| s.opt_in)
+            .filter(|s| s.opt_in.is_some())
             .flat_map(|s| s.checks.iter().map(move |c| (s, c)))
             .collect();
         assert!(opt_ins.len() > 1);

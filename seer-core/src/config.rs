@@ -130,7 +130,8 @@ pub struct AuditConfig {
     /// list them (`email.blocklist`) or category names (`takeover`).
     pub skip: Vec<String>,
     /// Opt-in checks every audit also runs (check names, e.g.
-    /// `tls.ct-issuers`); `seer audit --with` adds more for one run.
+    /// `tls.ct-issuers`, or `"all"`); `seer audit --with` adds more for one
+    /// run, and `seer audit --list-checks` lists them.
     pub with: Vec<String>,
     /// Whether the audit may ask reputation and routing services about the
     /// domain's addresses (DNS blocklists, Team Cymru, RIPEstat). On by

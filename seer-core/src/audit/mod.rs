@@ -4,8 +4,9 @@
 //! delegation, takeover, registration, plus DKIM, security.txt, the
 //! HTTP→HTTPS upgrade, the HTTPS DNS record, the home page's resources, a
 //! wildcard probe, certificate revocation, DNS blocklists and RPKI validity of the nameservers'
-//! routes) each report in their own shape; opt-in checks (CT issuers) run
-//! only when named in `with`. This module runs them
+//! routes) each report in their own shape; opt-in checks (CT issuers, InternetDB,
+//! the active probes) run only when named in `with` ([`audit_checks`] lists
+//! them). This module runs them
 //! together and normalises their results into [`Finding`]s — one model the
 //! later phases (profiling, estate, impersonator hunting) build on.
 //!
@@ -36,6 +37,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use baseline::{AuditBaseline, BaselineDiff, FindingKey};
+pub use checks::{OPT_IN, WITH_ALL};
 pub use estate::{
     EstateFinding, EstateOptions, EstateReport, ESTATE_DEFAULT_LIMIT, ESTATE_MAX_LIMIT,
 };
@@ -51,6 +53,40 @@ use crate::lookup::SmartLookup;
 use crate::routing::RoutingChecker;
 use crate::ssl::SslChecker;
 use crate::validation::{normalize_domain, normalize_host};
+
+/// One check the audit can run, as `seer audit --list-checks` shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditCheckInfo {
+    /// The name `--only`, `--skip` and `--with` take (`tls.cipher`).
+    pub check: &'static str,
+    pub category: Category,
+    /// It asks an outside service about the domain (`--no-third-party`
+    /// leaves it out).
+    pub third_party: bool,
+    /// It sends the host requests a lookup would not; runs only from the
+    /// seer CLI.
+    pub active: bool,
+    /// What it does, for a check that runs only when `with` names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opt_in: Option<&'static str>,
+}
+
+/// Every check the audit can run, in the order the adapter table holds
+/// them.
+pub fn audit_checks() -> Vec<AuditCheckInfo> {
+    checks::CHECKS
+        .iter()
+        .flat_map(|spec| {
+            spec.checks.iter().map(|&(check, category)| AuditCheckInfo {
+                check,
+                category,
+                third_party: spec.third_party,
+                active: spec.active,
+                opt_in: spec.opt_in,
+            })
+        })
+        .collect()
+}
 
 /// Per-run options.
 #[derive(Debug, Clone, Default)]
@@ -69,8 +105,8 @@ pub struct AuditOptions {
     /// (DNS blocklists, RPKI, revocation, CT), whatever the config
     /// file's `[audit] third_party` says.
     pub no_third_party: bool,
-    /// Also run these opt-in checks (check names), in addition to the
-    /// config file's `[audit] with`.
+    /// Also run these opt-in checks (check names, or [`WITH_ALL`] for
+    /// every one), in addition to the config file's `[audit] with`.
     pub with: Vec<String>,
     /// Let active probes run (checks that send the host unusual requests:
     /// the CORS, exposed-file, port and name-guessing probes) when `with`
@@ -112,6 +148,17 @@ pub struct AuditReport {
 }
 
 impl AuditReport {
+    /// The opt-in checks this run left out because nobody named them.
+    pub fn opt_ins_not_run(&self) -> Vec<&'static str> {
+        self.runs
+            .iter()
+            .filter(
+                |r| matches!(&r.status, CheckStatus::NotApplicable { reason } if reason == OPT_IN),
+            )
+            .map(|r| r.check)
+            .collect()
+    }
+
     /// Number of findings at `severity`.
     pub fn count(&self, severity: Severity) -> usize {
         self.findings

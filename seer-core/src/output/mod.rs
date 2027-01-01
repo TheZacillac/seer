@@ -454,6 +454,10 @@ fn format_duration(duration: SignedDuration) -> String {
 /// The DNSSEC disclosure (M12) that closes every block of DNS answers:
 /// seer's resolver does not validate DNSSEC, and UDP DNS is trivially
 /// spoofable. The human formatters print it as is, Markdown as a quote.
+/// The audit report's footer under the opt-in checks it did not run.
+pub const AUDIT_OPT_IN_HINT: &str =
+    "Add one with --with NAME, or --with all. What each does: seer audit --list-checks";
+
 const DNSSEC_NOTE: &str = "Note: DNS responses are not DNSSEC-validated";
 
 /// A DNSSEC report's verification depth, and the note saying what that

@@ -220,10 +220,11 @@ pub(crate) struct CheckSpec {
     /// log), not the domain's own hosts, its DNS or its registry, so
     /// `third_party = false` can leave it out.
     pub third_party: bool,
-    /// True when the check runs only if a caller names it in `with` (or in
-    /// `only`, by its check name): a slow outside source, or a probe that
-    /// sends requests a passive lookup would not.
-    pub opt_in: bool,
+    /// `Some(what it does)` when the check runs only if a caller names it
+    /// in `with` (or in `only`, by its check name): a slow outside source,
+    /// or a probe that sends requests a passive lookup would not. The text
+    /// is what `seer audit --list-checks` shows beside it.
+    pub opt_in: Option<&'static str>,
     /// True when the check sends the host requests a lookup would not
     /// (unusual headers, guessed paths, TCP connects to other ports, a
     /// burst of guessed names). Such a check is opt-in too, and runs only
@@ -235,8 +236,13 @@ pub(crate) struct CheckSpec {
 /// The reason recorded for a check the caller left out.
 pub(crate) const SKIPPED: &str = "skipped";
 
-/// The reason recorded for an opt-in check nobody asked for.
-pub(crate) const OPT_IN: &str = "opt-in: name it in --with (or [audit] with) to run it";
+/// The `with` entry that turns on every opt-in check (active probes still
+/// only where they are allowed).
+pub const WITH_ALL: &str = "all";
+
+/// The reason recorded for an opt-in check nobody asked for (its
+/// `CheckRun` status in JSON, a stable string).
+pub const OPT_IN: &str = "opt-in: name it in --with (or [audit] with) to run it";
 
 /// The reason recorded for a third-party check when third-party checks are off.
 pub(crate) const THIRD_PARTY_OFF: &str = "third-party checks are off";
@@ -272,8 +278,8 @@ impl Selection<'_> {
     pub(crate) fn includes(&self, spec: &CheckSpec, check: &str, category: Category) -> bool {
         let named = |names: &[String]| names.iter().any(|n| n == check || n == category.as_str());
         let asked = |names: &[String]| names.iter().any(|n| n == check);
-        let chosen = if spec.opt_in {
-            asked(self.with) || asked(self.only)
+        let chosen = if spec.opt_in.is_some() {
+            asked(self.with) || asked(self.only) || self.with.iter().any(|n| n == WITH_ALL)
         } else {
             self.only.is_empty() || named(self.only)
         };
@@ -290,12 +296,13 @@ impl Selection<'_> {
                 .any(|(check, _)| *check == name)
         };
         let known = |name: &str| check(name) || Category::ALL.iter().any(|c| c.as_str() == name);
-        if let Some(category) = self.with.iter().find(|n| !check(n) && known(n)) {
+        let with = self.with.iter().filter(|n| *n != WITH_ALL);
+        if let Some(category) = with.clone().find(|n| !check(n) && known(n)) {
             return Err(SeerError::InvalidInput(format!(
-                "\"{category}\" is a category; --with (and [audit] with) takes check names (opt-in checks: {})",
+                "\"{category}\" is a category; --with (and [audit] with) takes check names or \"{WITH_ALL}\" (opt-in checks: {})",
                 specs
                     .iter()
-                    .filter(|s| s.opt_in)
+                    .filter(|s| s.opt_in.is_some())
                     .flat_map(|s| s.checks.iter().map(|(c, _)| *c))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -305,7 +312,7 @@ impl Selection<'_> {
             .only
             .iter()
             .chain(self.skip)
-            .chain(self.with)
+            .chain(with)
             .find(|n| !known(n))
         {
             None => Ok(()),
@@ -412,7 +419,7 @@ pub(crate) async fn run_specs(
                 SKIPPED
             } else if spec.third_party && !selection.third_party {
                 THIRD_PARTY_OFF
-            } else if spec.opt_in {
+            } else if spec.opt_in.is_some() {
                 OPT_IN
             } else {
                 SKIPPED
@@ -472,14 +479,14 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: false,
-            opt_in: false,
+            opt_in: None,
             active: false,
         },
         CheckSpec {
             checks: &[("slow.a", Category::Web), ("slow.b", Category::Web)],
             run: never,
             third_party: false,
-            opt_in: false,
+            opt_in: None,
             active: false,
         },
     ];
@@ -553,14 +560,14 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: true,
-            opt_in: false,
+            opt_in: None,
             active: false,
         },
         CheckSpec {
             checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
             run: finds,
             third_party: false,
-            opt_in: false,
+            opt_in: None,
             active: false,
         },
         // Would hang: proves a spec with nothing selected never runs.
@@ -568,7 +575,7 @@ mod tests {
             checks: &[("slow.a", Category::Web)],
             run: never,
             third_party: false,
-            opt_in: false,
+            opt_in: None,
             active: false,
         },
     ];
@@ -645,14 +652,14 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: false,
-            opt_in: true,
+            opt_in: Some("test opt-in"),
             active: false,
         },
         CheckSpec {
             checks: &[("pair.a", Category::Tls), ("pair.b", Category::Tls)],
             run: finds,
             third_party: false,
-            opt_in: false,
+            opt_in: None,
             active: false,
         },
     ];
@@ -688,7 +695,7 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: false,
-            opt_in: true,
+            opt_in: Some("test opt-in"),
             active: true,
         }];
         // Named, but active probes are off here (a server): it says so.
@@ -748,6 +755,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn with_all_runs_every_opt_in_check_and_skip_still_wins() {
+        let out = select_with(&[], &[], &[WITH_ALL]).await;
+        assert_eq!(statuses(&out)[0], ("fast", true));
+        let out = select_with(&[], &["fast"], &[WITH_ALL]).await;
+        assert_eq!(statuses(&out)[0], ("fast", false));
+        // `all` is a `with` word only, and validates there.
+        let with = [WITH_ALL.to_string()];
+        let selection = Selection {
+            with: &with,
+            ..Selection::ALL
+        };
+        assert!(selection.validate(CHECKS).is_ok());
+        let selection = Selection {
+            only: &with,
+            ..Selection::ALL
+        };
+        assert!(selection.validate(CHECKS).is_err());
+    }
+
+    #[test]
+    fn every_opt_in_check_says_what_it_does() {
+        for spec in CHECKS.iter().filter(|s| s.opt_in.is_some()) {
+            assert!(
+                spec.opt_in.is_some_and(|about| !about.is_empty()),
+                "{:?}",
+                spec.checks
+            );
+        }
+        let names: Vec<_> = crate::audit::audit_checks()
+            .into_iter()
+            .filter(|c| c.opt_in.is_some())
+            .map(|c| c.check)
+            .collect();
+        assert!(names.contains(&"web.exposure") && names.contains(&"dns.guess"));
+    }
+
     #[test]
     fn an_unknown_selector_is_an_error_naming_the_known_ones() {
         let bad = ["tls.cypher".to_string()];
@@ -799,7 +843,7 @@ mod tests {
             checks: &[("fast", Category::Dns)],
             run: instant,
             third_party: true,
-            opt_in: true,
+            opt_in: Some("test opt-in"),
             active: false,
         }];
         let auditor = Auditor::new();

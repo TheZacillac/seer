@@ -36,7 +36,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, W)],
     run,
     third_party: true,
-    opt_in: true,
+    opt_in: Some("Ports and CVEs Shodan InternetDB has on file for the host's addresses (free for non-commercial use only)"),
     active: false,
 };
 

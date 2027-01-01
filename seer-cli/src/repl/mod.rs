@@ -347,6 +347,11 @@ impl Repl {
             "watch" => self.execute_watch(args).await,
             "history" => self.execute_history(args).await,
             "logs" => self.execute_logs(args).await,
+            "audit" if args == ["--list-checks"] => {
+                let listing = crate::manage::audit_checks();
+                println!("{}", listing.render(self.context.output_format));
+                CommandResult::Continue
+            }
             "set" => self.execute_set(args),
             "copy" => self.execute_copy(args),
             "clear" => {

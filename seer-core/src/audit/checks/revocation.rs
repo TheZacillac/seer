@@ -20,7 +20,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, T)],
     run,
     third_party: true,
-    opt_in: false,
+    opt_in: None,
     active: false,
 };
 

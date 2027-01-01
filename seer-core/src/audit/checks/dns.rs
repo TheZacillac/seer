@@ -41,14 +41,14 @@ pub(crate) const DNSSEC: CheckSpec = CheckSpec {
     checks: &[(DNSSEC_CHECK, D)],
     run: run_dnssec,
     third_party: false,
-    opt_in: false,
+    opt_in: None,
     active: false,
 };
 pub(crate) const DELEGATION: CheckSpec = CheckSpec {
     checks: &[(DELEGATION_CHECK, D)],
     run: run_delegation,
     third_party: false,
-    opt_in: false,
+    opt_in: None,
     active: false,
 };
 
@@ -56,7 +56,7 @@ pub(crate) const WILDCARD: CheckSpec = CheckSpec {
     checks: &[(WILDCARD_CHECK, D)],
     run: run_wildcard,
     third_party: false,
-    opt_in: false,
+    opt_in: None,
     active: false,
 };
 
