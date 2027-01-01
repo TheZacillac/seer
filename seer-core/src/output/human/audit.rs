@@ -247,6 +247,7 @@ impl HumanFormatter {
                 CheckStatus::Incomplete { reason } => {
                     Some((r.check, "incomplete", reason.as_str()))
                 }
+                CheckStatus::NotApplicable { reason } if reason == crate::audit::OPT_IN => None,
                 CheckStatus::NotApplicable { reason } => Some((r.check, "n/a", reason.as_str())),
             })
             .collect();
@@ -261,6 +262,16 @@ impl HumanFormatter {
                     self.dim(&sanitize_line(reason))
                 ));
             }
+        }
+        let opt_ins = report.opt_ins_not_run();
+        if !opt_ins.is_empty() {
+            out.push(String::new());
+            out.push(format!(
+                "{} {}",
+                self.label("Opt-in checks not run:"),
+                opt_ins.join(", ")
+            ));
+            out.push(format!("  {}", self.dim(crate::output::AUDIT_OPT_IN_HINT)));
         }
         out.join("\n")
     }

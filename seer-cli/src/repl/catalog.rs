@@ -139,7 +139,7 @@ pub const SECTIONS: &[Section] = &[
             ),
             cmd(
                 "audit",
-                "<domain>",
+                "<domain> [--with <check>,...] | --list-checks",
                 "Graded security audit (email, web, TLS, DNS, takeover, registration)",
             ),
             cmd(
@@ -358,6 +358,10 @@ pub const TIPS: &[(&str, &str)] = &[
     (
         "audit <domain>",
         "grades email, web, TLS and DNS from A+ to F",
+    ),
+    (
+        "audit --list-checks",
+        "lists the opt-in checks and how to turn them on",
     ),
     (
         "posture <domain>",

@@ -11,6 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Opt-in audit checks are easier to find and turn on.**
+  `seer audit --list-checks` lists the six opt-in checks with what each
+  does and how to turn it on, then every other check by category (the names
+  `--only` and `--skip` take; `--format json` gives the list as data).
+  `--with all` (and `with = ["all"]` under `[audit]`) turns on every opt-in
+  check at once; `--skip` still wins. The REPL's `audit` now takes
+  `--with` and `--list-checks` too, and the TUI's audit lens has an
+  "Opt-in checks" option (off / all). Nothing runs by default that did not
+  before.
+
+### Changed
+- **The audit report groups the opt-in checks it did not run** on one
+  "Opt-in checks not run" line with how to turn them on, instead of one
+  "n/a" line each under "Not run". The JSON `runs` list is unchanged.
+
 ## [0.71.0] - 2027-01-01
 
 ### Changed

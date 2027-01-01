@@ -38,3 +38,6 @@ expression: human ().format_audit (& fixture_audit())
 [1;96mNot run:[0m
   dns.dnssec — incomplete: [90mDNS resolution failed[0m
   web.upgrade — n/a: [90mnothing listens on port 80[0m
+
+[1;96mOpt-in checks not run:[0m web.exposure, dns.guess
+  [90mAdd one with --with NAME, or --with all. What each does: seer audit --list-checks[0m

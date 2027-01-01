@@ -23,7 +23,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, T)],
     run,
     third_party: true,
-    opt_in: true,
+    opt_in: Some("Certificates crt.sh logged in the last 30 days from a CA the CAA record does not allow (slow on large domains)"),
     active: false,
 };
 

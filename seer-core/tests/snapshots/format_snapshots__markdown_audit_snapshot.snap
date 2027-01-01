@@ -37,3 +37,7 @@ expression: markdown ().format_audit (& fixture_audit())
 
 - `dns.dnssec` — incomplete: DNS resolution failed
 - `web.upgrade` — n/a: nothing listens on port 80
+
+**Opt-in checks not run:** `web.exposure`, `dns.guess`
+
+Add one with --with NAME, or --with all. What each does: seer audit --list-checks

@@ -20,7 +20,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CHECK, Category::Registration)],
     run,
     third_party: false,
-    opt_in: false,
+    opt_in: None,
     active: false,
 };
 

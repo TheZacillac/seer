@@ -262,7 +262,9 @@ static LENSES: &[Lens] = &[
         .filter()
         .heavy(),
     lens(LensKey::Headers, "HTTP Headers", "⇅", "SECURITY"),
-    lens(LensKey::Audit, "Audit", "◉", "SECURITY").heavy(),
+    lens(LensKey::Audit, "Audit", "◉", "SECURITY")
+        .heavy()
+        .options(options::AUDIT),
     lens(LensKey::Takeover, "Takeover", "⚑", "SECURITY")
         .filter()
         .heavy(),

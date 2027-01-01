@@ -28,6 +28,7 @@ pub enum OptId {
     BulkSource,
     BulkDomains,
     BulkFile,
+    AuditOptIns,
 }
 
 /// How a field is edited and what it defaults to.
@@ -204,6 +205,16 @@ pub const DIFF: &[OptSpec] = &[opt(
     "Compare with",
     OptKind::Text {
         placeholder: "second domain",
+    },
+)];
+/// Off by default; `all` adds every opt-in check (`--with all`), active
+/// probes included: see `seer audit --list-checks`.
+pub const AUDIT: &[OptSpec] = &[opt(
+    OptId::AuditOptIns,
+    "Opt-in checks",
+    OptKind::Choice {
+        labels: &["off", "all"],
+        default: 0,
     },
 )];
 pub const BULK: &[OptSpec] = &[

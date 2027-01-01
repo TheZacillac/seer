@@ -373,6 +373,64 @@ pub fn config_init() -> Result<Listing, String> {
     ))
 }
 
+/// `seer audit --list-checks` / REPL `audit --list-checks`: every check,
+/// the opt-in ones first with what each does and how to turn it on.
+pub fn audit_checks() -> Listing {
+    use seer_core::audit::{audit_checks, Category, WITH_ALL};
+    let checks = audit_checks();
+    let width = checks.iter().map(|c| c.check.len()).max().unwrap_or(0);
+    let mut out = vec!["Opt-in checks (off unless you name them):"
+        .lavender()
+        .to_string()];
+    for c in checks.iter().filter(|c| c.opt_in.is_some()) {
+        let kind = if c.active { "active" } else { "third-party" };
+        out.push(format!(
+            "  {}  {:11}  {}",
+            format!("{:width$}", c.check).sky(),
+            kind,
+            c.opt_in.unwrap_or_default(),
+        ));
+    }
+    out.push(String::new());
+    out.push(
+        "Other checks (always run; names for --only and --skip):"
+            .lavender()
+            .to_string(),
+    );
+    for category in Category::ALL {
+        let names: Vec<String> = checks
+            .iter()
+            .filter(|c| c.opt_in.is_none() && c.category == category)
+            .map(|c| {
+                if c.third_party {
+                    format!("{} (third-party)", c.check)
+                } else {
+                    c.check.to_string()
+                }
+            })
+            .collect();
+        if !names.is_empty() {
+            out.push(format!(
+                "  {}: {}",
+                category.as_str().sky(),
+                names.join(", ")
+            ));
+        }
+    }
+    out.extend([
+        String::new(),
+        "Run one:        seer audit example.com --with web.exposure".to_string(),
+        format!("Run them all:   seer audit example.com --with {WITH_ALL}"),
+        "Always run one: add  with = [\"web.exposure\"]  under [audit] in ~/.seer/config.toml"
+            .to_string(),
+        String::new(),
+        "Active checks send the host requests a lookup would not and run only from the seer CLI:"
+            .to_string(),
+        "run them only against domains you are allowed to test.".to_string(),
+    ]);
+    Listing::new(out.join("\n"), &checks)
+}
+
 /// `seer logs` / REPL `logs`: what to do with the local log file.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
 pub enum LogsAction {

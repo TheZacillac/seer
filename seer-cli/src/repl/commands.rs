@@ -199,18 +199,22 @@ pub fn parse_query(command: &str, parts: &[&str]) -> Result<Query, String> {
         }
         "posture" => Query::Posture(arg()?),
         "headers" => Query::Headers(arg()?),
-        "audit" => Query::Audit {
-            domain: arg()?,
-            // Same user as `seer audit`, so the same active probes may run.
-            options: seer_core::AuditOptions {
-                allow_active: true,
-                ..Default::default()
-            },
-            baseline: None,
-            record: false,
-            sarif: None,
-            junit: None,
-        },
+        "audit" => {
+            let (domain, with) = parse_audit_args(args)?;
+            Query::Audit {
+                domain,
+                // Same user as `seer audit`, so the same active probes may run.
+                options: seer_core::AuditOptions {
+                    with,
+                    allow_active: true,
+                    ..Default::default()
+                },
+                baseline: None,
+                record: false,
+                sarif: None,
+                junit: None,
+            }
+        }
         "takeover" => {
             let TakeoverArgs { domain, hosts } = parse_takeover_args(args)?;
             Query::Takeover { domain, hosts }
@@ -272,6 +276,27 @@ fn reject_unknown_flag(token: &str, usage: &str) -> Result<(), String> {
 fn reject_flags(args: &[&str], usage: &str) -> Result<(), String> {
     args.iter()
         .try_for_each(|arg| reject_unknown_flag(arg, usage))
+}
+
+/// `audit <domain> [--with <check>,...]`: the domain and the opt-in checks
+/// to add (`--with` repeatable, comma-separated like the CLI's).
+fn parse_audit_args(args: &[&str]) -> Result<(String, Vec<String>), String> {
+    let usage = catalog::usage("audit");
+    let mut domain = None;
+    let mut with = Vec::new();
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "--with" => {
+                let names = args.next().ok_or_else(|| usage.clone())?;
+                with.extend(names.split(',').filter(|n| !n.is_empty()).map(String::from));
+            }
+            _ if arg.starts_with('-') => return Err(unexpected(arg, &usage)),
+            _ if domain.is_none() => domain = Some(arg.to_string()),
+            _ => return Err(unexpected(arg, &usage)),
+        }
+    }
+    Ok((domain.ok_or(usage)?, with))
 }
 
 fn unexpected(extra: &str, usage: &str) -> String {
@@ -843,6 +868,23 @@ mod tests {
             parse_query("audit", &["audit", "example.com"]),
             Ok(Query::Audit { ref options, .. }) if options.allow_active
         ));
+    }
+
+    #[test]
+    fn repl_audit_takes_opt_in_checks() {
+        assert!(matches!(
+            parse_query("audit", &["audit", "example.com", "--with", "web.exposure,dns.guess", "--with", "all"]),
+            Ok(Query::Audit { ref options, .. })
+                if options.with == ["web.exposure", "dns.guess", "all"]
+        ));
+        for bad in [
+            &["audit", "example.com", "--with"][..],
+            &["audit", "example.com", "--only", "tls"],
+            &["audit", "a.com", "b.com"],
+            &["audit", "--with", "all"],
+        ] {
+            assert!(parse_query("audit", bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

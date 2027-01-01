@@ -106,7 +106,11 @@ pub enum FetchReq {
     History,
     Subdomains(String),
     Headers(String),
-    Audit(String),
+    /// `opt_ins`: also run every opt-in check (`--with all`).
+    Audit {
+        domain: String,
+        opt_ins: bool,
+    },
     Takeover(String),
     Blocklist(String),
     Routing(String),
@@ -134,7 +138,7 @@ impl FetchReq {
             FetchReq::History => LensKey::History,
             FetchReq::Subdomains(_) => LensKey::Subdomains,
             FetchReq::Headers(_) => LensKey::Headers,
-            FetchReq::Audit(_) => LensKey::Audit,
+            FetchReq::Audit { .. } => LensKey::Audit,
             FetchReq::Takeover(_) => LensKey::Takeover,
             FetchReq::Blocklist(_) => LensKey::Blocklist,
             FetchReq::Routing(_) => LensKey::Routing,
@@ -157,14 +161,14 @@ impl FetchReq {
             | FetchReq::Tld(d)
             | FetchReq::Subdomains(d)
             | FetchReq::Headers(d)
-            | FetchReq::Audit(d)
             | FetchReq::Takeover(d)
             | FetchReq::Blocklist(d)
             | FetchReq::Routing(d) => d.clone(),
             FetchReq::RdapAsn(n) => format!("AS{n}"),
             FetchReq::Dns { domain, .. }
             | FetchReq::Compare { domain, .. }
-            | FetchReq::Trace { domain, .. } => domain.clone(),
+            | FetchReq::Trace { domain, .. }
+            | FetchReq::Audit { domain, .. } => domain.clone(),
             FetchReq::Diff { a, b } => format!("{a} ⇄ {b}"),
             FetchReq::Watch => "watchlist".to_string(),
             FetchReq::History => "history".to_string(),
@@ -332,8 +336,22 @@ mod tests {
         assert_eq!(trace.target(), "x");
         assert_eq!(FetchReq::Tld(".com".into()).lens_key(), "tld");
         assert_eq!(FetchReq::Headers("x".into()).lens_key(), "headers");
-        assert_eq!(FetchReq::Audit("x".into()).lens_key(), "audit");
-        assert_eq!(FetchReq::Audit("x".into()).target(), "x");
+        assert_eq!(
+            FetchReq::Audit {
+                domain: "x".into(),
+                opt_ins: false,
+            }
+            .lens_key(),
+            "audit"
+        );
+        assert_eq!(
+            FetchReq::Audit {
+                domain: "x".into(),
+                opt_ins: false,
+            }
+            .target(),
+            "x"
+        );
         assert_eq!(FetchReq::Takeover("x".into()).lens_key(), "takeover");
         assert_eq!(FetchReq::Blocklist("x".into()).lens_key(), "blocklist");
         assert_eq!(FetchReq::Routing("x".into()).lens_key(), "routing");

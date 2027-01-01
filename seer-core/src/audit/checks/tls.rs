@@ -22,7 +22,7 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
     checks: &[(CERT, T), (PROTOCOL, T), (CIPHER, T), (CAA, T)],
     run,
     third_party: false,
-    opt_in: false,
+    opt_in: None,
     active: false,
 };
 

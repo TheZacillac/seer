@@ -400,7 +400,9 @@ seer audit example.com --sarif audit.sarif              # Also write SARIF 2.1.0
 seer audit example.com --junit audit.xml                # Also write JUnit XML (CI test reports)
 seer audit example.com --only email,tls                 # Run only these categories or checks
 seer audit example.com --skip takeover --no-third-party # Leave checks out
+seer audit --list-checks                                # What each opt-in check does
 seer audit example.com --with tls.ct-issuers            # Also run an opt-in check
+seer audit example.com --with all                       # Every opt-in check
 seer audit example.com --with web.cors,web.ports         # Active probes (CLI only)
 seer audit example.com --estate                         # The domain and every live subdomain
 seer --format json audit example.com      # Machine-readable report
@@ -434,16 +436,38 @@ out is reported as not applicable (`skipped`) and does not count against
 the grade. `--no-third-party` leaves out the checks that ask outside
 services about the domain's addresses (DNS blocklists, Team Cymru,
 RIPEstat, the CA's OCSP responder or CRL for `tls.revocation`, and crt.sh
-for `tls.ct-issuers`). Opt-in checks run only when
-`--with` (or `--only`) names them; otherwise they are reported as not
-applicable (`opt-in`). All of these can be made permanent:
+for `tls.ct-issuers`). All of these can be made permanent:
 
 ```toml
 [audit]
 skip = ["takeover"]      # checks or categories every audit leaves out
-with = ["tls.ct-issuers"] # opt-in checks every audit runs
+with = ["tls.ct-issuers"] # opt-in checks every audit runs ("all" for every one)
 third_party = false      # never ask reputation or routing services
 ```
+
+#### Opt-in checks
+
+Six checks are off until you name them, because they are slow, ask a
+service with usage terms, or send the host requests a lookup would not.
+`seer audit --list-checks` lists them with what each does.
+
+| Check | Kind | What it does |
+|-------|------|--------------|
+| `web.exposure` | third-party | Ports and CVEs Shodan InternetDB has on file for the host (free for non-commercial use only) |
+| `tls.ct-issuers` | third-party | Certificates crt.sh logged in the last 30 days from a CA the CAA record does not allow (slow on large domains) |
+| `web.cors` | active | One GET with a made-up `Origin` |
+| `web.exposed-files` | active | Asks for `/.git/HEAD`, `/.env`, `/server-status` and similar |
+| `web.ports` | active | TCP connects (nothing sent) to risky ports |
+| `dns.guess` | active | Looks up common internal names (`dev`, `staging`, `vpn`…) |
+
+Turn them on for one run with `--with NAME` (comma-separated or repeated)
+or `--with all`, or for every run with `with = [...]` under `[audit]`. In
+the REPL: `audit example.com --with all`; in the TUI: the audit lens's
+"Opt-in checks" option. A report lists the ones it did not run on one
+"Opt-in checks not run" line (in JSON, each is in `runs` as not applicable
+with the reason `opt-in`). `--skip` still wins over `--with`, and an
+estate audit never runs them on subdomains. Active checks run only from
+the `seer` CLI: run them only against domains you are allowed to test.
 
 Beyond the per-category checks, the audit also looks at what the domain
 depends on and what its mail hosts answer:

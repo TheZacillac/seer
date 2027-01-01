@@ -47,20 +47,40 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Name lookups in flight at once.
 const GUESS_CONCURRENCY: usize = 8;
 
-const fn active(checks: &'static [(&'static str, Category)], run: super::Runner) -> CheckSpec {
+const fn active(
+    checks: &'static [(&'static str, Category)],
+    run: super::Runner,
+    about: &'static str,
+) -> CheckSpec {
     CheckSpec {
         checks,
         run,
         third_party: false,
-        opt_in: true,
+        opt_in: Some(about),
         active: true,
     }
 }
 
-pub(crate) const CORS: CheckSpec = active(&[(CORS_CHECK, W)], run_cors);
-pub(crate) const FILES: CheckSpec = active(&[(FILES_CHECK, W)], run_files);
-pub(crate) const PORTS: CheckSpec = active(&[(PORTS_CHECK, W)], run_ports);
-pub(crate) const GUESS: CheckSpec = active(&[(GUESS_CHECK, D)], run_guess);
+pub(crate) const CORS: CheckSpec = active(
+    &[(CORS_CHECK, W)],
+    run_cors,
+    "One GET with a made-up Origin, to see whether CORS trusts any site",
+);
+pub(crate) const FILES: CheckSpec = active(
+    &[(FILES_CHECK, W)],
+    run_files,
+    "Asks for /.git/HEAD, /.git/config, /.env, /server-status and /.DS_Store",
+);
+pub(crate) const PORTS: CheckSpec = active(
+    &[(PORTS_CHECK, W)],
+    run_ports,
+    "TCP connects (nothing sent) to risky ports: remote desktop, databases, admin panels",
+);
+pub(crate) const GUESS: CheckSpec = active(
+    &[(GUESS_CHECK, D)],
+    run_guess,
+    "Looks up common internal names under the domain (dev, staging, admin, vpn...)",
+);
 
 #[cfg(test)]
 pub(crate) const IDS: &[&str] = &[
@@ -448,7 +468,7 @@ mod tests {
     #[test]
     fn every_spec_is_an_active_opt_in() {
         for spec in [CORS, FILES, PORTS, GUESS] {
-            assert!(spec.opt_in && spec.active && !spec.third_party);
+            assert!(spec.opt_in.is_some() && spec.active && !spec.third_party);
         }
         let names: Vec<&str> = [CORS, FILES, PORTS, GUESS]
             .iter()

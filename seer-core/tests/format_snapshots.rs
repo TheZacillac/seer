@@ -2120,6 +2120,20 @@ fn fixture_audit() -> AuditReport {
                 },
             },
             CheckRun {
+                check: "web.exposure",
+                category: Category::Web,
+                status: CheckStatus::NotApplicable {
+                    reason: seer_core::audit::OPT_IN.into(),
+                },
+            },
+            CheckRun {
+                check: "dns.guess",
+                category: Category::Dns,
+                status: CheckStatus::NotApplicable {
+                    reason: seer_core::audit::OPT_IN.into(),
+                },
+            },
+            CheckRun {
                 check: "registration",
                 category: Category::Registration,
                 status: CheckStatus::Ran,

@@ -100,14 +100,19 @@ fn to_query(req: FetchReq) -> Result<Query, Store> {
             record: false,
         },
         FetchReq::Headers(d) => Query::Headers(d),
-        FetchReq::Audit(d) => Query::Audit {
+        FetchReq::Audit { domain, opt_ins } => Query::Audit {
             baseline: None,
             record: false,
             sarif: None,
             junit: None,
-            domain: d,
+            domain,
             // Same user as `seer audit`, so the same active probes may run.
             options: seer_core::AuditOptions {
+                with: if opt_ins {
+                    vec![seer_core::audit::WITH_ALL.to_string()]
+                } else {
+                    Vec::new()
+                },
                 allow_active: true,
                 ..Default::default()
             },
@@ -184,7 +189,10 @@ mod tests {
         ));
         // Like `seer audit`: the active probes `[audit] with` names may run.
         assert!(matches!(
-            to_query(FetchReq::Audit("example.com".into())),
+            to_query(FetchReq::Audit {
+                domain: "example.com".into(),
+                opt_ins: false,
+            }),
             Ok(Query::Audit { ref options, .. }) if options.allow_active
         ));
         assert!(matches!(to_query(FetchReq::Watch), Err(Store::Watch)));

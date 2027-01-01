@@ -448,7 +448,12 @@ enum Commands {
     /// no longer fail it and any new finding above Info does.
     Audit {
         /// Domain to audit
-        domain: String,
+        #[arg(required_unless_present = "list_checks")]
+        domain: Option<String>,
+        /// List every check: the opt-in ones with what each does and how to
+        /// turn it on, then the rest by category
+        #[arg(long, exclusive = true)]
+        list_checks: bool,
         /// Exit 1 when the overall grade is below this (A+, A, A-, B+ … D-, F)
         #[arg(long, value_name = "GRADE")]
         fail_under: Option<seer_core::grade::Letter>,
@@ -475,8 +480,9 @@ enum Commands {
         no_third_party: bool,
         /// Also run these opt-in checks (tls.ct-issuers, web.exposure, and the
         /// active probes web.cors, web.exposed-files, web.ports, dns.guess),
-        /// comma-separated or
-        /// repeated, in addition to `with` under `[audit]` in the config file
+        /// or `all` for every one; comma-separated or repeated, in addition
+        /// to `with` under `[audit]` in the config file. What each does:
+        /// --list-checks
         #[arg(long = "with", value_name = "CHECK", value_delimiter = ',')]
         with_checks: Vec<String>,
         /// Also write the report as SARIF 2.1.0 to this file (for code
@@ -933,6 +939,12 @@ async fn execute_command(
         Commands::Posture { domain } => Query::Posture(domain),
         Commands::Headers { domain } => Query::Headers(domain),
         Commands::Audit {
+            list_checks: true, ..
+        } => {
+            output.show_listing(&manage::audit_checks());
+            return Ok(0);
+        }
+        Commands::Audit {
             domain,
             fail_under,
             baseline,
@@ -945,7 +957,10 @@ async fn execute_command(
             junit,
             estate,
             estate_limit,
+            list_checks: false,
         } => {
+            // clap requires a domain unless --list-checks is given.
+            let domain = domain.unwrap_or_default();
             let options = seer_core::AuditOptions {
                 fail_under,
                 only,
@@ -1611,6 +1626,30 @@ mod feature_suite_cli_tests {
     }
 
     #[test]
+    fn audit_list_checks_needs_no_domain_and_takes_nothing_else() {
+        let cli = Cli::try_parse_from(["seer", "audit", "--list-checks"]).expect("parses");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Audit {
+                list_checks: true,
+                domain: None,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["seer", "audit", "example.com", "--list-checks"]).is_err());
+        let listing = crate::manage::audit_checks();
+        let opt_ins = listing
+            .data
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter(|c| c.get("opt_in").is_some())
+            .count();
+        assert_eq!(opt_ins, 6, "{}", listing.text);
+        assert!(listing.text.contains("--with all"));
+    }
+
+    #[test]
     fn audit_requires_a_domain_and_parses_the_gate() {
         use seer_core::grade::Letter;
         assert!(Cli::try_parse_from(["seer", "audit"]).is_err());
@@ -1622,7 +1661,7 @@ mod feature_suite_cli_tests {
         else {
             panic!("expected Audit command");
         };
-        assert_eq!(domain, "example.com");
+        assert_eq!(domain.as_deref(), Some("example.com"));
         assert_eq!(fail_under, Some(Letter::APlus));
         assert!(
             Cli::try_parse_from(["seer", "audit", "example.com", "--fail-under", "Z"]).is_err()
