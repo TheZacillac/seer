@@ -38,12 +38,15 @@ pub async fn subdomains(
         // A different answer shape, so a different cache entry.
         call.respond(
             &[&name, "resolved"],
-            core.subdomains_resolved(&domain, concurrency),
+            core.subdomains_resolved(&domain, concurrency, call.ct_deadline()),
         )
         .await
     } else {
-        call.respond(&[&name, "names"], core.subdomains(&domain))
-            .await
+        call.respond(
+            &[&name, "names"],
+            core.subdomains(&domain, call.ct_deadline()),
+        )
+        .await
     }
 }
 
@@ -222,8 +225,13 @@ pub async fn takeover(
     let name = normalize_domain(&domain)?;
     // `concurrency` is not part of the key: it changes how fast the answer
     // arrives, not the answer.
-    call.respond(&[&name], call.state.core.takeover(&domain, concurrency))
-        .await
+    call.respond(
+        &[&name],
+        call.state
+            .core
+            .takeover(&domain, concurrency, call.ct_deadline()),
+    )
+    .await
 }
 
 /// `GET /confusables/{domain}`: registered look-alike domains.

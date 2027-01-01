@@ -336,6 +336,16 @@ mod tests {
         .await
     }
 
+    /// Answers how long was left of the CT deadline when the work started.
+    async fn ct_left(call: Call) -> Result<Response, ApiError> {
+        let by = call.ct_deadline();
+        call.respond_fresh(async move {
+            let left = by.saturating_duration_since(Instant::now());
+            Ok::<_, SeerError>(json!({ "left_ms": left.as_millis() as u64 }))
+        })
+        .await
+    }
+
     async fn fresh(call: Call) -> Result<Response, ApiError> {
         static RUNS: AtomicUsize = AtomicUsize::new(0);
         call.respond_fresh(async {
@@ -397,6 +407,7 @@ mod tests {
             Route::public("/heavy/{name}", CostClass::Heavy, routing::get(echo)),
             Route::public("/count/{name}", CostClass::Light, routing::get(count)),
             Route::public("/fresh", CostClass::Light, routing::get(fresh)),
+            Route::keyed("/ct-left", CostClass::Light, routing::get(ct_left)),
             Route::public("/flaky/{name}", CostClass::Light, routing::get(flaky)),
             Route::public("/hang", CostClass::Light, routing::get(hang)),
             Route::keyed("/heavy-count/{name}", CostClass::Heavy, routing::get(count)),
@@ -1086,6 +1097,37 @@ mod tests {
         // 250 ms queued, then the full 400 ms: the wait was not charged
         // to the audit. (Charged, it would end at 400 ms.)
         assert!(started.elapsed() >= Duration::from_millis(600));
+    }
+
+    /// Regression: the CT read's budget started after the wait for a slot,
+    /// so a request that queued could pass the route's deadline before
+    /// Cert Spotter was asked. It now counts from the request's arrival.
+    #[tokio::test]
+    async fn the_ct_deadline_counts_the_wait_for_a_slot() {
+        let (app, state) = app_and_state(|s| {
+            s.request_timeout = Duration::from_millis(900);
+            s.max_in_flight = 2;
+        });
+        let a = state
+            .permits
+            .acquire(Caller::Keyed, CostClass::Light)
+            .await
+            .unwrap();
+        let _b = state
+            .permits
+            .acquire(Caller::Keyed, CostClass::Light)
+            .await
+            .unwrap();
+        let request = get_with_key(&app, "/ct-left", KEY);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(a);
+        };
+        let (reply, ()) = tokio::join!(request, release);
+        assert_eq!(reply.status, StatusCode::OK);
+        // Two-thirds of 900 ms is 600; 300 of them went to the wait.
+        let left = reply.json["left_ms"].as_u64().unwrap();
+        assert!(left <= 300, "{left} ms left");
     }
 
     #[tokio::test]

@@ -25,13 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nameserver is still asked as one pool.
 - **seer-server's `/subdomains` and `/takeover` fail over from a slow
   crt.sh.** crt.sh could use the whole request deadline, so the route
-  returned 504 without asking Cert Spotter. The CT read now gets
-  two-thirds of `request_timeout_secs`, crt.sh two-thirds of that and
-  Cert Spotter the rest (`SubdomainEnumerator::with_overall_budget`). At
-  the default 30 s that is about 13 s for crt.sh, so a crt.sh answer
-  slower than that is now dropped for Cert Spotter's. The budget starts
-  when the lookup does, after any wait for a slot. The CLI keeps its
-  per-source budgets.
+  returned 504 without asking Cert Spotter. The CT read now ends by
+  two-thirds of `request_timeout_secs`, counted from the request's arrival
+  so a wait for a slot comes out of it too. crt.sh may use all of that;
+  once a third has gone without its answer, Cert Spotter is asked
+  alongside, and its answer is used only if crt.sh has none by the end
+  (`SubdomainEnumerator::enumerate_by`). The CLI keeps its per-source
+  budgets.
 
 ## [0.72.0] - 2027-01-01
 

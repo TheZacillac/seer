@@ -1038,9 +1038,11 @@ subdomains, takeover, confusables) also share a pool of 8 slots. The
 audit runs under its own deadline, `[timeouts] audit_secs` plus 5
 seconds from the moment it starts. The others use
 `request_timeout_secs`. The two that read Certificate Transparency logs
-(subdomains, takeover) give the logs two-thirds of it: crt.sh gets
-two-thirds of that, and Cert Spotter the rest, so a slow crt.sh no longer
-turns into a 504. Raise `request_timeout_secs` (up to 120) to give both
+(subdomains, takeover) give the logs two-thirds of it, counted from the
+request's arrival. crt.sh may use all of that; once a third of it has gone
+without an answer, Cert Spotter is asked alongside, and its answer is used
+only when crt.sh has none in time. So a slow crt.sh no longer turns into a
+504, and a late crt.sh answer is still used. Raise `request_timeout_secs` (up to 120) to give both
 more time. A very large zone may still not finish; that is a 504, and
 nothing is cached.
 
