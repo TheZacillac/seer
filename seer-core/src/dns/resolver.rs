@@ -2738,16 +2738,22 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
-    /// The IPv6 servers still answer when the IPv4 ones cannot be reached at
-    /// all, as on an IPv6-only host (here: a TCP-only server that refuses).
+    /// The IPv6 servers still answer when the IPv4 ones cannot be used at
+    /// all, as on an IPv6-only host. Here the IPv4 server is TCP-only and
+    /// closes every connection at once: a refused port would do, but Windows
+    /// reports that as a timeout after about 2 s.
     #[tokio::test]
     async fn unreachable_ipv4_servers_fall_back_to_the_ipv6_ones() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed_port = closed.local_addr().unwrap().port();
-        drop(closed);
+        let closing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closing_port = closing.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = closing.accept().await {
+                drop(stream);
+            }
+        });
         let refused = tcp_only(&single_server_config(
             Ipv4Addr::LOCALHOST.into(),
-            closed_port,
+            closing_port,
             false,
         ));
         let answers =
