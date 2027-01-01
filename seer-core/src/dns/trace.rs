@@ -83,7 +83,6 @@ use hickory_resolver::config::ConnectionConfig;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::op::{Message, ResponseCode};
 use hickory_resolver::proto::rr::{Name, RData as HickoryRData, RecordType as HickoryRecordType};
-use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
@@ -91,7 +90,7 @@ use super::names::{prepare_query, wire_query_name};
 use super::query::{duration_ms, DnsStatus};
 use super::rdata::{to_dns_record, wire_type};
 use super::records::{DnsRecord, RecordType};
-use super::resolver::{build_recursive_resolver, fqdn};
+use super::resolver::{build_recursive_resolver, fqdn, FamilyResolver};
 use super::seams::Seams;
 use super::transport::{is_local_no_route, partition_reserved, transport_reason, Transport};
 use super::DEFAULT_DNS_TIMEOUT;
@@ -278,7 +277,7 @@ pub struct DnsTracer {
     /// The direct queries' transport, under the same timeout.
     transport: Transport,
     /// Recursive resolver for glueless nameserver names.
-    recursive: TokioResolver,
+    recursive: FamilyResolver,
     /// Test-only: root servers to start from instead of [`ROOT_SERVERS`].
     #[cfg(test)]
     root_hints: Option<Vec<NsCandidate>>,

@@ -61,6 +61,10 @@ const DEFAULT_CT_TIMEOUT: Duration = Duration::from_secs(30);
 /// waits, over crt.sh and each of up to 10 certspotter pages.
 const SOURCE_BUDGET_TIMEOUTS: u32 = 3;
 
+/// Under an overall budget, the share of what is left that each source but
+/// the last may spend, as a fraction: the last source gets the rest.
+const SOURCE_SHARE: (u32, u32) = (2, 3);
+
 /// Enumerates subdomains using Certificate Transparency logs.
 #[derive(Debug, Clone)]
 pub struct SubdomainEnumerator {
@@ -102,7 +106,8 @@ impl SubdomainEnumerator {
     /// deadline of its own (seer-server's request timeout). Each source but
     /// the last gets two-thirds of what is left and the last gets the rest,
     /// so a slow crt.sh still leaves Cert Spotter time to answer, where
-    /// crt.sh alone could use the caller's whole deadline.
+    /// crt.sh alone could use the caller's whole deadline. The budget runs
+    /// from the moment [`enumerate`](Self::enumerate) starts.
     pub fn with_overall_budget(mut self, budget: Duration) -> Self {
         self.overall = Some(budget);
         self
@@ -157,7 +162,7 @@ async fn enumerate_with_sources(
             let share = if index + 1 == srcs.len() {
                 left
             } else {
-                left * 2 / 3
+                left * SOURCE_SHARE.0 / SOURCE_SHARE.1
             };
             deadline = deadline.min(now + share);
         }

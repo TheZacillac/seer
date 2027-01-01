@@ -83,7 +83,9 @@ impl Clients {
             availability: AvailabilityChecker::from_config(config),
             // Two-thirds of the request deadline, so a slow crt.sh still
             // leaves Cert Spotter time, and `resolve=true` and the takeover
-            // scan a third for their own lookups.
+            // scan what is left for their own lookups. It runs from when the
+            // lookup starts, after any wait for a slot, so a long wait still
+            // leaves Cert Spotter less.
             subdomains: SubdomainEnumerator::from_config(config).with_overall_budget(
                 Duration::from_secs(config.server.request_timeout_secs) * 2 / 3,
             ),
@@ -472,6 +474,15 @@ mod tests {
         // Only the running fan-out's total slot is gone.
         assert_eq!(permits.available(), (1, 1));
         assert_eq!(permits.heavy_available(), 0);
+    }
+
+    #[test]
+    fn the_ct_lookup_gets_two_thirds_of_the_request_deadline() {
+        let mut config = SeerConfig::default();
+        config.server.request_timeout_secs = 30;
+        let c = Clients::from_config(&config);
+        let shown = format!("{:?}", c.subdomains);
+        assert!(shown.contains("overall: Some(20s)"), "{shown}");
     }
 
     #[test]

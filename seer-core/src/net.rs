@@ -8,14 +8,12 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use hickory_resolver::config::{ResolverConfig, GOOGLE};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use hickory_resolver::TokioResolver;
 use reqwest::Url;
 use std::sync::LazyLock;
 use tokio::net::lookup_host;
 use tracing::debug;
 
+use crate::dns::{default_upstream_config, FamilyResolver};
 use crate::error::{Result, SeerError};
 
 /// Fallback resolver used when the OS resolver (`getaddrinfo`) fails.
@@ -32,26 +30,14 @@ use crate::error::{Result, SeerError};
 /// returns a reserved IP — is still trusted and still blocked by the
 /// reserved-IP check. The pre-existing time-of-check/time-of-use window
 /// between validation and the actual outbound connect is unchanged.
-static FALLBACK_RESOLVER: LazyLock<Option<TokioResolver>> = LazyLock::new(|| {
-    let mut builder = TokioResolver::builder_with_config(
-        ResolverConfig::udp_and_tcp(&GOOGLE),
-        TokioRuntimeProvider::default(),
-    );
-    {
-        // Shared with the main DNS resolver so the two option sets cannot
-        // drift; in particular this pins the server order to IPv4-first, which
-        // keeps a black-holed IPv6 upstream from burning the whole budget on a
-        // host with advertised-but-dead IPv6. That matters more here than
-        // anywhere else: this resolver only runs when the OS resolver has
-        // already failed.
-        crate::dns::apply_standard_opts(builder.options_mut(), Duration::from_secs(5));
-    }
-    // Mirror the `LazyLock<Option<…>>` pattern used for the shared HTTP clients
-    // rather than `.expect()` in a library initializer: the build is infallible
-    // today (no TLS features), but a `None` here degrades to a typed DNS error
-    // at the call site instead of a process panic if that ever changes.
-    builder.build().ok()
-});
+///
+/// Built like the main resolver's default upstream (the same options, and
+/// IPv4 servers asked before the IPv6 ones only when IPv4 is unreachable),
+/// so a black-holed IPv6 upstream cannot burn the budget here either. That
+/// matters more here than anywhere else: this resolver only runs when the
+/// OS resolver has already failed.
+static FALLBACK_RESOLVER: LazyLock<FamilyResolver> =
+    LazyLock::new(|| FamilyResolver::plain(&default_upstream_config(), Duration::from_secs(5)));
 
 /// Upper bound on the primary OS-resolver (`getaddrinfo`) lookup in
 /// [`resolve_public_host`]. `getaddrinfo` has no built-in deadline; this cap
@@ -279,12 +265,7 @@ pub async fn resolve_public_host(host: &str, port: u16) -> Result<Vec<SocketAddr
                     error = %os_err,
                     "OS resolver could not resolve host; trying hickory fallback"
                 );
-                let Some(resolver) = FALLBACK_RESOLVER.as_ref() else {
-                    return Err(SeerError::DnsError(format!(
-                    "DNS resolution failed for {host}: {os_err} (no fallback resolver available)"
-                )));
-                };
-                match resolver.lookup_ip(host).await {
+                match FALLBACK_RESOLVER.lookup_ip(host).await {
                     Ok(resp) => resp.iter().map(|ip| SocketAddr::new(ip, port)).collect(),
                     Err(fallback_err) => {
                         return Err(SeerError::DnsError(format!(
@@ -509,25 +490,6 @@ pub(crate) async fn validate_http_url(url: &Url) -> Result<Vec<SocketAddr>> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    /// The SSRF fallback resolver must carry the same options as the main
-    /// resolver — most importantly the pinned server order, without which a
-    /// black-holed IPv6 upstream can burn the whole budget. The two used to
-    /// hold hand-copied option sets; this asserts they still share one.
-    #[test]
-    fn fallback_resolver_opts_match_the_shared_standard() {
-        use hickory_resolver::config::{ResolverOpts, ServerOrderingStrategy};
-
-        let mut opts = ResolverOpts::default();
-        crate::dns::apply_standard_opts(&mut opts, Duration::from_secs(5));
-        assert_eq!(
-            opts.server_ordering_strategy,
-            ServerOrderingStrategy::UserProvidedOrder
-        );
-        assert_eq!(opts.timeout, Duration::from_secs(5));
-        // hickory's `attempts` counts re-sends: 1 is two sends in all.
-        assert_eq!(opts.attempts, 1);
-    }
 
     /// Every address `resolve_public_host` hands out is IPv4 first, so the
     /// reqwest pin sites (which pass the list to hyper as given) follow the

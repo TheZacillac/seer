@@ -400,9 +400,10 @@ step). The tables:
   audit has its own. The CT read of `/subdomains` and `/takeover` is held
   to two-thirds of `request_timeout_secs` (`with_overall_budget`), crt.sh
   two-thirds of that and Cert Spotter the rest, so a slow crt.sh fails
-  over instead of using the whole deadline. `/confusables` can still hit
-  the deadline when registries are slow (one lookup per candidate); that
-  is a 504 with every slot returned, not a bug.
+  over instead of using the whole deadline. That budget starts after the
+  slot wait, so a long wait can still end in a 504. `/confusables` can
+  still hit the deadline when registries are slow (one lookup per
+  candidate); that is a 504 with every slot returned, not a bug.
 - **seer-server mirrors seer-api's paths and JSON, not its edge:**
   validation failures are 400 (FastAPI: 422), and there is no server-side
   Origin/Host refusal — the tier gate and CORS are the controls. A wrong
