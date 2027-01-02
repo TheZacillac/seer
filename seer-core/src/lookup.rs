@@ -220,6 +220,8 @@ fn verdict_progress(avail: &AvailabilityResult) -> &'static str {
         "inconclusive" => "Registry gave no usable answer (availability inconclusive)",
         "dns_present" => "Domain is registered (registry detail unavailable)",
         "dns_nxdomain" => "Domain appears unregistered (no DNS presence)",
+        "not_registrable" => "Name cannot be registered",
+        _ if avail.block.is_some() => "Name is blocked from registration (registry block)",
         _ if avail.available => "Domain appears unregistered",
         _ => "Domain is registered",
     }
@@ -1827,6 +1829,20 @@ mod tests {
         assert!(verdict_progress(&v(false, "inconclusive")).contains("inconclusive"));
         assert!(verdict_progress(&v(false, "dns_present")).contains("registered"));
         assert!(verdict_progress(&v(false, "registrable_parent")).contains("parent"));
+        // Regression: a blocked name and one that cannot be registered both
+        // read "Domain is registered".
+        let blocked = AvailabilityResult::blocked(
+            "x.test",
+            crate::block::RegistryBlock {
+                program: crate::block::BlockProgram::GlobalBlockPlus,
+                source: "whois".into(),
+            },
+        );
+        assert!(verdict_progress(&blocked).contains("blocked"));
+        assert_eq!(
+            verdict_progress(&v(false, "not_registrable")),
+            "Name cannot be registered"
+        );
     }
 
     // ---------------- race_with_grace ----------------

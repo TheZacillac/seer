@@ -52,7 +52,7 @@ impl AvailabilityResult {
     pub(crate) fn blocked(domain: &str, block: RegistryBlock) -> Self {
         Self {
             details: Some(block.describe()),
-            ..Self::new(domain, false, "high", &block.source.clone())
+            ..Self::new(domain, false, "high", &block.source)
         }
         .with_block(block)
     }
@@ -348,10 +348,12 @@ fn decide_from_rdap(domain: &str, response: crate::rdap::RdapResponse) -> Availa
             .with_details("Domain is in redemption/pending delete period");
     }
 
-    AvailabilityResult::new(domain, false, "high", "rdap").with_details(format!(
-        "Domain is registered (status: {})",
-        statuses.join(", ")
-    ))
+    let details = if statuses.is_empty() {
+        "Domain is registered (RDAP record found)".to_string()
+    } else {
+        format!("Domain is registered (status: {})", statuses.join(", "))
+    };
+    AvailabilityResult::new(domain, false, "high", "rdap").with_details(details)
 }
 
 /// Details for a WHOIS "no match" nothing contradicts.
@@ -647,6 +649,11 @@ mod tests {
         assert!(!r.available);
         assert_eq!(r.confidence, "high");
         assert_eq!(r.method, "rdap");
+        // Regression: the details ended in an empty "(status: )".
+        assert_eq!(
+            r.details.as_deref(),
+            Some("Domain is registered (RDAP record found)")
+        );
     }
 
     #[test]

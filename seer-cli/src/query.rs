@@ -502,7 +502,7 @@ async fn run_query(
     let payload = match query {
         Query::Lookup(domain) => {
             let spinner = Arc::new(spinner(format!(
-                "Smart lookup for {} (trying RDAP first)",
+                "Smart lookup for {} (RDAP and WHOIS)",
                 domain
             )));
             let progress_spinner = spinner.clone();
