@@ -882,19 +882,21 @@ fn build_report(
 pub async fn scan_takeover(
     resolver: &DnsResolver,
     domain: &str,
-    mut hosts: Vec<String>,
+    hosts: Vec<String>,
     concurrency: usize,
     timeout: Duration,
 ) -> Result<TakeoverReport> {
     let domain = normalize_domain(domain)?;
     // Hosts are probed exactly as named — `www` is the most commonly
     // CNAME'd host of all, so it must not collapse into the apex. Input that
-    // doesn't normalize is kept verbatim and simply won't resolve.
-    for host in &mut hosts {
-        if let Ok(normalized) = normalize_host(host) {
-            *host = normalized;
-        }
-    }
+    // doesn't normalize is no host name: it is counted in a note, not left
+    // to fail its lookup as "inconclusive, re-run to confirm".
+    let given = hosts.len();
+    let mut hosts: Vec<String> = hosts
+        .iter()
+        .filter_map(|h| normalize_host(h).ok())
+        .collect();
+    let invalid = given - hosts.len();
     let mut seen = std::collections::HashSet::new();
     hosts.retain(|h| seen.insert(h.clone()));
     let hosts_skipped = truncate_to_cap(&mut hosts, MAX_TAKEOVER_HOSTS);
@@ -913,12 +915,42 @@ pub async fn scan_takeover(
         .collect()
         .await;
 
-    Ok(build_report(domain, findings, hosts_skipped))
+    let mut report = build_report(domain, findings, hosts_skipped);
+    if invalid > 0 {
+        report.notes.push(format!(
+            "{invalid} host(s) are not valid host names and were not checked."
+        ));
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a host that is no host name was looked up anyway and
+    /// came back "inconclusive; re-run to confirm", which no re-run fixes.
+    #[tokio::test]
+    async fn invalid_hosts_are_noted_not_inconclusive() {
+        let report = scan_takeover(
+            &DnsResolver::new(),
+            "example.com",
+            vec!["bad..name".into(), "no spaces.example.com".into()],
+            4,
+            DEFAULT_TAKEOVER_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!((report.hosts_checked, report.inconclusive), (0, 0));
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.starts_with("2 host(s) are not valid")),
+            "{:?}",
+            report.notes
+        );
+    }
 
     fn finding(host: &str, verdict: TakeoverVerdict) -> TakeoverFinding {
         TakeoverFinding {
