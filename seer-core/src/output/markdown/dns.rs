@@ -243,7 +243,7 @@ impl MarkdownFormatter {
     }
 
     pub(super) fn format_dns_comparison(&self, comparison: &crate::dns::DnsComparison) -> String {
-        let result = format!("**Result**: {}", comparison.summary());
+        let result = format!("**Result**: {}", MdSafe(&comparison.summary()));
         let mut output = vec![
             format!(
                 "## DNS Comparison: {} {}",

@@ -1188,7 +1188,7 @@ Propagation checks query **20 public resolvers** in **3 regions** (where the ope
 | `RUST_LOG` | CLI logging level (`trace` / `debug` / `info` / `warn` / `error`) | — |
 | `ARCANUM_LOG_LEVEL` | Logging level or filter for the CLI (where it takes precedence over `RUST_LOG`), seer-server (always JSON lines) and the API's logger. The Python bindings read no log variable: they log through Python's `logging` | — |
 | `ARCANUM_LOG_FORMAT` | CLI log line format: `text` or `json` | `text` |
-| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` writes the daily log file, `0` / `false` / `no` stops it, overriding `[logging] enabled` | off |
+| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` / `on` writes the daily log file, `0` / `false` / `no` / `off` stops it, overriding `[logging] enabled` | off |
 | `ARCANUM_LOG_DIR` | Directory for that log file (one that already exists keeps its permissions) | `~/.seer/logs` |
 | `ARCANUM_OTEL_ENDPOINT` | OTLP endpoint for trace export (builds with the `otel` feature only) | — |
 | `SEER_LOG_LEVEL` | API log level; `ARCANUM_LOG_LEVEL` takes precedence when set | `INFO` |

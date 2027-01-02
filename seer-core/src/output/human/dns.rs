@@ -263,7 +263,7 @@ impl HumanFormatter {
         ))];
 
         // Match status
-        let summary = comparison.summary();
+        let summary = sanitize_line(&comparison.summary());
         if comparison.matches {
             output.push(format!("  {} {}", self.success("✓"), summary));
         } else {

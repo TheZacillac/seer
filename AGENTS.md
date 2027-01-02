@@ -40,11 +40,11 @@ in `seer-core`. The other four parse input, call core and present results.
 | Registration | `lookup.rs` (RDAP and WHOIS raced, availability fallback), `block.rs` (BSA GlobalBlock notices in WHOIS and RDAP 404s), `whois/` (client, `parsers/` table, `servers.rs` TLD map), `rdap/` (client, IANA bootstrap), `availability.rs`, `domain_info.rs`, `tld/` |
 | DNS | `dns/` — `resolver.rs` (`resolve()`, the record-list API everything else uses), `names.rs` (query-name preparation), `rdata.rs` (wire RData → `RecordData`), `query.rs` + `transport.rs` (`query()`, dig's raw view), `trace.rs`, `propagation/`, `compare`, `follow`, DNSSEC, `delegation.rs` |
 | Probes | `ssl.rs` + `tls.rs` (inspection-only rustls) + `legacy_tls.rs` (TLS 1.0/1.1 ClientHello probe), `revocation.rs` (OCSP, then CRL), `status/` (HTTPS and plain HTTP side by side), `headers.rs`, `http.rs` (SSRF-guarded GET), `posture.rs` (SPF/DMARC/MTA-STS/TLS-RPT/BIMI/DANE), `caa.rs`, `takeover.rs`, `subdomains/` (CT logs), `confusables.rs`, `dnsbl.rs` (DNS blocklists), `routing.rs` (origin AS via Team Cymru DNS, RPKI via RIPEstat), `smtp.rs` (STARTTLS probe of the MX hosts, MTA-STS policy file, TLSA match), `dependencies.rs` (registrable nameserver and mail-host domains), `subdomains/issuance.rs` (certificates in the CT logs) |
-| Intelligence | `abuse.rs` (registrar and network abuse contacts), `parked.rs` (parked / for sale / live), `stack.rs` (DNS, mail and web providers), `sweep.rs` (one label across TLDs), `portfolio.rs` (roll-up of a domain list), `evidence.rs` (hashed capture), `zone.rs` (zone file against live DNS), `mailreport.rs` (DMARC aggregate and TLS-RPT readers), `svcb.rs` (HTTPS records, HTTP/3, ECH) |
+| Intelligence | `abuse.rs` (registrar and network abuse contacts), `parked.rs` (parked / for sale / live), `stack.rs` (DNS, mail and web providers), `sweep.rs` (one label across TLDs), `portfolio.rs` (roll-up of a domain list), `evidence.rs` (hashed capture), `zone.rs` (zone file against live DNS), `mailreport.rs` (DMARC aggregate and TLS-RPT readers), `svcb.rs` (HTTPS records, HTTP/3, ECH), `diff.rs` (two domains side by side) |
 | Assessment | `audit/` (finding model, scorer, `CHECKS` adapters and their `Selection`, `export.rs` for SARIF and JUnit, `estate.rs` for the domain-plus-subdomains roll-up), `grade.rs` (letter scale), `dkim.rs`, `security_txt.rs`, `https_upgrade.rs` |
 | Safety | `net.rs` (SSRF guards, `ipv4_first`, `connect_any`, `client_builder`), `validation.rs` (normalization), `psl.rs` |
 | Infra | `dates.rs` (UTC calendar helpers, the tolerant registry date parser), `error.rs` (`SeerError`, `ErrorCategory`), `contract.rs` (shared limits and cost classes), `config.rs`, `retry.rs`, `cache.rs`, `bulk/`, `logging/` (console + opt-in local file, `seer logs` pieces, `export.rs` JSON report), `fsutil.rs` (`~/.seer` stores), `doctor.rs`, `webhook.rs` |
-| CLI-only | `output/` (formatters), `colors.rs`, `history.rs`, `watchlist.rs` (also the watch audit with its grade history in `~/.seer/audit-baselines.json`, and the certificate watch in `~/.seer/cert-baselines.json`), `drift.rs`, `diff.rs` |
+| CLI-only | `output/` (formatters), `colors.rs`, `history.rs`, `watchlist.rs` (also the watch audit with its grade history in `~/.seer/audit-baselines.json`, and the certificate watch in `~/.seer/cert-baselines.json`), `drift.rs` |
 
 ### seer-cli/src
 
@@ -247,7 +247,9 @@ non-passing job never got a hosted runner; a real failure stays red.
   hickory returns AAAA first, which timed out on hosts with an IPv6 route but
   no IPv6 transit.
 - **New tunables go through `SeerConfig`** (`~/.seer/config.toml`, values
-  clamped), not a new env var or hardcoded const.
+  clamped), not a new env var or hardcoded const. Secrets are the
+  exception (`SEER_API_KEY`, `SEER_SPAMHAUS_DQS_KEY`,
+  `SEER_CERTSPOTTER_API_KEY`): env only, never the config file.
 
 ### Normalization (always in core)
 
