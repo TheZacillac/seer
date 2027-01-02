@@ -918,9 +918,15 @@ impl ContactInfo {
     pub fn has_info(&self) -> bool {
         let is_real = |s: &Option<String>| s.as_deref().and_then(real_text).is_some();
 
+        // An address is kept as `get_email` keeps it: `privacy@…` holds a
+        // placeholder word but is somewhere to write to.
+        let is_address = |s: &Option<String>| {
+            s.as_deref()
+                .is_some_and(|e| e.contains('@') || real_text(e).is_some())
+        };
         is_real(&self.name)
             || is_real(&self.organization)
-            || is_real(&self.email)
+            || is_address(&self.email)
             || is_real(&self.phone)
             || is_real(&self.address)
             || is_real(&self.country)
@@ -1010,6 +1016,15 @@ mod tests {
 
         // Fully absent -> no info.
         assert!(!ContactInfo::default().has_info());
+
+        // Regression: an address `get_email` kept was hidden here, so the
+        // contact block rendered empty.
+        let privacy_email = ContactInfo {
+            name: Some("REDACTED FOR PRIVACY".to_string()),
+            email: Some("abc@withheldforprivacy.com".to_string()),
+            ..Default::default()
+        };
+        assert!(privacy_email.has_info());
 
         // A genuine value -> has info, even if other fields are None/redacted.
         let real = ContactInfo {
