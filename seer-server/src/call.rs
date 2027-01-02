@@ -41,6 +41,9 @@ pub struct Call {
     route: String,
     /// The matched route's row.
     meta: RouteMeta,
+    /// When the request reached its handler: the default deadline counts
+    /// from here, the wait for a slot included.
+    arrived: Instant,
 }
 
 impl FromRequestParts<AppState> for Call {
@@ -79,11 +82,20 @@ impl FromRequestParts<AppState> for Call {
             client,
             route,
             meta,
+            arrived: Instant::now(),
         })
     }
 }
 
 impl Call {
+    /// When the Certificate Transparency read of `/subdomains` and
+    /// `/takeover` must end: two-thirds of the request deadline from the
+    /// request's arrival, so a wait for a slot comes out of the CT read's
+    /// time too, and `resolve=true` and the takeover scan keep what is left.
+    pub fn ct_deadline(&self) -> std::time::Instant {
+        (self.arrived + self.state.settings.request_timeout * 2 / 3).into_std()
+    }
+
     /// Answers with the cached response for this route and `parts` (the
     /// normalized values that select the answer), or runs `work` and caches
     /// its success. The answer is JSON.
@@ -159,7 +171,7 @@ impl Call {
         };
         // The wait for a slot is bounded the same way on every route. No
         // slot in time: nothing was started, so the caller may retry.
-        let slot_by = Instant::now() + self.state.settings.request_timeout;
+        let slot_by = self.arrived + self.state.settings.request_timeout;
         let _held = timeout_at(
             slot_by,
             self.state.permits.acquire(self.caller, self.meta.cost),

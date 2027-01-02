@@ -38,13 +38,10 @@ use hickory_resolver::proto::dnssec::rdata::{DNSSECRData, DNSKEY, DS};
 use hickory_resolver::proto::dnssec::{DigestType, PublicKey};
 use hickory_resolver::proto::op::{DnsRequest, Message, ResponseCode};
 use hickory_resolver::proto::rr::{Name, RData, Record, RecordType as HickoryRecordType};
-use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
-use super::resolver::{
-    build_plain_resolver, fqdn, google_or_pinned, lookup_with_tcp_fallback, RESOLVER_SENDS,
-};
+use super::resolver::{fqdn, google_or_pinned, FamilyResolver, RESOLVER_SENDS};
 use super::transport::Transport;
 use super::DEFAULT_DNS_TIMEOUT;
 use crate::error::{Result, SeerError};
@@ -254,7 +251,7 @@ pub struct DnssecChecker {
     /// Plain (non-validating) resolver for the DS / DNSKEY reads. A single
     /// resolver and a single DNSKEY query feed both the displayed key list
     /// and the digest verification, so the two can never disagree.
-    resolver: TokioResolver,
+    resolver: FamilyResolver,
     /// The upstream `resolver` was built from: Google DNS, or a loopback mock
     /// in tests. The SOA walk asks these servers directly, and a truncated
     /// DS/DNSKEY answer is asked again over their TCP.
@@ -314,7 +311,7 @@ impl DnssecChecker {
     /// A checker reading through `config`'s servers with `timeout` per query.
     fn with_config(config: ResolverConfig, timeout: Duration) -> Self {
         Self {
-            resolver: build_plain_resolver(config.clone(), timeout),
+            resolver: FamilyResolver::plain(&config, timeout),
             config,
             transport: Transport::new(timeout),
             timeout,
@@ -341,20 +338,13 @@ impl DnssecChecker {
 
     /// `zone`'s `wire_type` RRset, asked over TCP too when the answer is too
     /// big for UDP (a DNSKEY set mid-rollover) — see
-    /// [`lookup_with_tcp_fallback`].
+    /// [`FamilyResolver::lookup`].
     async fn lookup(
         &self,
         zone: &str,
         wire_type: HickoryRecordType,
     ) -> std::result::Result<Lookup, NetError> {
-        lookup_with_tcp_fallback(
-            &self.resolver,
-            &self.config,
-            self.timeout,
-            &fqdn(zone),
-            wire_type,
-        )
-        .await
+        self.resolver.lookup(&fqdn(zone), wire_type).await
     }
 
     /// Queries the DS RRset for `zone` (served by the parent zone).

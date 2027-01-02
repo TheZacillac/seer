@@ -64,15 +64,15 @@ pub(crate) use transport::is_local_no_route;
 // subdomain classification.
 pub(crate) use names::{dns_name_key, in_zone};
 pub(crate) use query::random_probe_label;
+pub(crate) use rdata::to_dns_record;
 pub use records::{DnsRecord, RecordData, RecordType, SvcParam};
 pub use resolver::{DnsPresence, DnsResolver};
 #[cfg(feature = "cli")]
 pub(crate) use trace::{query_root_directly, root_probe_targets};
 pub use trace::{DnsTrace, DnsTracer, TraceHop};
-// Crate-internal: shared with `net.rs` so the SSRF fallback resolver and the
-// main resolver cannot drift apart on option settings.
-pub(crate) use rdata::to_dns_record;
-pub(crate) use resolver::apply_standard_opts;
+// Crate-internal: `net.rs`'s SSRF fallback resolver is built like the main
+// resolver's default upstream, so the two cannot drift apart.
+pub(crate) use resolver::{default_upstream_config, FamilyResolver};
 
 /// The per-query DNS timeout when no config supplies one — the config
 /// file's `timeouts.dns_secs` default. One definition for every DNS client's
