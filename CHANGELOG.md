@@ -19,14 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected key ends that source at once with an error naming the variable.
 - **Spamhaus key.** Set `SEER_SPAMHAUS_DQS_KEY` to a Spamhaus Data Query
   Service key and the blocklist check asks Spamhaus SBL/XBL and DBL through
-  their DQS zones, which answer through public resolvers (the public zones
-  refuse them, so without a key those two lists are usually `unavailable`).
-  The key is checked first against Spamhaus's test entry: one that fails it
-  makes both lists `unavailable` with a reason naming the variable, never
-  clean. Reports name the DQS zone without the key. Without it nothing
-  changes. `Blocklist` has a new `dqs_zone` field.
+  their DQS zones, which answer through public resolvers. A key Spamhaus
+  rejects (its test lookup fails or is not listed) makes both lists
+  `unavailable` with a reason naming the variable, never clean. Reports
+  name the DQS zone without the key, and the key is cut from error text and
+  from seer-cli's and seer-server's log lines (`dnsbl::Redacting`). Without
+  it nothing changes. `Blocklist` has new `dqs_zone` and `test_entry`
+  fields.
 
 ### Fixed
+- **Spamhaus no longer reads clean when it is not answering.** Through
+  Google's resolvers, seer's default, Spamhaus answers NXDOMAIN to
+  everything, so every target read as clean and both lists counted as
+  checked. Each Spamhaus list is now asked for its test entry first
+  (`127.0.0.2`, `dbltest.com`); one that does not return it is reported
+  `unavailable` for the check, with a hint to set `SEER_SPAMHAUS_DQS_KEY`.
 - **DNS lookups no longer stall on networks that drop IPv6.** Google's
   IPv4 servers are asked first, and its IPv6 servers only when IPv4 cannot
   be reached at all (an IPv6-only host). A SERVFAIL from IPv4 used to be

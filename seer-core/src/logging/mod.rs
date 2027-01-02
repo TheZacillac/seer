@@ -143,6 +143,22 @@ impl FileLogSettings {
     }
 }
 
+/// Wraps each writer a sink makes in [`crate::dnsbl::Redacting`], so the
+/// Spamhaus key never reaches the console or the log file.
+struct RedactWriters<M>(M);
+
+impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for RedactWriters<M> {
+    type Writer = crate::dnsbl::Redacting<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        crate::dnsbl::Redacting(self.0.make_writer())
+    }
+
+    fn make_writer_for(&'a self, meta: &tracing::Metadata<'_>) -> Self::Writer {
+        crate::dnsbl::Redacting(self.0.make_writer_for(meta))
+    }
+}
+
 /// [`init_logging`] with the default `[logging]` section: a log file only
 /// when `ARCANUM_LOG_FILE` asks for one.
 pub fn init_logging_with_writer<W>(app_name: &str, default_level: &str, writer: W) -> LogGuard
@@ -214,7 +230,7 @@ where
             let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
             let layer = fmt::layer()
                 .json()
-                .with_writer(non_blocking)
+                .with_writer(RedactWriters(non_blocking))
                 .with_filter(EnvFilter::new(&settings.level))
                 .boxed();
             (Some(layer), Some(guard))
@@ -222,6 +238,7 @@ where
         None => (None, None),
     };
 
+    let writer = RedactWriters(writer);
     let console_layer = if json_console {
         fmt::layer()
             .json()

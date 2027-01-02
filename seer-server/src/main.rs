@@ -51,5 +51,7 @@ fn init_logging() {
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(filter)
+        // Debug lines name DNS queries, the Spamhaus key among them.
+        .with_writer(|| seer_core::dnsbl::Redacting(std::io::stdout()))
         .init();
 }
