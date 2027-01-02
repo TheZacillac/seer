@@ -285,8 +285,14 @@ async fn live_hosts(
     concurrency: usize,
     until: tokio::time::Instant,
 ) -> (Vec<(String, Liveness)>, usize) {
-    let mut found: Vec<(usize, Liveness)> = stream::iter(names.iter().enumerate())
+    // Collected first: a lazy closure in the stream trips the borrow
+    // checker's higher-ranked lifetimes (the future is then not `Send`).
+    let lookups: Vec<_> = names
+        .iter()
+        .enumerate()
         .map(|(i, host)| async move { (i, liveness(dns, host).await) })
+        .collect();
+    let mut found: Vec<(usize, Liveness)> = stream::iter(lookups)
         .buffer_unordered(concurrency)
         .take_until(tokio::time::sleep_until(until))
         .collect()
