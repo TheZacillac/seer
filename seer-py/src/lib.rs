@@ -1435,33 +1435,88 @@ fn _raise_retry_exhausted_for_test(kind: &str) -> PyResult<()> {
     }))
 }
 
+/// The bridge from Rust `log` records to Python `logging`: pyo3-log's
+/// logger, with every message passed through
+/// [`seer_core::contract::log_safe`] first. hickory logs each DNS query
+/// name (the Spamhaus key among them), and seer-core's spans carry the
+/// caller's raw input, so a record is cut of the key and kept to one line
+/// before it reaches seer-api's, seer-mcp's or any Python program's log.
+struct SafeLogger(pyo3_log::Logger);
+
+impl log::Log for SafeLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.0.enabled(record.metadata()) {
+            return;
+        }
+        let text = record.args().to_string();
+        let text = seer_core::contract::log_safe(&text);
+        self.0.log(
+            &log::Record::builder()
+                .metadata(record.metadata().clone())
+                .args(format_args!("{text}"))
+                .module_path(record.module_path())
+                .file(record.file())
+                .line(record.line())
+                .build(),
+        );
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+/// Installs [`SafeLogger`] as the process's `log` logger, at pyo3-log's
+/// default filter (Debug: Python's logger levels decide), unless another
+/// logger is already installed, which is left alone as `try_init` did.
+fn install_logger() {
+    let filter = log::LevelFilter::Debug;
+    let logger = SafeLogger(pyo3_log::Logger::default().filter(filter));
+    if log::set_boxed_logger(Box::new(logger)).is_ok() {
+        log::set_max_level(filter);
+    }
+}
+
+/// Test hook: logs `text` as a seer-core event would (a `tracing` event,
+/// reaching `log` through tracing's `log` feature), so the Python suite can
+/// check what the bridge hands to `logging`.
+#[pyfunction]
+fn _log_for_test(text: &str) {
+    tracing::info!(target: "seer_core::test", "{text}");
+}
+
 /// The `seer._seer` extension module; `python/seer/__init__.py` re-exports
 /// its public functions.
 #[pymodule]
 mod _seer {
     #[pymodule_export]
     use super::{
-        _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, abuse, all_tlds, audit,
-        availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup,
-        bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message,
-        confusables, contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
-        error_status_table, headers, https_service, info, lookup, nameserver_target,
-        normalize_host, parked, posture, propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip,
-        record_types, routing, ssl, stack, status, subdomains, subdomains_classify, takeover,
-        tld_info, validate_public_host, whois,
+        _json_to_python_nested_for_test, _log_for_test, _raise_retry_exhausted_for_test, abuse,
+        all_tlds, audit, availability, blocklist, bulk_availability, bulk_dig, bulk_info,
+        bulk_lookup, bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow,
+        clean_message, confusables, contract, delegation, diff, dig, dns_compare, dns_follow,
+        dns_trace, dnssec, error_status_table, headers, https_service, info, lookup,
+        nameserver_target, normalize_host, parked, posture, propagation, rdap_asn, rdap_auto,
+        rdap_domain, rdap_ip, record_types, routing, ssl, stack, status, subdomains,
+        subdomains_classify, takeover, tld_info, validate_public_host, whois,
     };
 
     /// Forwards Rust `log` records into Python's `logging` — and `tracing`
     /// events too, via tracing's `log` feature, since no tracing subscriber
-    /// is installed inside a Python process. Runs once, at import;
-    /// `try_init` leaves an already-installed logger alone.
+    /// is installed inside a Python process — through [`SafeLogger`]
+    /// (`install_logger`). Runs once, at import; an already-installed
+    /// logger is left alone.
     ///
     /// Also registers the typed exception classes (see `exceptions`).
     #[pymodule_init]
     fn init(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
         use super::exceptions as ex;
         use pyo3::prelude::*;
-        let _ = pyo3_log::try_init();
+        super::install_logger();
         let py = m.py();
         m.add("SeerError", py.get_type::<ex::SeerError>())?;
         m.add("RateLimitedError", py.get_type::<ex::RateLimitedError>())?;

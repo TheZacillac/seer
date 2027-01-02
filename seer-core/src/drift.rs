@@ -134,13 +134,15 @@ impl DriftReport {
         );
         push(
             "status",
-            joined_keys(&old.status, normalize_status_key),
-            joined_keys(&new.status, normalize_status_key),
+            joined_keys(&old.status, drift_status_key),
+            joined_keys(&new.status, drift_status_key),
         );
+        // By day: a registry's WHOIS may give a date where its RDAP gives
+        // a timestamp, and a source flip is not drift.
         push(
             "expiration_date",
-            old.expiration_date.map(|d| d.to_string()),
-            new.expiration_date.map(|d| d.to_string()),
+            old.expiration_date.map(crate::dates::ymd),
+            new.expiration_date.map(crate::dates::ymd),
         );
         // Only a definite signed/unsigned on BOTH sides is comparable: one
         // side simply not reporting DNSSEC (thin WHOIS) is not a toggle.
@@ -198,6 +200,15 @@ fn joined_set(values: &[String]) -> Option<String> {
 }
 
 /// [`joined_set`] with a caller-supplied normalization.
+/// A status key with RFC 8056's one synonym folded: EPP `ok` is RDAP
+/// `active`, so a lookup that flips source does not read as a change.
+fn drift_status_key(code: &str) -> String {
+    match normalize_status_key(code).as_str() {
+        "ok" => "active".to_string(),
+        key => key.to_string(),
+    }
+}
+
 fn joined_keys(values: &[String], key: impl Fn(&str) -> String) -> Option<String> {
     let mut normalized: Vec<String> = values
         .iter()
@@ -314,6 +325,23 @@ mod tests {
         new.status = vec!["clientTransferProhibited".to_string()];
         let report = DriftReport::between("example.com", &old, &new);
         assert!(!report.has_drift(), "{:?}", report.changes);
+
+        // RFC 8056: EPP `ok` is RDAP `active`, in either direction.
+        let (mut rdap, mut whois) = (old.clone(), new.clone());
+        rdap.status = vec!["active".to_string()];
+        whois.status = vec!["ok".to_string()];
+        assert!(!DriftReport::between("example.com", &rdap, &whois).has_drift());
+        assert!(!DriftReport::between("example.com", &whois, &rdap).has_drift());
+
+        // A date-only WHOIS expiry against RDAP's timestamp is the same day.
+        rdap.expiration_date = Some(crate::dates::utc(2030, 5, 1, 4, 0, 0));
+        whois.expiration_date = Some(crate::dates::utc(2030, 5, 1, 0, 0, 0));
+        assert!(!DriftReport::between("example.com", &rdap, &whois).has_drift());
+        whois.expiration_date = Some(crate::dates::utc(2031, 5, 1, 0, 0, 0));
+        assert!(DriftReport::between("example.com", &rdap, &whois)
+            .changes
+            .iter()
+            .any(|c| c.field == "expiration_date"));
 
         // A real DNSSEC removal in either spelling is still caught.
         let new = snapshot("R", &["ns1.example.com"], "Unsigned");

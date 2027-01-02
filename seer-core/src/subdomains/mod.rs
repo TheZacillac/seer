@@ -328,8 +328,9 @@ fn unavailable(src: &Source, e: &SeerError) {
 /// the cursor is exhausted or `max_pages` is reached, every page within the
 /// source's `budget`. A failure on the FIRST page propagates (the source is
 /// down — let the chain fall through); a failure on a LATER page returns what
-/// was gathered so far rather than discarding the earlier pages. Returns the
-/// names and whether pagination stopped before the last page.
+/// was gathered so far rather than discarding the earlier pages. A page whose
+/// `Link` header says the next one is empty ends it, as an empty page does.
+/// Returns the names and whether pagination stopped before the last page.
 async fn fetch_paginated(
     domain: &str,
     src: &Source,
@@ -342,9 +343,14 @@ async fn fetch_paginated(
 
     for page_num in 0..spec.max_pages {
         let url = (spec.url_after)(base, domain, cursor.as_deref());
-        let page = match http::fetch_with_retry(&url, bearer, src.retries_rate_limit(), budget)
-            .await
-            .and_then(|body| (spec.parse_page)(&body))
+        let (page, last) = match http::fetch_page_with_retry(
+            &url,
+            bearer,
+            src.retries_rate_limit(),
+            budget,
+        )
+        .await
+        .and_then(|(body, last)| Ok(((spec.parse_page)(&body)?, last)))
         {
             Ok(page) => page,
             Err(e) if page_num == 0 => return Err(e),
@@ -358,6 +364,10 @@ async fn fetch_paginated(
             return Ok((names, false));
         }
         names.extend(page.names);
+        // The server says the next page is empty: no need to ask for it.
+        if last {
+            return Ok((names, false));
+        }
 
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -641,6 +651,43 @@ mod tests {
             bearer: None,
             metered: false,
         }
+    }
+
+    /// Regression (INT-6, third review): a domain whose issuances fit on one
+    /// page cost a second request for the empty page after it, though Cert
+    /// Spotter's `Link` header says there is none (anonymous callers get 10
+    /// requests).
+    #[tokio::test]
+    async fn a_link_marked_results_false_ends_pagination_without_another_request() {
+        use wiremock::matchers::{query_param, query_param_is_missing};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(query_param_is_missing("after"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(
+                        "link",
+                        r#"<https://api.certspotter.com/v1/issuances?after=100>; rel="next"; results="false""#,
+                    )
+                    .set_body_string(r#"[{"id":"100","dns_names":["a.example.com"]}]"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("after", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let srcs = vec![paged_source(server.uri(), 10)];
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
+            .await
+            .unwrap();
+        assert_eq!(result.subdomains, vec!["a.example.com"]);
+        assert!(!result.truncated);
     }
 
     /// A Cert Spotter key reaches every page as a Bearer token, and a source

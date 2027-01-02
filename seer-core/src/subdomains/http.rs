@@ -170,6 +170,21 @@ pub(crate) async fn fetch_with_retry(
     retry_rate_limit: bool,
     budget: Budget,
 ) -> Result<Vec<u8>> {
+    fetch_page_with_retry(url, bearer, retry_rate_limit, budget)
+        .await
+        .map(|(body, _)| body)
+}
+
+/// [`fetch_with_retry`], also saying whether the response's `Link` header
+/// marks this as the last page: Cert Spotter sends
+/// `rel="next"; results="false"` when the next page would be empty, which
+/// spares the request that would find out.
+pub(crate) async fn fetch_page_with_retry(
+    url: &str,
+    bearer: Option<&str>,
+    retry_rate_limit: bool,
+    budget: Budget,
+) -> Result<(Vec<u8>, bool)> {
     let mut last_err: Option<SeerError> = None;
     for attempt in 0..MAX_ATTEMPTS {
         let timeout = budget.timeout.min(budget.remaining());
@@ -177,7 +192,7 @@ pub(crate) async fn fetch_with_retry(
             break;
         }
         match fetch_once(url, bearer, timeout).await {
-            Ok(body) => return Ok(body),
+            Ok(page) => return Ok(page),
             Err(FetchOutcome::Terminal(e)) => return Err(e),
             Err(FetchOutcome::RateLimited { err, .. }) if !retry_rate_limit => return Err(err),
             Err(
@@ -214,7 +229,7 @@ async fn fetch_once(
     url: &str,
     bearer: Option<&str>,
     timeout: Duration,
-) -> std::result::Result<Vec<u8>, FetchOutcome> {
+) -> std::result::Result<(Vec<u8>, bool), FetchOutcome> {
     let mut request = client_for(url)
         .await
         .map_err(FetchOutcome::Terminal)?
@@ -254,6 +269,13 @@ async fn fetch_once(
             });
         }
     }
+
+    let last_page = response
+        .headers()
+        .get_all(reqwest::header::LINK)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(link_says_no_more);
 
     if let Some(content_length) = response.content_length() {
         if content_length as usize > MAX_CT_RESPONSE_SIZE {
@@ -296,12 +318,44 @@ async fn fetch_once(
         });
     }
 
-    Ok(body)
+    Ok((body, last_page))
+}
+
+/// Whether a `Link` header value has a `rel="next"` link marked
+/// `results="false"` (Cert Spotter: the next page would be empty).
+fn link_says_no_more(value: &str) -> bool {
+    value.split(',').any(|link| {
+        let params: Vec<String> = link
+            .split(';')
+            .skip(1)
+            .map(|p| p.trim().to_ascii_lowercase().replace(' ', ""))
+            .collect();
+        params
+            .iter()
+            .any(|p| p == "rel=\"next\"" || p == "rel=next")
+            && params
+                .iter()
+                .any(|p| p == "results=\"false\"" || p == "results=false")
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_marked_results_false_ends_pagination() {
+        assert!(link_says_no_more(
+            r#"<https://api.certspotter.com/v1/issuances?after=9>; rel="next"; results="false""#
+        ));
+        assert!(!link_says_no_more(
+            r#"<https://api.certspotter.com/v1/issuances?after=9>; rel="next""#
+        ));
+        assert!(!link_says_no_more(
+            r#"<https://x.test/>; rel="prev"; results="false""#
+        ));
+        assert!(!link_says_no_more(""));
+    }
 
     #[test]
     fn status_404_and_429_are_retryable() {

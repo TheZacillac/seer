@@ -1,0 +1,15 @@
+---
+source: seer-core/tests/format_snapshots.rs
+assertion_line: 596
+expression: markdown ().format_confusables (& fixture_confusables_with_failures())
+---
+## Look-alikes: example.com
+
+42 candidates generated, 2 registered.
+
+| Domain | Technique | Registered | Registrar |
+| --- | --- | --- | --- |
+| examp1e.com | homoglyph | 2025-11-02 | Mock Registrar Inc. |
+| exampel.com | transposition | — | — |
+
+_2 look-alikes that DNS did not rule out could not be looked up at the registry._

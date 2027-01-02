@@ -677,7 +677,8 @@ Note: DNS responses are not DNSSEC-validated
   reserved ranges before it is queried.
 - **Scripting.** `--format json` / `yaml` prints the result object (`name`,
   `record_type`, `server`, `answered_locally`, `status`, `flags`, `answers`,
-  `authority`, `wildcard`, `query_time_ms`), or an array of them for several
+  `authority`, `wildcard`, `query_time_ms`, and for `ANY` `failed_types`,
+  the types that got no reply), or an array of them for several
   types, and `--quiet --fields` picks values from it. When some of several
   types fail, the rest still print, each failure is reported on stderr, and
   the command exits `1`.
@@ -1196,7 +1197,7 @@ Propagation checks query **20 public resolvers** in **3 regions** (where the ope
 | `RUST_LOG` | CLI logging level (`trace` / `debug` / `info` / `warn` / `error`) | — |
 | `ARCANUM_LOG_LEVEL` | Logging level or filter for the CLI (where it takes precedence over `RUST_LOG`), seer-server (always JSON lines) and the API's logger. The Python bindings read no log variable: they log through Python's `logging` | — |
 | `ARCANUM_LOG_FORMAT` | CLI log line format: `text` or `json` | `text` |
-| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` writes the daily log file, `0` / `false` / `no` stops it, overriding `[logging] enabled` | off |
+| `ARCANUM_LOG_FILE` | CLI only: `1` / `true` / `yes` / `on` writes the daily log file, `0` / `false` / `no` / `off` stops it, overriding `[logging] enabled` | off |
 | `ARCANUM_LOG_DIR` | Directory for that log file (one that already exists keeps its permissions) | `~/.seer/logs` |
 | `ARCANUM_OTEL_ENDPOINT` | OTLP endpoint for trace export (builds with the `otel` feature only) | — |
 | `SEER_LOG_LEVEL` | API log level; `ARCANUM_LOG_LEVEL` takes precedence when set | `INFO` |
@@ -1220,7 +1221,7 @@ Propagation checks query **20 public resolvers** in **3 regions** (where the ope
 | `SEER_MCP_ALLOWED_HOSTS` | Comma-separated `Host:` values for the MCP `/mcp` endpoint — setting this turns on DNS-rebinding protection | — |
 | `SEER_MCP_ALLOWED_ORIGINS` | Comma-separated `Origin:` values for the MCP `/mcp` endpoint (browser hosts) | — |
 | `SEER_MCP_DRAIN_SECONDS` | `seer-mcp` (stdio) only: after stdin closes, how long to keep answering the requests already read before the rest are cancelled; `0` cancels them at once. The default stays inside the 2 s an MCP host waits after closing stdin before it kills the server; raise it (up to `300`) for scripts that pipe slow calls such as `seer_audit` | `1` |
-| `SEER_SPAMHAUS_DQS_KEY` | Optional [Spamhaus Data Query Service](https://www.spamhaus.com/data-access/free-data-query-service/) key for the blocklist check (`seer blocklist` and the audit's reputation check). Read by the CLI, the Python bindings, seer-api and seer-server. Spamhaus gives no data to queries that come through a public resolver, seer's default, so without a key both Spamhaus lists are usually `unavailable`; with one, Spamhaus SBL/XBL and DBL are asked through their DQS zones, which answer through any resolver. A key Spamhaus rejects makes both lists `unavailable` with a reason naming this variable, never clean. The key is cut from reports, errors and seer-cli's and seer-server's log lines. Free for non-commercial, low-volume use | — |
+| `SEER_SPAMHAUS_DQS_KEY` | Optional [Spamhaus Data Query Service](https://www.spamhaus.com/data-access/free-data-query-service/) key for the blocklist check (`seer blocklist` and the audit's reputation check). Read by the CLI, the Python bindings, seer-api and seer-server. Spamhaus gives no data to queries that come through a public resolver, seer's default, so without a key both Spamhaus lists are usually `unavailable`; with one, Spamhaus SBL/XBL and DBL are asked through their DQS zones, which answer through any resolver. A key Spamhaus rejects, or a value that cannot be a key (16 to 63 letters and digits), makes both lists `unavailable` with a reason naming this variable, never clean. The key is cut from reports, errors and every log seer writes: seer-cli's and seer-server's, the Python bindings' records to `logging` (seer-api, seer-mcp), and the OTLP export, which drops hickory's DNS records while a key is set. Free for non-commercial, low-volume use | — |
 | `WEB_CONCURRENCY` | Uvicorn worker count. `>1` requires a non-`memory://` store (startup refuses otherwise). A worker count passed as `--workers`/`-w` or to `uvicorn.run()` is not visible to the app and not checked: set a shared store yourself | `1` |
 | `UVICORN_WORKERS` | Fallback worker count when `WEB_CONCURRENCY` is unset (same `>1` store rule) | `1` |
 | `SEER_RELOAD` | Uvicorn auto-reload for the `seer-api` entry point (dev only) | `false` |
@@ -1233,7 +1234,8 @@ Initialize a config file at `~/.seer/config.toml`:
 seer config --init
 ```
 
-Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
+Settings: default output format, nameserver (UDP, `tls://`, or `https://`;
+every DNS lookup that names no server of its own uses it),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
 delivery, `audit = true` to audit every watched domain, `certs = true` to

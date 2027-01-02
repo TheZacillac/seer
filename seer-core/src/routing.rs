@@ -206,7 +206,7 @@ impl RoutingChecker {
     /// Test-only: a checker reading DNS from `dns` and RPKI from a loopback
     /// fixture at `rpki_endpoint`.
     #[cfg(test)]
-    fn for_test(dns: DnsResolver, rpki_endpoint: String) -> Self {
+    pub(crate) fn for_test(dns: DnsResolver, rpki_endpoint: String) -> Self {
         Self {
             dns,
             http_timeout: Duration::from_secs(5),
@@ -252,8 +252,16 @@ impl RoutingChecker {
         let domain = normalize_domain(domain)?;
         let mut notes = Vec::new();
         let mut found: Vec<Found> = Vec::new();
-        for &role in roles {
-            let (addresses, role_notes) = self.addresses_for(&domain, role).await;
+        // The roles' lookups are independent: asked side by side, merged in
+        // role order.
+        let domain_ref = domain.as_str();
+        let per_role = futures::future::join_all(
+            roles
+                .iter()
+                .map(|&role| async move { (role, self.addresses_for(domain_ref, role).await) }),
+        )
+        .await;
+        for (role, (addresses, role_notes)) in per_role {
             notes.extend(role_notes);
             for (ip, host) in addresses {
                 match found.iter_mut().find(|f| f.address == ip) {

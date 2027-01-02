@@ -1,7 +1,9 @@
 //! Shared atomic-save plumbing for the `~/.seer` data stores (history,
-//! watchlist, subdomain baselines).
+//! watchlist, subdomain baselines, audit baselines, certificate
+//! baselines) and the `[logging]` edit `seer logs on|off` makes to
+//! `config.toml`.
 //!
-//! One envelope, three callers (each wired up by [`persisted_store!`]):
+//! One envelope (the stores are each wired up by [`persisted_store!`]):
 //! create the parent dir owner-only, write the serialized content to a
 //! per-call-unique sibling temp file created owner-only, flush it to disk,
 //! then `rename` over the target (atomic on POSIX, so a reader never sees a

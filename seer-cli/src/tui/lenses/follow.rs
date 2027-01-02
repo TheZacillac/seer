@@ -163,6 +163,7 @@ mod tests {
             },
             removed: vec![],
             error: None,
+            failed_types: vec![],
         }
     }
 
@@ -195,6 +196,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: Some("NXDOMAIN".into()),
+            failed_types: vec![],
         });
 
         let text = render_text(80, 20, |f| render(f, f.area(), &theme, &follow, 0));

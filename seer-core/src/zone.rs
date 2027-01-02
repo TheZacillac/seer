@@ -20,7 +20,8 @@
 //! text given is read.
 //!
 //! Bounded: `MAX_ZONE_BYTES` of text, `MAX_RRSETS` RRsets queried, a
-//! few at a time under one overall deadline. Each RRset is asked once,
+//! few at a time under one overall deadline. Each RRset is one lookup (at
+//! most two sends through `resolve()`, one raw query below a cut),
 //! through a resolver whose cache starts empty for each check
 //! (`DnsResolver::emptied`), so a server changed a moment ago is seen as it
 //! is now, and one DoT or DoH connection serves the whole check.
@@ -36,8 +37,7 @@ use tokio::time::Instant;
 
 use crate::config::SeerConfig;
 use crate::dns::{
-    in_zone, to_dns_record, DnsQueryResult, DnsRecord, DnsResolver, DnsStatus, RecordData,
-    RecordType,
+    in_zone, to_dns_record, DnsQueryResult, DnsRecord, DnsResolver, DnsStatus, RecordType,
 };
 use crate::error::{Result, SeerError};
 
@@ -344,15 +344,11 @@ fn live_values(record_type: RecordType, records: &[DnsRecord]) -> Vec<String> {
         .filter(|r| r.record_type == record_type)
         // Seer reports a TXT record's joined text; the file's is the same
         // presentation form, so both go through `Display`.
-        .map(|r: &DnsRecord| canonical(record_type, &display(&r.data)))
+        .map(|r: &DnsRecord| canonical(record_type, &r.data.to_string()))
         .collect();
     values.sort();
     values.dedup();
     values
-}
-
-fn display(data: &RecordData) -> String {
-    data.to_string()
 }
 
 /// What became of one RRset of the file.

@@ -96,6 +96,30 @@ pub fn clean_message(message: &str) -> String {
         .collect()
 }
 
+/// Makes log text safe to hand to another process's log (seer-py's bridge
+/// to Python `logging`): the Spamhaus key is cut ([`crate::dnsbl::redact`]),
+/// CR and LF become the two characters `\r` and `\n`, so one record stays
+/// one line and a caller's input cannot forge another, and the remaining
+/// control characters and the invisible format characters (bidi overrides,
+/// zero-width) are removed. Borrowed when nothing changes.
+pub fn log_safe(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = crate::dnsbl::redact(text);
+    let unsafe_char = |c: char| c.is_control() || crate::validation::is_invisible_format(c);
+    if !text.chars().any(unsafe_char) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            c if unsafe_char(c) => {}
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
 /// How expensive an operation is to serve, which sets its rate limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -169,6 +193,29 @@ mod tests {
         // CR/LF, NUL, the ESC of an ANSI sequence, DEL and a C1 control.
         let dirty = "ok\r\n\0\x1b[31mred\x7f\u{9b}end";
         assert_eq!(clean_message(dirty), "ok[31mredend");
+    }
+
+    #[test]
+    fn log_safe_keeps_one_record_on_one_line() {
+        let forged = "x.com\nCRITICAL seer_api forged\r\x1b[31mred\u{202E}\u{9b}\0end";
+        assert_eq!(
+            log_safe(forged),
+            "x.com\\nCRITICAL seer_api forged\\r[31mredend"
+        );
+        assert!(matches!(
+            log_safe("plain line"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn log_safe_cuts_the_spamhaus_key() {
+        let key = crate::dnsbl::TEST_LOG_KEY;
+        let line = format!("querying: 2.0.0.127.{key}.sbl-xbl.dq.spamhaus.net A\n{key}");
+        assert_eq!(
+            log_safe(&line),
+            "querying: 2.0.0.127.<key>.sbl-xbl.dq.spamhaus.net A\\n<key>"
+        );
     }
 
     #[test]

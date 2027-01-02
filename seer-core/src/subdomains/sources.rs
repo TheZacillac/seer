@@ -63,6 +63,11 @@ pub(crate) struct PaginationSpec {
     pub max_pages: usize,
 }
 
+/// Cert Spotter's [`Source::name`]. Its `/v1/issuances` lists unexpired
+/// certificates only, where crt.sh lists expired ones too, so a subdomain
+/// baseline recorded from it alone is incomplete (see `baseline.rs`).
+pub(crate) const CERTSPOTTER_SOURCE_NAME: &str = "certspotter (Certificate Transparency)";
+
 /// The default source chain: crt.sh first (richest data), certspotter as a
 /// fallback for when crt.sh is throttling or down. `certspotter_key`, when
 /// set, authenticates the Cert Spotter requests (higher limits, and the use
@@ -80,7 +85,7 @@ pub(crate) fn default_sources(certspotter_key: Option<&str>) -> Vec<Source> {
             metered: false,
         },
         Source {
-            name: "certspotter (Certificate Transparency)",
+            name: CERTSPOTTER_SOURCE_NAME,
             base: "https://api.certspotter.com".to_string(),
             fetch: Fetch::Paged(PaginationSpec {
                 url_after: certspotter_url_after,

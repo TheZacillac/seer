@@ -11,7 +11,7 @@ use crate::confusables::ConfusableReport;
 use crate::dnsbl::BlocklistReport;
 use crate::drift::DriftReport;
 use crate::headers::HeaderReport;
-use crate::output::{subdomain_status_label, takeover_label};
+use crate::output::{confusables_failed, subdomain_status_label, takeover_label};
 use crate::posture::{EmailPosture, PostureVerdict};
 use crate::routing::RoutingReport;
 use crate::subdomains::{SubdomainBaselineDiff, SubdomainClassification, SubdomainStatus};
@@ -373,8 +373,9 @@ impl MarkdownFormatter {
             report.registered.len()
         ));
         out.push(String::new());
+        let failed = confusables_failed(report).map(|note| format!("_{note}_"));
         if report.registered.is_empty() {
-            out.push("_No registered look-alikes found._".to_string());
+            out.push(failed.unwrap_or_else(|| "_No registered look-alikes found._".to_string()));
             return out.join("\n");
         }
         table_header(
@@ -391,6 +392,10 @@ impl MarkdownFormatter {
                 MdSafe(&r.technique),
                 or_dash(r.registrar.as_deref()),
             ));
+        }
+        if let Some(note) = failed {
+            out.push(String::new());
+            out.push(note);
         }
         out.join("\n")
     }

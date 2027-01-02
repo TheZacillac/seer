@@ -85,6 +85,15 @@ pub struct ConfusableReport {
     pub candidates_checked: usize,
     /// Registered look-alikes, most-recently-registered first.
     pub registered: Vec<RegisteredLookalike>,
+    /// Candidates DNS did not rule out whose registry lookup failed (no
+    /// WHOIS server, a parse failure, a rate limit): neither listed as
+    /// registered nor known to be free.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lookups_failed: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Returns the QWERTY-adjacent keys for `c` (used for fat-finger substitutions).
@@ -513,7 +522,23 @@ pub async fn score_candidates(
     candidates: Vec<ConfusableCandidate>,
     concurrency: usize,
 ) -> (Vec<RegisteredLookalike>, usize) {
-    score_with(lookup, candidates, FanOut::shared(concurrency, 1)).await
+    let scored = score_with(
+        |name| async move { lookup.presence(&name).await },
+        |name| async move { lookup.lookup(&name).await },
+        candidates,
+        FanOut::shared(concurrency, 1),
+    )
+    .await;
+    (scored.registered, scored.checked)
+}
+
+/// What [`score_with`] found.
+struct Scored {
+    registered: Vec<RegisteredLookalike>,
+    /// Candidates that passed the pre-filter and got a full lookup.
+    checked: usize,
+    /// Of those, the ones whose lookup failed.
+    failed: usize,
 }
 
 /// How many pre-filter probes and full lookups one scan runs at a time.
@@ -538,41 +563,62 @@ impl FanOut {
     }
 }
 
-async fn score_with(
-    lookup: &SmartLookup,
+async fn score_with<P, PF, L, LF>(
+    presence: P,
+    lookup: L,
     candidates: Vec<ConfusableCandidate>,
     fan_out: FanOut,
-) -> (Vec<RegisteredLookalike>, usize) {
+) -> Scored
+where
+    P: Fn(String) -> PF,
+    PF: std::future::Future<Output = DnsPresence>,
+    L: Fn(String) -> LF,
+    LF: std::future::Future<Output = Result<LookupResult>>,
+{
     use futures::stream::{self, StreamExt};
 
     // Pre-filter: probe DNS presence and drop NXDOMAIN candidates before any
     // registry query. A wider fan-out is fine here — DNS is far cheaper than a
     // full RDAP+WHOIS race.
+    let presence = &presence;
     let survivors: Vec<ConfusableCandidate> = stream::iter(candidates)
         .map(|cand| async move {
-            survives_prefilter(lookup.presence(&cand.domain).await).then_some(cand)
+            survives_prefilter(presence(cand.domain.clone()).await).then_some(cand)
         })
         .buffer_unordered(fan_out.prefilter)
         .filter_map(|c| async move { c })
         .collect()
         .await;
 
-    let candidates_checked = survivors.len();
+    let checked = survivors.len();
 
-    let mut registered: Vec<RegisteredLookalike> = stream::iter(survivors)
-        .map(|cand| async move {
-            let result = lookup.lookup(&cand.domain).await.ok()?;
-            lookalike_from_result(cand, &result)
-        })
-        .buffer_unordered(fan_out.lookups)
-        .filter_map(|r| async move { r })
-        .collect()
-        .await;
+    // `Err(())`: the lookup failed; `Ok(None)`: it says the name is free.
+    let lookup = &lookup;
+    let outcomes: Vec<std::result::Result<Option<RegisteredLookalike>, ()>> =
+        stream::iter(survivors)
+            .map(|cand| async move {
+                match lookup(cand.domain.clone()).await {
+                    Ok(result) => Ok(lookalike_from_result(cand, &result)),
+                    Err(_) => Err(()),
+                }
+            })
+            .buffer_unordered(fan_out.lookups)
+            .collect()
+            .await;
+    let failed = outcomes.iter().filter(|o| o.is_err()).count();
+    let mut registered: Vec<RegisteredLookalike> = outcomes
+        .into_iter()
+        .filter_map(|o| o.ok().flatten())
+        .collect();
 
     // Freshly-registered squats are the most actionable — newest first,
     // undated entries last.
     rank_lookalikes(&mut registered);
-    (registered, candidates_checked)
+    Scored {
+        registered,
+        checked,
+        failed,
+    }
 }
 
 /// Generates look-alike candidates for `domain` and scores which are
@@ -599,13 +645,19 @@ pub(crate) async fn find_confusables_shared(
     let domain = normalize_domain(domain)?;
     let candidates = generate_candidates(&domain);
     let candidates_generated = candidates.len();
-    let (registered, candidates_checked) =
-        score_with(lookup, candidates, FanOut::shared(concurrency, scans)).await;
+    let scored = score_with(
+        |name| async move { lookup.presence(&name).await },
+        |name| async move { lookup.lookup(&name).await },
+        candidates,
+        FanOut::shared(concurrency, scans),
+    )
+    .await;
     Ok(ConfusableReport {
         domain,
         candidates_generated,
-        candidates_checked,
-        registered,
+        candidates_checked: scored.checked,
+        registered: scored.registered,
+        lookups_failed: scored.failed,
     })
 }
 
@@ -615,6 +667,32 @@ mod tests {
 
     fn domains(candidates: &[ConfusableCandidate]) -> Vec<&str> {
         candidates.iter().map(|c| c.domain.as_str()).collect()
+    }
+
+    /// Regression (INT-7, third review): a candidate DNS did not rule out
+    /// whose registry lookup failed vanished from the report with no trace.
+    #[tokio::test]
+    async fn failed_lookups_are_counted() {
+        let cand = |domain: &str| ConfusableCandidate {
+            domain: domain.into(),
+            technique: "tld-swap".into(),
+        };
+        let scored = score_with(
+            |name| async move {
+                if name == "gone.test" {
+                    DnsPresence::Absent
+                } else {
+                    DnsPresence::Present
+                }
+            },
+            |_| async { Err(crate::SeerError::WhoisServerNotFound("test".into())) },
+            vec![cand("example.test"), cand("example.zz"), cand("gone.test")],
+            FanOut::shared(2, 1),
+        )
+        .await;
+        assert!(scored.registered.is_empty());
+        assert_eq!(scored.checked, 2);
+        assert_eq!(scored.failed, 2);
     }
 
     #[test]
