@@ -21,6 +21,8 @@ pub(crate) struct Source {
     pub base: String,
     /// How the source is fetched.
     pub fetch: Fetch,
+    /// API key sent as `Authorization: Bearer` on every request, if any.
+    pub bearer: Option<String>,
 }
 
 /// How a [`Source`] is fetched: one request, or cursor-paginated.
@@ -49,8 +51,10 @@ pub(crate) struct PaginationSpec {
 }
 
 /// The default source chain: crt.sh first (richest data), certspotter as a
-/// fallback for when crt.sh is throttling or down.
-pub(crate) fn default_sources() -> Vec<Source> {
+/// fallback for when crt.sh is throttling or down. `certspotter_key`, when
+/// set, authenticates the Cert Spotter requests (higher limits, and the use
+/// Cert Spotter asks of production callers); without it they go anonymous.
+pub(crate) fn default_sources(certspotter_key: Option<&str>) -> Vec<Source> {
     vec![
         Source {
             name: "crt.sh (Certificate Transparency)",
@@ -59,6 +63,7 @@ pub(crate) fn default_sources() -> Vec<Source> {
                 build_url: crtsh_url,
                 parse: parse_crtsh,
             },
+            bearer: None,
         },
         Source {
             name: "certspotter (Certificate Transparency)",
@@ -68,6 +73,7 @@ pub(crate) fn default_sources() -> Vec<Source> {
                 parse_page: parse_certspotter_page,
                 max_pages: CERTSPOTTER_MAX_PAGES,
             }),
+            bearer: certspotter_key.map(str::to_string),
         },
     ]
 }

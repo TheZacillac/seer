@@ -20,7 +20,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use seer_core::dns::DelegationReport;
 use seer_core::{
@@ -87,14 +87,15 @@ pub trait Core: Send + Sync {
     /// HTTP status, title, certificate and expiry.
     fn status<'a>(&'a self, domain: &'a str) -> Work<'a, StatusResponse>;
 
-    /// Subdomains from Certificate Transparency logs.
-    fn subdomains<'a>(&'a self, domain: &'a str) -> Work<'a, SubdomainResult>;
+    /// Subdomains from Certificate Transparency logs, read by `ct_by`.
+    fn subdomains<'a>(&'a self, domain: &'a str, ct_by: Instant) -> Work<'a, SubdomainResult>;
     /// [`subdomains`](Self::subdomains), each name resolved and classified
     /// `concurrency` at a time.
     fn subdomains_resolved<'a>(
         &'a self,
         domain: &'a str,
         concurrency: usize,
+        ct_by: Instant,
     ) -> Work<'a, SubdomainClassification>;
     /// Registration, DNS and TLS of two domains side by side.
     fn diff<'a>(&'a self, domain_a: &'a str, domain_b: &'a str) -> Work<'a, DomainDiff>;
@@ -110,9 +111,14 @@ pub trait Core: Send + Sync {
     fn headers<'a>(&'a self, domain: &'a str) -> Work<'a, HeaderReport>;
     /// The graded security audit. The route never sets `allow_active`.
     fn audit<'a>(&'a self, domain: &'a str, options: AuditOptions) -> Work<'a, AuditReport>;
-    /// Takeover exposure of the domain's subdomains, scanned `concurrency`
-    /// at a time.
-    fn takeover<'a>(&'a self, domain: &'a str, concurrency: usize) -> Work<'a, TakeoverReport>;
+    /// Takeover exposure of the domain's subdomains (read from the CT logs
+    /// by `ct_by`), scanned `concurrency` at a time.
+    fn takeover<'a>(
+        &'a self,
+        domain: &'a str,
+        concurrency: usize,
+        ct_by: Instant,
+    ) -> Work<'a, TakeoverReport>;
     /// Registered look-alike domains, checked `concurrency` at a time.
     fn confusables<'a>(&'a self, domain: &'a str, concurrency: usize)
         -> Work<'a, ConfusableReport>;
@@ -200,17 +206,18 @@ impl Core for Clients {
         Box::pin(self.status.check(domain))
     }
 
-    fn subdomains<'a>(&'a self, domain: &'a str) -> Work<'a, SubdomainResult> {
-        Box::pin(self.subdomains.enumerate(domain))
+    fn subdomains<'a>(&'a self, domain: &'a str, ct_by: Instant) -> Work<'a, SubdomainResult> {
+        Box::pin(self.subdomains.enumerate_by(domain, ct_by))
     }
 
     fn subdomains_resolved<'a>(
         &'a self,
         domain: &'a str,
         concurrency: usize,
+        ct_by: Instant,
     ) -> Work<'a, SubdomainClassification> {
         Box::pin(async move {
-            let found = self.subdomains.enumerate(domain).await?;
+            let found = self.subdomains.enumerate_by(domain, ct_by).await?;
             Ok(seer_core::classify_subdomains(
                 &self.dns,
                 &found.domain,
@@ -249,9 +256,14 @@ impl Core for Clients {
         Box::pin(self.auditor.audit(domain, options))
     }
 
-    fn takeover<'a>(&'a self, domain: &'a str, concurrency: usize) -> Work<'a, TakeoverReport> {
+    fn takeover<'a>(
+        &'a self,
+        domain: &'a str,
+        concurrency: usize,
+        ct_by: Instant,
+    ) -> Work<'a, TakeoverReport> {
         Box::pin(async move {
-            let found = self.subdomains.enumerate(domain).await?;
+            let found = self.subdomains.enumerate_by(domain, ct_by).await?;
             seer_core::scan_takeover(
                 &self.dns,
                 &found.domain,
@@ -396,7 +408,7 @@ pub(crate) mod recording {
             self.record(format!("status {domain}"))
         }
 
-        fn subdomains<'a>(&'a self, domain: &'a str) -> Work<'a, SubdomainResult> {
+        fn subdomains<'a>(&'a self, domain: &'a str, _: Instant) -> Work<'a, SubdomainResult> {
             self.record(format!("subdomains {domain}"))
         }
 
@@ -404,6 +416,7 @@ pub(crate) mod recording {
             &'a self,
             domain: &'a str,
             concurrency: usize,
+            _: Instant,
         ) -> Work<'a, SubdomainClassification> {
             self.record(format!("subdomains_resolved {domain} x{concurrency}"))
         }
@@ -447,7 +460,12 @@ pub(crate) mod recording {
             ))
         }
 
-        fn takeover<'a>(&'a self, domain: &'a str, concurrency: usize) -> Work<'a, TakeoverReport> {
+        fn takeover<'a>(
+            &'a self,
+            domain: &'a str,
+            concurrency: usize,
+            _: Instant,
+        ) -> Work<'a, TakeoverReport> {
             self.record(format!("takeover {domain} x{concurrency}"))
         }
 

@@ -10,7 +10,13 @@
 //! waits and pages together — by `SOURCE_BUDGET_TIMEOUTS` of them, so the
 //! whole chain ends within that many timeouts per source. A paginated source
 //! cut short (page cap, a failed later page, the budget) is returned with
-//! [`SubdomainResult::truncated`] set.
+//! [`SubdomainResult::truncated`] set. A caller with its own deadline
+//! (seer-server) uses [`SubdomainEnumerator::enumerate_by`], which races the
+//! fallback against a slow primary instead of running them one after another.
+//!
+//! Cert Spotter is asked anonymously unless `SEER_CERTSPOTTER_API_KEY`
+//! ([`CERTSPOTTER_KEY_ENV`]) holds an SSLMate API key, which is then sent
+//! as a Bearer token on each of its pages; crt.sh takes no key.
 
 #[cfg(feature = "cli")]
 mod baseline;
@@ -20,6 +26,7 @@ mod issuance;
 mod sources;
 
 use std::collections::BTreeSet;
+use std::pin::pin;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -61,11 +68,40 @@ const DEFAULT_CT_TIMEOUT: Duration = Duration::from_secs(30);
 /// waits, over crt.sh and each of up to 10 certspotter pages.
 const SOURCE_BUDGET_TIMEOUTS: u32 = 3;
 
+/// Under a deadline, how far into the time left the fallback sources start
+/// alongside a primary that has not answered yet, as a fraction. The primary
+/// keeps running until the deadline, and its answer wins when it comes.
+const HEDGE_AFTER: (u32, u32) = (1, 3);
+
+/// The environment variable holding an optional Cert Spotter (SSLMate) API
+/// key. A secret, so it is not in `~/.seer/config.toml`.
+pub const CERTSPOTTER_KEY_ENV: &str = "SEER_CERTSPOTTER_API_KEY";
+
 /// Enumerates subdomains using Certificate Transparency logs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SubdomainEnumerator {
     /// Per-request timeout; a source's budget is a multiple of it.
     timeout: Duration,
+    /// Cert Spotter API key, sent with the fallback's requests when set.
+    certspotter_key: Option<String>,
+}
+
+impl std::fmt::Debug for SubdomainEnumerator {
+    // Hand-written so the API key never reaches a log line or panic message.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubdomainEnumerator")
+            .field("timeout", &self.timeout)
+            .field(
+                "certspotter_key",
+                &self.certspotter_key.as_ref().map(|_| "<set>"),
+            )
+            .finish()
+    }
+}
+
+/// A non-blank key, trimmed; blank means none.
+fn clean_key(key: Option<String>) -> Option<String> {
+    key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
 impl Default for SubdomainEnumerator {
@@ -75,11 +111,21 @@ impl Default for SubdomainEnumerator {
 }
 
 impl SubdomainEnumerator {
-    /// An enumerator with the default 30s per-request timeout.
+    /// An enumerator with the default 30s per-request timeout, and the Cert
+    /// Spotter API key from `SEER_CERTSPOTTER_API_KEY` if that is set.
     pub fn new() -> Self {
         Self {
             timeout: DEFAULT_CT_TIMEOUT,
+            certspotter_key: clean_key(std::env::var(CERTSPOTTER_KEY_ENV).ok()),
         }
+    }
+
+    /// Sets (or, with `None`, clears) the Cert Spotter API key. Without one,
+    /// Cert Spotter is asked anonymously, which its terms allow for personal
+    /// or evaluation use at a low hourly limit.
+    pub fn with_certspotter_key(mut self, key: Option<String>) -> Self {
+        self.certspotter_key = clean_key(key);
+        self
     }
 
     /// Builds an enumerator honoring `~/.seer/config.toml`: the per-request
@@ -92,6 +138,11 @@ impl SubdomainEnumerator {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    /// The default CT sources, Cert Spotter carrying this enumerator's key.
+    fn sources(&self) -> Vec<Source> {
+        sources::default_sources(self.certspotter_key.as_deref())
     }
 
     /// Discover subdomains for a domain using Certificate Transparency logs.
@@ -110,44 +161,107 @@ impl SubdomainEnumerator {
     pub async fn enumerate(&self, domain: &str) -> Result<SubdomainResult> {
         let domain = crate::validation::normalize_domain(domain)?;
         debug!(domain = %domain, "Enumerating subdomains via CT logs");
-        enumerate_with_sources(&domain, &sources::default_sources(), self.timeout).await
+        enumerate_with_sources(&domain, &self.sources(), self.timeout, None).await
+    }
+
+    /// [`enumerate`](Self::enumerate), finished by `end`, for a caller with
+    /// a deadline of its own (seer-server's request timeout). crt.sh may run
+    /// until `end`; once a third of the time is gone without its answer,
+    /// Cert Spotter is asked alongside it, and its answer is used only if
+    /// crt.sh has none by `end`. So a slow crt.sh is neither cut short nor
+    /// left to use the whole deadline alone.
+    #[instrument(skip(self), fields(domain = %domain))]
+    pub async fn enumerate_by(
+        &self,
+        domain: &str,
+        end: std::time::Instant,
+    ) -> Result<SubdomainResult> {
+        let domain = crate::validation::normalize_domain(domain)?;
+        let end = Instant::from_std(end);
+        enumerate_with_sources(&domain, &self.sources(), self.timeout, Some(end)).await
+    }
+}
+
+/// The subdomains from `srcs`: each in order, the first that yields a
+/// parseable response winning, or with an `end`, the first raced against the
+/// rest as [`SubdomainEnumerator::enumerate_by`] describes.
+async fn enumerate_with_sources(
+    domain: &str,
+    srcs: &[Source],
+    timeout: Duration,
+    end: Option<Instant>,
+) -> Result<SubdomainResult> {
+    let (Some(end), Some((first, rest))) = (end, srcs.split_first()) else {
+        return in_order(domain, srcs, timeout, end).await;
+    };
+    if rest.is_empty() {
+        return in_order(domain, srcs, timeout, Some(end)).await;
+    }
+    let now = Instant::now();
+    let budget = http::Budget {
+        timeout,
+        deadline: (now + timeout * SOURCE_BUDGET_TIMEOUTS).min(end),
+    };
+    let hedge_at = now + end.saturating_duration_since(now) * HEDGE_AFTER.0 / HEDGE_AFTER.1;
+    let mut primary = pin!(fetch_source(domain, first, budget));
+    let fallback = in_order(domain, rest, timeout, Some(end));
+
+    let early = tokio::select! {
+        fetched = &mut primary => Some(fetched),
+        () = tokio::time::sleep_until(hedge_at) => None,
+    };
+    match early {
+        Some(Ok(found)) => return Ok(found_result(domain, first, found)),
+        Some(Err(e)) => {
+            unavailable(first, &e);
+            return fallback.await;
+        }
+        None => debug!(
+            source = first.name,
+            "CT source slow; asking the fallback alongside"
+        ),
+    }
+    let mut fallback = pin!(fallback);
+    tokio::select! {
+        fetched = &mut primary => match fetched {
+            Ok(found) => Ok(found_result(domain, first, found)),
+            Err(e) => {
+                unavailable(first, &e);
+                fallback.await
+            }
+        },
+        backup = &mut fallback => match primary.await {
+            Ok(found) => Ok(found_result(domain, first, found)),
+            Err(e) => {
+                unavailable(first, &e);
+                backup
+            }
+        },
     }
 }
 
 /// Try each source in order, returning the first that yields a parseable
 /// response. Records the last error so a total failure surfaces a real cause.
 /// Each source runs under its own `SOURCE_BUDGET_TIMEOUTS` budget, so a
-/// primary that eats its whole budget still leaves the fallback its share.
-async fn enumerate_with_sources(
+/// primary that eats its whole budget still leaves the fallback its share,
+/// and none runs past `end`.
+async fn in_order(
     domain: &str,
     srcs: &[Source],
     timeout: Duration,
+    end: Option<Instant>,
 ) -> Result<SubdomainResult> {
     let mut last_err: Option<SeerError> = None;
 
     for src in srcs {
-        let budget = http::Budget {
-            timeout,
-            deadline: Instant::now() + timeout * SOURCE_BUDGET_TIMEOUTS,
-        };
-        let fetched = match &src.fetch {
-            Fetch::Paged(spec) => fetch_paginated(domain, &src.base, spec, budget).await,
-            Fetch::Single { build_url, parse } => {
-                let url = build_url(&src.base, domain);
-                match http::fetch_with_retry(&url, budget).await {
-                    Ok(body) => parse(&body).map(|names| (names, false)),
-                    Err(e) => Err(e),
-                }
-            }
-        };
-        match fetched {
-            Ok((names, truncated)) => {
-                let mut result = build_result(domain, names, src.name);
-                result.truncated = truncated;
-                return Ok(result);
-            }
+        let mut deadline = Instant::now() + timeout * SOURCE_BUDGET_TIMEOUTS;
+        if let Some(end) = end {
+            deadline = deadline.min(end);
+        }
+        match fetch_source(domain, src, http::Budget { timeout, deadline }).await {
+            Ok(found) => return Ok(found_result(domain, src, found)),
             Err(e) => {
-                warn!(source = src.name, error = %e, "CT source unavailable or unparseable, trying next");
+                unavailable(src, &e);
                 last_err = Some(e);
             }
         }
@@ -161,6 +275,38 @@ async fn enumerate_with_sources(
     }))
 }
 
+/// One source's names, and whether it stopped before its last page.
+async fn fetch_source(
+    domain: &str,
+    src: &Source,
+    budget: http::Budget,
+) -> Result<(Vec<String>, bool)> {
+    match &src.fetch {
+        Fetch::Paged(spec) => {
+            fetch_paginated(domain, &src.base, src.bearer.as_deref(), spec, budget).await
+        }
+        Fetch::Single { build_url, parse } => {
+            let url = build_url(&src.base, domain);
+            let body = http::fetch_with_retry(&url, src.bearer.as_deref(), budget).await?;
+            parse(&body).map(|names| (names, false))
+        }
+    }
+}
+
+fn found_result(
+    domain: &str,
+    src: &Source,
+    (names, truncated): (Vec<String>, bool),
+) -> SubdomainResult {
+    let mut result = build_result(domain, names, src.name);
+    result.truncated = truncated;
+    result
+}
+
+fn unavailable(src: &Source, e: &SeerError) {
+    warn!(source = src.name, error = %e, "CT source unavailable or unparseable, trying next");
+}
+
 /// Fetches a cursor-paginated source page by page, accumulating DNS names until
 /// the cursor is exhausted or `max_pages` is reached, every page within the
 /// source's `budget`. A failure on the FIRST page propagates (the source is
@@ -170,6 +316,7 @@ async fn enumerate_with_sources(
 async fn fetch_paginated(
     domain: &str,
     base: &str,
+    bearer: Option<&str>,
     spec: &PaginationSpec,
     budget: http::Budget,
 ) -> Result<(Vec<String>, bool)> {
@@ -178,7 +325,7 @@ async fn fetch_paginated(
 
     for page_num in 0..spec.max_pages {
         let url = (spec.url_after)(base, domain, cursor.as_deref());
-        let page = match http::fetch_with_retry(&url, budget)
+        let page = match http::fetch_with_retry(&url, bearer, budget)
             .await
             .and_then(|body| (spec.parse_page)(&body))
         {
@@ -350,6 +497,7 @@ mod tests {
                     build_url: |b, d| format!("{}/?q={}", b, d),
                     parse: sources::parse_crtsh,
                 },
+                bearer: None,
             },
             Source {
                 name: "fallback",
@@ -358,10 +506,11 @@ mod tests {
                     build_url: |b, d| format!("{}/?domain={}", b, d),
                     parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
                 },
+                bearer: None,
             },
         ];
 
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(result.source, "fallback");
@@ -385,9 +534,10 @@ mod tests {
                 build_url: |b, d| format!("{}/?q={}", b, d),
                 parse: sources::parse_crtsh,
             },
+            bearer: None,
         }];
 
-        let err = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT).await;
+        let err = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None).await;
         assert!(err.is_err());
     }
 
@@ -441,9 +591,10 @@ mod tests {
                 parse_page: sources::parse_certspotter_page,
                 max_pages: 10,
             }),
+            bearer: None,
         }];
 
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(
@@ -466,7 +617,89 @@ mod tests {
                 parse_page: sources::parse_certspotter_page,
                 max_pages,
             }),
+            bearer: None,
         }
+    }
+
+    /// A Cert Spotter key reaches every page as a Bearer token, and a source
+    /// without one sends no Authorization header at all.
+    #[tokio::test]
+    async fn certspotter_key_is_sent_as_bearer_on_every_page() {
+        use wiremock::matchers::{header, query_param, query_param_is_missing};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("authorization", "Bearer test-key"))
+            .and(query_param_is_missing("after"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"[{"id":"1","dns_names":["a.example.com"]}]"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(header("authorization", "Bearer test-key"))
+            .and(query_param("after", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut src = paged_source(server.uri(), 10);
+        src.bearer = Some("test-key".into());
+        let result = enumerate_with_sources("example.com", &[src], TEST_TIMEOUT, None)
+            .await
+            .unwrap();
+        assert_eq!(result.subdomains, vec!["a.example.com"]);
+
+        let anon = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&anon)
+            .await;
+        enumerate_with_sources(
+            "example.com",
+            &[paged_source(anon.uri(), 10)],
+            TEST_TIMEOUT,
+            None,
+        )
+        .await
+        .unwrap();
+        let requests = anon.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization")));
+    }
+
+    /// A rejected key is not retried, and the error names the variable to fix
+    /// without echoing the key.
+    #[tokio::test]
+    async fn rejected_certspotter_key_names_the_env_var() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut src = paged_source(server.uri(), 10);
+        src.bearer = Some("secret-key".into());
+        let err = enumerate_with_sources("example.com", &[src], TEST_TIMEOUT, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(CERTSPOTTER_KEY_ENV), "{err}");
+        assert!(!err.contains("secret-key"), "{err}");
+    }
+
+    #[test]
+    fn certspotter_key_is_trimmed_blank_is_none_and_debug_hides_it() {
+        let e = SubdomainEnumerator::new().with_certspotter_key(Some("  k123 \n".into()));
+        assert_eq!(e.certspotter_key.as_deref(), Some("k123"));
+        let dbg = format!("{e:?}");
+        assert!(!dbg.contains("k123") && dbg.contains("<set>"), "{dbg}");
+        let blank = SubdomainEnumerator::new().with_certspotter_key(Some("   ".into()));
+        assert!(blank.certspotter_key.is_none());
     }
 
     /// A source cut short by its page cap (cursor still pointing at more) or
@@ -493,7 +726,7 @@ mod tests {
 
         // Page cap of 1 with a next cursor.
         let srcs = vec![paged_source(server.uri(), 1)];
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(result.subdomains, vec!["a.example.com"]);
@@ -501,11 +734,90 @@ mod tests {
 
         // Page 2 fails (terminal 400): partial names, truncated.
         let srcs = vec![paged_source(server.uri(), 10)];
-        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT)
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
             .await
             .unwrap();
         assert_eq!(result.subdomains, vec!["a.example.com"]);
         assert!(result.truncated);
+    }
+
+    /// A slow primary (`delay`, with one name) and a fallback that answers
+    /// at once, as the default `crt.sh` then Cert Spotter.
+    async fn slow_then_fast(delay: Duration) -> (MockServer, MockServer, Vec<Source>) {
+        let slow = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"[{"name_value":"p.example.com"}]"#)
+                    .set_delay(delay),
+            )
+            .mount(&slow)
+            .await;
+        let fallback = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"[{"dns_names":["c.example.com"]}]"#),
+            )
+            .mount(&fallback)
+            .await;
+        let srcs = vec![
+            Source {
+                name: "slow",
+                base: slow.uri(),
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?q={}", b, d),
+                    parse: sources::parse_crtsh,
+                },
+                bearer: None,
+            },
+            Source {
+                name: "fallback",
+                base: fallback.uri(),
+                fetch: Fetch::Single {
+                    build_url: |b, d| format!("{}/?domain={}", b, d),
+                    parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
+                },
+                bearer: None,
+            },
+        ];
+        (slow, fallback, srcs)
+    }
+
+    /// Regression: seer-server's request deadline (30 s) was no longer than
+    /// crt.sh's per-request timeout, so a slow crt.sh used all of it and
+    /// the route returned 504 without asking Cert Spotter. With an end, the
+    /// fallback is asked alongside and answers by it.
+    #[tokio::test]
+    async fn a_primary_that_never_answers_leaves_the_fallback_answer() {
+        let (_slow, _fallback, srcs) = slow_then_fast(Duration::from_secs(30)).await;
+        let overall = Duration::from_millis(1500);
+        let started = std::time::Instant::now();
+        let end = Instant::now() + overall;
+        let result =
+            enumerate_with_sources("example.com", &srcs, Duration::from_secs(30), Some(end))
+                .await
+                .unwrap();
+        assert_eq!(result.source, "fallback");
+        assert!(
+            started.elapsed() < overall + Duration::from_millis(500),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Regression: with a fixed two-thirds share, a crt.sh answer that came
+    /// after it was dropped for Cert Spotter's, which can list fewer names.
+    /// Now the primary runs to the end, and its late answer wins.
+    #[tokio::test]
+    async fn a_slow_primary_answer_before_the_end_wins_over_the_fallback() {
+        let (_slow, _fallback, srcs) = slow_then_fast(Duration::from_millis(1200)).await;
+        let end = Instant::now() + Duration::from_millis(1500);
+        let result =
+            enumerate_with_sources("example.com", &srcs, Duration::from_secs(30), Some(end))
+                .await
+                .unwrap();
+        assert_eq!(result.source, "slow");
+        assert_eq!(result.subdomains, vec!["p.example.com"]);
     }
 
     /// Regression: enumeration had no overall bound (4 attempts × 30s plus
@@ -538,6 +850,7 @@ mod tests {
                     build_url: |b, d| format!("{}/?q={}", b, d),
                     parse: sources::parse_crtsh,
                 },
+                bearer: None,
             },
             Source {
                 name: "fallback",
@@ -546,11 +859,12 @@ mod tests {
                     build_url: |b, d| format!("{}/?domain={}", b, d),
                     parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
                 },
+                bearer: None,
             },
         ];
         let timeout = Duration::from_millis(200);
         let started = std::time::Instant::now();
-        let result = enumerate_with_sources("example.com", &srcs, timeout)
+        let result = enumerate_with_sources("example.com", &srcs, timeout, None)
             .await
             .unwrap();
         let elapsed = started.elapsed();

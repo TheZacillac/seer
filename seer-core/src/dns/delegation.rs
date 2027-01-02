@@ -94,7 +94,9 @@ use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument};
 
-use super::resolver::{apply_standard_opts, build_recursive_resolver, fqdn, single_server_config};
+use super::resolver::{
+    apply_standard_opts, build_recursive_resolver, fqdn, single_server_config, FamilyResolver,
+};
 use super::seams::Seams;
 use super::transport::{is_local_no_route, partition_reserved, Transport};
 use super::{dns_name_key, in_zone, DEFAULT_DNS_TIMEOUT};
@@ -492,7 +494,7 @@ pub struct DelegationChecker {
     /// Recursive resolver used to discover the parent zone's NS set and to
     /// resolve nameserver host addresses ("glue", loosely — resolution goes
     /// through recursion rather than the parent's additional section).
-    recursive: TokioResolver,
+    recursive: FamilyResolver,
     /// Sends the exposure probes (AXFR, a recursive query) and returns each
     /// server's response as sent.
     transport: Transport,
@@ -1081,7 +1083,7 @@ impl DelegationChecker {
     async fn recursive_ns_set(&self, zone: &str) -> Result<Vec<String>> {
         match self
             .recursive
-            .lookup(fqdn(zone), HickoryRecordType::NS)
+            .lookup(&fqdn(zone), HickoryRecordType::NS)
             .await
         {
             Ok(lookup) => {
@@ -1104,7 +1106,7 @@ impl DelegationChecker {
         // The resolver sends a lookup that timed out once more
         // (`resolver::RESOLVER_SENDS`), so only this deadline holds the
         // lookup to one per-query timeout.
-        let response = tokio::time::timeout(self.timeout, self.recursive.lookup_ip(fqdn(host)))
+        let response = tokio::time::timeout(self.timeout, self.recursive.lookup_ip(&fqdn(host)))
             .await
             .unwrap_or(Err(NetError::Timeout))
             .map_err(|e| format!("could not resolve {}: {}", host, e))?;
