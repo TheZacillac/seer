@@ -8,12 +8,15 @@
 //! `takeover` categories (registration, mail and DNS belong to the domain
 //! and are graded once, on it). Opt-in checks never run on a host, from
 //! `--with` or `[audit] with`, and a host that refuses HTTPS (a mail or VPN
-//! host named in CT) has `web.headers` not applicable rather than a High.
+//! host named in CT) has `web.headers` and the TLS checks not applicable
+//! rather than a High and incomplete checks.
 //! [`EstateReport`] rolls the results up: the worst grade, each finding
 //! with the hosts that have it, and one gate.
 //!
-//! The number of hosts audited is capped ([`EstateOptions::limit`]); a
-//! capped or cut-short enumeration is said in the report, never hidden.
+//! The names are checked in DNS under the audit timeout, and the number of
+//! hosts audited is capped ([`EstateOptions::limit`]), dangling hosts and
+//! the site's own `www` first, then in alphabetical order; a capped or
+//! cut-short enumeration or DNS check is said in the report, never hidden.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +28,6 @@ use crate::dns::{DnsResolver, RecordType};
 use crate::error::Result;
 use crate::grade::Letter;
 use crate::subdomains::SubdomainEnumerator;
-use crate::validation::normalize_domain;
 
 /// The categories a host under the domain is audited for.
 const HOST_CATEGORIES: [&str; 3] = ["web", "tls", "takeover"];
@@ -114,7 +116,7 @@ impl Auditor {
         domain: &str,
         options: EstateOptions,
     ) -> Result<EstateReport> {
-        let domain = normalize_domain(domain)?;
+        let domain = super::audited_name(domain)?;
         let limit = options.limit.clamp(1, ESTATE_MAX_LIMIT);
         let concurrency = options.concurrency.max(1);
         let (apex, enumerated) = tokio::join!(
@@ -124,30 +126,25 @@ impl Auditor {
         let apex = apex?;
         let enumerated = enumerated?;
 
-        // Unordered, then put back in the CT order the cap goes by:
-        // `buffered` would start nothing new while a slow lookup holds the
-        // head of its queue.
-        let mut found: Vec<(usize, String, Liveness)> =
-            stream::iter(enumerated.subdomains.iter().cloned().enumerate())
-                .map(|(i, host)| async move {
-                    let liveness = liveness(&self.dns, &host).await;
-                    (i, host, liveness)
-                })
-                .buffer_unordered(concurrency.max(8))
-                .collect()
-                .await;
-        found.sort_unstable_by_key(|(i, ..)| *i);
+        let until = tokio::time::Instant::now() + self.deadline;
+        let (found, unchecked) =
+            live_hosts(&self.dns, &enumerated.subdomains, concurrency.max(8), until).await;
         let takeover_skipped = self
             .skip
             .iter()
             .chain(&options.audit.skip)
-            .any(|s| s == "takeover");
+            .any(|s| s.trim() == "takeover");
         let (mut live, mut resolving, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
-        for (_, host, liveness) in found {
+        for (host, liveness) in found {
             match liveness {
                 // First: they are the cheapest to audit and the likeliest
                 // to matter, so the cap never drops them for a web host.
                 Liveness::Dangling if !takeover_skipped => live.push((host, true)),
+                // The site's own `www` leads the rest, which are in
+                // alphabetical order, so the cap never drops it either.
+                Liveness::Resolves if is_own_www(&host, &domain) => {
+                    resolving.insert(0, (host, false));
+                }
                 Liveness::Resolves => resolving.push((host, false)),
                 Liveness::Unknown => unknown.push(host),
                 Liveness::Dangling | Liveness::Dead => {}
@@ -160,6 +157,12 @@ impl Auditor {
         let mut truncated = enumerated.truncated;
         if truncated {
             notes.push("The certificate-log enumeration was cut short.".to_string());
+        }
+        if unchecked > 0 {
+            truncated = true;
+            notes.push(format!(
+                "{unchecked} host name(s) were not checked in DNS before the deadline."
+            ));
         }
         if !unknown.is_empty() {
             let shown = unknown.iter().take(5).cloned().collect::<Vec<_>>();
@@ -272,6 +275,31 @@ enum Liveness {
     Unknown,
 }
 
+/// The [`Liveness`] of each name in `names`, in their order, looked up
+/// `concurrency` at a time until `until`; the second value counts the names
+/// not looked up by then. Unordered, then put back in order: `buffered`
+/// would start nothing new while a slow lookup holds the head of its queue.
+async fn live_hosts(
+    dns: &DnsResolver,
+    names: &[String],
+    concurrency: usize,
+    until: tokio::time::Instant,
+) -> (Vec<(String, Liveness)>, usize) {
+    let mut found: Vec<(usize, Liveness)> = stream::iter(names.iter().enumerate())
+        .map(|(i, host)| async move { (i, liveness(dns, host).await) })
+        .buffer_unordered(concurrency)
+        .take_until(tokio::time::sleep_until(until))
+        .collect()
+        .await;
+    found.sort_unstable_by_key(|(i, _)| *i);
+    let unchecked = names.len() - found.len();
+    let found = found
+        .into_iter()
+        .map(|(i, liveness)| (names[i].clone(), liveness))
+        .collect();
+    (found, unchecked)
+}
+
 /// A and AAAA go out together; the CNAME is asked only when neither
 /// found an address, since most names resolve.
 async fn liveness(dns: &DnsResolver, host: &str) -> Liveness {
@@ -370,6 +398,7 @@ mod tests {
     use hickory_resolver::proto::op::ResponseCode;
     use hickory_resolver::proto::rr::rdata::{A, AAAA, CNAME};
     use hickory_resolver::proto::rr::{Name, RData, RecordType as WireType};
+    use std::time::Duration;
 
     /// Regression: the note said to raise a limit already at its maximum.
     #[test]
@@ -413,6 +442,46 @@ mod tests {
         ] {
             assert_eq!(liveness(&dns, host).await, expected, "{host}");
         }
+    }
+
+    /// Regression: the DNS check of the CT names had no overall deadline,
+    /// so tens of thousands of names (or a lame zone) could hold the estate
+    /// audit for many minutes before the 25 hosts were chosen.
+    #[tokio::test]
+    async fn the_liveness_stage_stops_at_its_deadline() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            (q, WireType::A) if q.starts_with("fast") => {
+                MockReply::Answer(vec![RData::A(A::new(192, 0, 2, 1))])
+            }
+            (q, _) if q.starts_with("fast") => MockReply::NoData,
+            _ => MockReply::NoReply,
+        })
+        .await;
+        let dns = mock_dns_resolver_default(port);
+        let names: Vec<String> = (0..4)
+            .flat_map(|i| {
+                [
+                    format!("fast{i}.example.com"),
+                    format!("slow{i}.example.com"),
+                ]
+            })
+            .collect();
+        let started = tokio::time::Instant::now();
+        let until = started + Duration::from_millis(200);
+        let (found, unchecked) = live_hosts(&dns, &names, 8, until).await;
+        assert!(started.elapsed() < Duration::from_millis(450));
+        assert_eq!(unchecked, 4);
+        let fast: Vec<&str> = found.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(
+            fast,
+            [
+                "fast0.example.com",
+                "fast1.example.com",
+                "fast2.example.com",
+                "fast3.example.com"
+            ]
+        );
+        assert!(found.iter().all(|(_, l)| *l == Liveness::Resolves));
     }
 
     /// A host that resolves costs its two address queries, not a CNAME

@@ -7,7 +7,9 @@
 //!
 //! A failed HTTPS connection to the host itself (refused, remote
 //! unreachable, TLS handshake failure) is a finding — the site is not
-//! reachable over HTTPS — reported by the `web.headers` check; any other
+//! reachable over HTTPS — reported by the `web.headers` check (on an estate
+//! host below the domain it only means nothing serves HTTPS there, so the
+//! check is not applicable); any other
 //! fetch failure (a timeout, no route from this host, or a redirect target
 //! that fails after the host answered) is unknown (incomplete).
 

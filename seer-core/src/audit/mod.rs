@@ -16,6 +16,8 @@
 //! - [`baseline`] — accepted findings, so the gate fails only on new ones.
 //! - `export` — the report as SARIF 2.1.0 and JUnit XML
 //!   ([`AuditReport::to_sarif`], [`AuditReport::to_junit`]).
+//! - `estate` — the domain and its live CT hosts in one report
+//!   ([`Auditor::audit_estate`]).
 //! - `checks` — the adapter table; every adapter maps its source's typed
 //!   report through a pure function, reading structured fields only.
 //!
@@ -355,12 +357,13 @@ impl Auditor {
         options: AuditOptions,
         below_domain: bool,
     ) -> Result<AuditReport> {
-        let domain = normalize_domain(input)?;
+        let domain = audited_name(input)?;
         let host = normalize_host(input)?;
-        let skip: Vec<String> = self.skip.iter().chain(&options.skip).cloned().collect();
-        let with: Vec<String> = self.with.iter().chain(&options.with).cloned().collect();
+        let skip = selectors(self.skip.iter().chain(&options.skip));
+        let with = selectors(self.with.iter().chain(&options.with));
+        let only = selectors(&options.only);
         let selection = checks::Selection {
-            only: &options.only,
+            only: &only,
             skip: &skip,
             with: &with,
             third_party: self.third_party && !options.no_third_party,
@@ -381,9 +384,61 @@ impl Auditor {
     }
 }
 
+/// `input` as a registration-level name; an IP address is refused, since
+/// every check of the audit is about a domain.
+pub(crate) fn audited_name(input: &str) -> Result<String> {
+    let domain = normalize_domain(input)?;
+    if domain.parse::<std::net::IpAddr>().is_ok() {
+        return Err(crate::error::SeerError::InvalidInput(
+            "the audit takes a domain name, not an IP address".to_string(),
+        ));
+    }
+    Ok(domain)
+}
+
+/// Check selectors trimmed, empty ones dropped: `"takeover, email.blocklist"`
+/// split at the comma is two names.
+fn selectors<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    names
+        .into_iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: an IPv4 address passed normalization and was graded as
+    /// a domain with no SPF or DMARC.
+    #[tokio::test]
+    async fn an_ip_address_is_refused() {
+        for input in ["93.184.216.34", "https://93.184.216.34/"] {
+            let err = Auditor::new()
+                .audit(input, AuditOptions::default())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, crate::error::SeerError::InvalidInput(_)),
+                "{input}"
+            );
+        }
+        assert!(audited_name("example.com").is_ok());
+    }
+
+    /// Regression: `skip: "takeover, email.blocklist"` (the Action's comma
+    /// list with a space) was an unknown check `" email.blocklist"`.
+    #[test]
+    fn selectors_are_trimmed() {
+        let names = [
+            " takeover".to_string(),
+            String::new(),
+            "email.blocklist ".to_string(),
+        ];
+        assert_eq!(selectors(&names), ["takeover", "email.blocklist"]);
+    }
 
     #[tokio::test]
     async fn invalid_input_is_the_only_error() {
