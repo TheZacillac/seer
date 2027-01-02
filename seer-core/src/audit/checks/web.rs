@@ -754,6 +754,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             redirects: 0,
+            own_hsts: None,
         };
         let graded = |headers: &[(&str, &str)]| {
             let r = build_report("example.com".into(), &response(headers));

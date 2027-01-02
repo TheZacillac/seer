@@ -305,6 +305,7 @@ mod tests {
                     status: 200,
                     headers: vec![("content-type".into(), content_type.into())],
                     redirects: 0,
+                    own_hsts: None,
                 },
                 Ok(r#"<img src="http://x.test/a.png">"#.to_string()),
             ))

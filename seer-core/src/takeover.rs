@@ -1094,6 +1094,7 @@ mod tests {
                 status,
                 headers: vec![],
                 redirects: 0,
+                own_hsts: None,
             },
             body: body.to_string(),
         }

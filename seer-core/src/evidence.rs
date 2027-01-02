@@ -417,6 +417,7 @@ mod tests {
             final_url: "https://shop.example.test/".into(),
             status: 200,
             redirects: 0,
+            own_hsts: None,
             headers: vec![],
         };
         let capture = http_capture("https://shop.example.test/".into(), head, body).unwrap();

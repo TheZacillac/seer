@@ -559,6 +559,7 @@ mod tests {
                     status,
                     headers: Vec::new(),
                     redirects: 0,
+                    own_hsts: None,
                 },
                 body: body.into(),
             })

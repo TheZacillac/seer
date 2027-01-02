@@ -78,10 +78,16 @@ pub(crate) struct ResponseHead {
     pub headers: Vec<(String, String)>,
     /// Number of redirect hops followed to reach `final_url`.
     pub redirects: usize,
+    /// `Strict-Transport-Security` as the requested host itself sent it
+    /// over HTTPS: its last response before the chain left it (RFC 6797
+    /// §8.1: HSTS binds the host that sent it, so a redirect target's
+    /// header says nothing about this host). `None` when no such response
+    /// was seen (a walk that started on plain HTTP, or a hand-built head).
+    pub own_hsts: Option<Option<String>>,
 }
 
 impl ResponseHead {
-    fn of(response: &reqwest::Response, redirects: usize) -> Self {
+    fn of(response: &reqwest::Response, redirects: usize, own_hsts: OwnHsts) -> Self {
         Self {
             final_url: response.url().to_string(),
             status: response.status().as_u16(),
@@ -98,6 +104,7 @@ impl ResponseHead {
                 })
                 .collect(),
             redirects,
+            own_hsts,
         }
     }
 
@@ -116,6 +123,19 @@ impl ResponseHead {
             .filter(move |(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
+}
+
+/// [`ResponseHead::own_hsts`], as the redirect walk records it.
+type OwnHsts = Option<Option<String>>;
+
+/// Whether a hop to `url` is the requested host's own, over HTTPS: the
+/// responses whose HSTS binds that host.
+fn is_own_https_hop(url: &Url, requested_host: Option<&str>) -> bool {
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .zip(requested_host)
+            .is_some_and(|(h, r)| h.eq_ignore_ascii_case(r))
 }
 
 /// A fetched HTTP response: its head plus the capped body.
@@ -251,8 +271,8 @@ impl GuardedFetcher {
     pub(crate) async fn get_bytes(&self, url: &str) -> Result<(ResponseHead, Vec<u8>)> {
         let deadline = self.deadline();
         let mut chain = Vec::new();
-        let response = self.send_until(url, &mut chain, deadline).await?;
-        let head = ResponseHead::of(&response, chain.len().saturating_sub(1));
+        let (response, own) = self.send_until(url, &mut chain, deadline).await?;
+        let head = ResponseHead::of(&response, chain.len().saturating_sub(1), own);
         let body = self.read_body_until(response, deadline).await?;
         Ok((head, body))
     }
@@ -266,7 +286,7 @@ impl GuardedFetcher {
     /// timeout, which spans the body, so a later read stays within it.
     pub async fn send(&self, url: &str) -> Result<(reqwest::Response, usize)> {
         let mut chain = Vec::new();
-        let response = self.send_until(url, &mut chain, self.deadline()).await?;
+        let (response, _) = self.send_until(url, &mut chain, self.deadline()).await?;
         Ok((response, chain.len().saturating_sub(1)))
     }
 
@@ -279,7 +299,7 @@ impl GuardedFetcher {
         let result = self
             .send_until(url, &mut chain, self.deadline())
             .await
-            .map(|response| ResponseHead::of(&response, chain.len().saturating_sub(1)));
+            .map(|(response, own)| ResponseHead::of(&response, chain.len().saturating_sub(1), own));
         Traced { chain, result }
     }
 
@@ -302,8 +322,8 @@ impl GuardedFetcher {
         let deadline = self.deadline();
         let mut chain = Vec::new();
         let result = match self.send_until(url, &mut chain, deadline).await {
-            Ok(response) => {
-                let head = ResponseHead::of(&response, chain.len().saturating_sub(1));
+            Ok((response, own)) => {
+                let head = ResponseHead::of(&response, chain.len().saturating_sub(1), own);
                 let body = self.read_body_until(response, deadline).await;
                 Ok((head, body.map(|body| lossy(&body))))
             }
@@ -324,7 +344,7 @@ impl GuardedFetcher {
         url: &str,
         chain: &mut Vec<String>,
         deadline: tokio::time::Instant,
-    ) -> std::result::Result<reqwest::Response, SendError> {
+    ) -> std::result::Result<(reqwest::Response, OwnHsts), SendError> {
         match tokio::time::timeout_at(deadline, self.walk(url, chain, deadline)).await {
             Ok(result) => result,
             Err(_) => Err(SendError::Other(SeerError::Timeout(format!(
@@ -335,14 +355,16 @@ impl GuardedFetcher {
     }
 
     /// The redirect walk behind every fetch: records each URL in `chain`
-    /// before requesting it and classifies a failed connect. Each hop's
-    /// client gets what is left of `deadline` as its total timeout.
+    /// before requesting it and classifies a failed connect, and returns
+    /// the final response with the requested host's own HSTS
+    /// ([`ResponseHead::own_hsts`]). Each hop's client gets what is left of
+    /// `deadline` as its total timeout.
     async fn walk(
         &self,
         url: &str,
         chain: &mut Vec<String>,
         deadline: tokio::time::Instant,
-    ) -> std::result::Result<reqwest::Response, SendError> {
+    ) -> std::result::Result<(reqwest::Response, OwnHsts), SendError> {
         let mut url = Url::parse(url).map_err(|e| {
             SendError::Other(SeerError::HttpError(format!(
                 "invalid URL '{}': {}",
@@ -350,6 +372,9 @@ impl GuardedFetcher {
             )))
         })?;
         let mut visited: HashSet<String> = HashSet::new();
+        let requested_host = url.host_str().map(str::to_ascii_lowercase);
+        let mut own_hsts: OwnHsts = None;
+        let mut left_host = false;
 
         for hop in 0..=MAX_REDIRECTS {
             if !visited.insert(url.as_str().to_string()) {
@@ -390,8 +415,17 @@ impl GuardedFetcher {
                 .await
                 .map_err(|e| classify_send_error(e, hop == 0))?;
 
+            left_host |= !is_own_https_hop(&url, requested_host.as_deref());
+            if !left_host {
+                own_hsts = Some(
+                    response
+                        .headers()
+                        .get(reqwest::header::STRICT_TRANSPORT_SECURITY)
+                        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
+                );
+            }
             if !self.follow_redirects {
-                return Ok(response);
+                return Ok((response, own_hsts));
             }
             // A 3xx with no `Location` has nowhere to go and is the final
             // response (RFC 9110 §15.4: `Location` is optional for 300 and
@@ -402,7 +436,7 @@ impl GuardedFetcher {
                 .then(|| response.headers().get(reqwest::header::LOCATION))
                 .flatten();
             let Some(location) = location else {
-                return Ok(response);
+                return Ok((response, own_hsts));
             };
             // Raw UTF-8 bytes (`/café` unencoded) are read as browsers read
             // them; `join` percent-encodes them.
@@ -933,6 +967,36 @@ mod tests {
                 format!("{}/end", server.uri())
             ]
         );
+    }
+
+    /// Regression: HSTS was graded on the redirect target's response, so an
+    /// apex that redirects to a `www` with HSTS read as HSTS-protected.
+    #[test]
+    fn only_the_requested_hosts_https_hops_are_its_own() {
+        let own = |url: &str| is_own_https_hop(&Url::parse(url).unwrap(), Some("example.com"));
+        assert!(own("https://example.com/"));
+        assert!(own("https://EXAMPLE.com/en/"));
+        assert!(!own("https://www.example.com/"));
+        assert!(!own("http://example.com/"));
+    }
+
+    /// A walk over plain HTTP records no HSTS of the host's own.
+    #[tokio::test]
+    async fn a_plain_http_walk_has_no_own_hsts() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).insert_header("strict-transport-security", "max-age=1"),
+            )
+            .mount(&server)
+            .await;
+        let head = GuardedFetcher::new()
+            .allowing_private_hosts()
+            .get_head_traced(&format!("{}/", server.uri()))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(head.own_hsts, None);
     }
 
     #[tokio::test]
