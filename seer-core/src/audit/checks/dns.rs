@@ -10,7 +10,7 @@
 //! Lame nameservers split on [`LameKind`]: one that answered wrongly
 //! (REFUSED, non-authoritative, referral, …) is definitive and High; one
 //! that gave no usable response may be dead or may be a lost probe, so it is
-//! Medium and never caps the grade.
+//! Medium, not High, so it caps the letter at A rather than C.
 //!
 //! A nameserver that hands a stranger the zone (AXFR) or resolves for one
 //! (open recursion) is Medium; a zone no IPv6-only resolver can reach is

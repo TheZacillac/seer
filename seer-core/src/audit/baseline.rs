@@ -8,7 +8,8 @@
 //! report against it and changes the gate: accepted findings no longer fail
 //! it, at the severity they were accepted with or below, and any new
 //! finding above Info does. An accepted finding counts as new again when it
-//! becomes more severe or affects one more mail host or DKIM selector.
+//! becomes more severe or names one more subject (a mail host, DKIM
+//! selector, port, cookie, URL… — [`Finding::subjects`]).
 //!
 //! The baseline is a small JSON file the caller names (kept beside the code
 //! it gates, so CI sees it), not a `~/.seer` store. [`AuditBaseline::load`]

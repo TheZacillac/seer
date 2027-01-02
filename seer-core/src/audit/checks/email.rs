@@ -314,7 +314,7 @@ fn mx_findings(domain: &str, issues: &[MxIssue]) -> Vec<Finding> {
                 "MX host is a CNAME alias",
             )
             .evidence(aliases.join(", "))
-.subjects(aliases)
+            .subjects(aliases)
             .fix("Point the MX record at the canonical host name: RFC 2181 forbids an alias, and some senders refuse it."),
         );
     }
