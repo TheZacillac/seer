@@ -36,11 +36,16 @@ import seer
         ("/svcb/example.com", "https_service", ("example.com",)),
         ("/posture/example.com", "posture", ("example.com",)),
         ("/headers/example.com", "headers", ("example.com",)),
-        ("/audit/example.com", "audit", ("example.com", [], [], True, None)),
+        ("/audit/example.com", "audit", ("example.com", [], [], True, None, [])),
         (
             "/audit/example.com?only=tls,email&skip=tls.caa&third_party=false&format=sarif",
             "audit",
-            ("example.com", ["tls", "email"], ["tls.caa"], False, "sarif"),
+            ("example.com", ["tls", "email"], ["tls.caa"], False, "sarif", []),
+        ),
+        (
+            "/audit/example.com?with=tls.ct-issuers,web.exposure",
+            "audit",
+            ("example.com", [], [], True, None, ["tls.ct-issuers", "web.exposure"]),
         ),
         ("/takeover/example.com", "takeover", ("example.com", 10)),
         ("/confusables/example.com", "confusables", ("example.com", 10)),

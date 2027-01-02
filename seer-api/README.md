@@ -137,7 +137,7 @@ Available only when `SEER_DOCS_ENABLED=true`:
 | `/svcb/{domain}` | GET | HTTPS (SVCB) records, Alt-Svc, and HTTP/3 and ECH advertisement |
 | `/posture/{domain}` | GET | Email/DNS security posture |
 | `/headers/{domain}` | GET | HTTP security header + cookie audit |
-| `/audit/{domain}` | GET | Graded security assessment across email, web, TLS, DNS, takeover and registration (`5/minute`). `only` and `skip` (comma-separated check or category names) and `third_party=false` choose the checks; `format=sarif` returns SARIF 2.1.0 and `format=junit` JUnit XML (`application/xml`) |
+| `/audit/{domain}` | GET | Graded security assessment across email, web, TLS, DNS, takeover and registration (`5/minute`). `only` and `skip` (comma-separated check or category names), `with` (opt-in checks to add: `tls.ct-issuers`, `web.exposure` or `all`; the CLI-only active probes never run here) and `third_party=false` choose the checks; `format=sarif` returns SARIF 2.1.0 and `format=junit` JUnit XML (`application/xml`) |
 | `/takeover/{domain}` | GET | Subdomain takeover exposure scan |
 | `/confusables/{domain}` | GET | Look-alike (typosquat) generation |
 | `/tld/{tld}` | GET | TLD info (WHOIS server, RDAP endpoint) |
@@ -337,7 +337,7 @@ All tools, on both transports:
 | `seer_https_service` | HTTPS (SVCB) records, Alt-Svc, and HTTP/3 and ECH advertisement |
 | `seer_posture` | Email/DNS security posture |
 | `seer_headers` | HTTP security header + cookie audit (graded A+–F) |
-| `seer_audit` | Graded security assessment across email, web, TLS, DNS, takeover and registration (`5/minute`). Optional `only`, `skip`, `third_party` and `format` (`json`, `sarif`, `junit`) |
+| `seer_audit` | Graded security assessment across email, web, TLS, DNS, takeover and registration (`5/minute`). Optional `only`, `skip`, `with` (opt-in checks to add), `third_party` and `format` (`json`, `sarif`, `junit`) |
 | `seer_takeover` | Subdomain takeover scan (HTTP-confirmed) |
 | `seer_confusables` | Look-alike (typosquat) generation |
 | `seer_tld_info` | TLD info (WHOIS server, RDAP endpoint) |
