@@ -566,6 +566,20 @@ impl RdapResponse {
     /// walkers to a stack-overflow abort.
     const MAX_ENTITY_DEPTH: usize = 16;
 
+    /// Most entities accepted in the whole tree, and most members of each
+    /// top-level list: far above any real record (a .com domain has a
+    /// handful of entities and at most 13 nameservers), low enough that a
+    /// record kept in the lookup cache stays small, as `trim_raw_response`
+    /// keeps a WHOIS body small.
+    const MAX_ENTITIES: usize = 256;
+    const MAX_LIST: [(&'static str, usize); 5] = [
+        ("nameservers", 64),
+        ("remarks", 64),
+        ("notices", 64),
+        ("links", 256),
+        ("events", 256),
+    ];
+
     /// Recursively verifies that `entities` nesting stays within
     /// `MAX_ENTITY_DEPTH`. `depth` is the current walker depth, starting
     /// at 0 for the top-level `RdapResponse.entities` slice.
@@ -582,15 +596,24 @@ impl RdapResponse {
     /// load-bearing here — do NOT call `serde_json`'s
     /// `disable_recursion_limit()` on the RDAP deserialization path, or deeply
     /// nested attacker JSON could exhaust the stack.
-    fn walk_depth(entities: &[RdapEntity], depth: usize) -> Result<()> {
+    /// Also counts the entities walked into `total`, refusing more than
+    /// `MAX_ENTITIES`.
+    fn walk_depth(entities: &[RdapEntity], depth: usize, total: &mut usize) -> Result<()> {
         if depth >= Self::MAX_ENTITY_DEPTH {
             return Err(SeerError::RdapError(format!(
                 "RDAP entities exceed max nesting depth {}",
                 Self::MAX_ENTITY_DEPTH
             )));
         }
+        *total += entities.len();
+        if *total > Self::MAX_ENTITIES {
+            return Err(SeerError::RdapError(format!(
+                "RDAP response has more than {} entities",
+                Self::MAX_ENTITIES
+            )));
+        }
         for e in entities {
-            Self::walk_depth(&e.entities, depth + 1)?;
+            Self::walk_depth(&e.entities, depth + 1, total)?;
         }
         Ok(())
     }
@@ -635,7 +658,21 @@ impl RdapResponse {
     /// such a body would otherwise parse as an empty "registered" record.
     pub fn validate(&self) -> Result<()> {
         self.validate_size()?;
-        Self::walk_depth(&self.entities, 0)?;
+        Self::walk_depth(&self.entities, 0, &mut 0)?;
+        let lengths = [
+            self.nameservers.len(),
+            self.remarks.len(),
+            self.notices.len(),
+            self.links.len(),
+            self.events.len(),
+        ];
+        for ((name, max), len) in Self::MAX_LIST.iter().zip(lengths) {
+            if len > *max {
+                return Err(SeerError::RdapError(format!(
+                    "RDAP response has {len} {name} (max {max})"
+                )));
+            }
+        }
         if self.extra.contains_key("errorCode") {
             return Err(SeerError::RdapError(
                 "server returned an RDAP error object instead of a record".to_string(),
@@ -1160,6 +1197,34 @@ mod tests {
             .push(nested_entity(RdapResponse::MAX_ENTITY_DEPTH - 1));
         let err = resp.validate().unwrap_err();
         assert!(err.to_string().contains("max nesting depth"));
+    }
+
+    /// Regression: the lookup cache trims a WHOIS body but kept an RDAP
+    /// record whole, so a 10 MB answer of notices or entities stayed in
+    /// memory for every domain under its TLD.
+    #[test]
+    fn validate_bounds_the_lists_and_entities() {
+        let body = serde_json::json!({
+            "objectClassName": "domain",
+            "ldhName": "example.com",
+            "notices": vec![serde_json::json!({"title": "x"}); 10_000],
+        });
+        let resp: RdapResponse = serde_json::from_value(body).unwrap();
+        let err = resp.validate().unwrap_err().to_string();
+        assert!(err.contains("10000 notices"), "{err}");
+
+        let mut resp = RdapResponse {
+            ldh_name: Some("example.com".into()),
+            ..Default::default()
+        };
+        resp.entities = vec![nested_entity(0); RdapResponse::MAX_ENTITIES + 1];
+        assert!(resp
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("entities"));
+        resp.entities.truncate(RdapResponse::MAX_ENTITIES);
+        assert!(resp.validate().is_ok());
     }
 
     #[test]
