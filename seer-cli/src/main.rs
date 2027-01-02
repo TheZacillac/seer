@@ -200,9 +200,10 @@ enum Commands {
         #[arg(value_name = "FILE")]
         file: String,
 
-        /// Record type for dig/prop operations
-        #[arg(value_name = "TYPE", default_value = "A")]
-        record_type: String,
+        /// Record type for dig/prop operations (default A; other
+        /// operations take none)
+        #[arg(value_name = "TYPE")]
+        record_type: Option<String>,
 
         /// Output CSV file path (defaults to <input>_results.csv)
         #[arg(short, long, value_name = "OUTPUT")]
@@ -1027,7 +1028,10 @@ async fn execute_command(
             let request = bulk::BulkRequest {
                 operation,
                 input: file,
-                record_type: try_parse_record_type(&record_type)?,
+                record_type: record_type
+                    .as_deref()
+                    .map(try_parse_record_type)
+                    .transpose()?,
                 output: csv,
                 progress,
             };
@@ -1160,14 +1164,9 @@ async fn watch_command(
         manage::WatchCheck::Report(report) => report,
     };
     output.show_payload(&Payload::Watch(report.clone()));
-    // Best-effort webhook delivery of the report: the --webhook flag
-    // overrides the config file's watch.webhook_url. A failed POST warns on
-    // stderr but never alters the check's exit code below.
-    if let Some(url) = webhook.as_deref().or(config.watch.webhook_url.as_deref()) {
-        let client = seer_core::webhook::WebhookClient::from_config(config);
-        if let Err(e) = client.post_json(url, &report).await {
-            eprintln!("{} webhook delivery failed: {}", "Warning:".ctp_yellow(), e);
-        }
+    // A failed POST warns on stderr but never alters the exit code below.
+    if let Some(warning) = manage::deliver_watch_report(&report, webhook.as_deref(), config).await {
+        eprintln!("{} {warning}", "Warning:".ctp_yellow());
     }
     Ok(watch_exit_code(&report, fail_on))
 }
