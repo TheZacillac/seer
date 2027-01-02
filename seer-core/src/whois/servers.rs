@@ -478,7 +478,7 @@ pub fn get_registry_url(tld: &str) -> String {
 pub const RDAP_ONLY_TLDS: &str = "
     ads android app boo cal channel chrome dad day dclk dev docs drive eat esq fly foo gbiz gle
     gmail goog google guge hangout here how ing map meet meme mov new nexus page phd play prod prof
-    rsvp search soy youtube zip xn--flw351e xn--q9jyb4c xn--qcka1pmc みんな グーグル 谷歌
+    rsvp search soy xn--flw351e xn--q9jyb4c xn--qcka1pmc youtube zip みんな グーグル 谷歌
 ";
 
 /// TLDs whose port-43 WHOIS servers are dead and were removed from
@@ -488,10 +488,10 @@ pub const RDAP_ONLY_TLDS: &str = "
 /// fall back to `lookup_tld`'s registry-URL guidance. IDN TLDs appear in both
 /// Unicode and punycode forms, matching how `WHOIS_SERVERS` keyed them.
 pub const WHOIS_RETIRED_TLDS: &str = "
-    apple brussels cymru wales vlaanderen pharmacy na xn--p1acf рус lk xn--fzc2c9e2c ලංකා
-    xn--xkc2al3hye2a இலங்கை mt xn--wgbh1c مصر archi bet bio black blue circle global got green info
-    jot kim lgbt llc lotto mobi onl organic pet pink poker pro promo red safety shiksha ski vote
-    voto watches xn--5tzm5g xn--6frz82g zara 网站 移动
+    apple archi bet bio black blue brussels circle cymru global got green info jot kim lgbt lk llc
+    lotto mobi mt na onl organic pet pharmacy pink poker pro promo red safety shiksha ski
+    vlaanderen vote voto wales watches xn--5tzm5g xn--6frz82g xn--fzc2c9e2c xn--p1acf xn--wgbh1c
+    xn--xkc2al3hye2a zara рус مصر இலங்கை ලංකා 移动 网站
 ";
 
 /// Delegated TLDs for which IANA publishes no `whois:` server at all — mostly
@@ -796,6 +796,13 @@ mod all_tlds_tests {
             assert_sorted(host, tlds.split_ascii_whitespace());
         }
         assert_sorted("IDN_ALIASES", IDN_ALIASES.split_ascii_whitespace());
+        for (list, tlds) in [
+            ("RDAP_ONLY_TLDS", RDAP_ONLY_TLDS),
+            ("WHOIS_RETIRED_TLDS", WHOIS_RETIRED_TLDS),
+            ("NO_WHOIS_TLDS", NO_WHOIS_TLDS),
+        ] {
+            assert_sorted(list, tlds.split_ascii_whitespace());
+        }
     }
 
     /// `get_whois_server` accepts either form of an IDN TLD (and any casing);
