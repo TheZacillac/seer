@@ -18,6 +18,7 @@
 
 use std::net::IpAddr;
 
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::config::SeerConfig;
@@ -222,7 +223,7 @@ impl StackChecker {
         let (ns_network, mx_network, web_network) = tokio::join!(
             self.network_of_first(first(&ns)),
             self.network_of_first(first(&mx)),
-            self.network_of(&host),
+            self.network_of(&host).boxed(),
         );
         for (layer, table, hosts, network) in [
             (StackLayer::Dns, DNS_PROVIDERS, ns, ns_network),
@@ -266,7 +267,7 @@ impl StackChecker {
 
     /// [`network_of`](Self::network_of) for `host`, when there is one.
     async fn network_of_first(&self, host: Option<String>) -> Option<Network> {
-        Some(self.network_of(&host?).await)
+        Some(self.network_of(&host?).boxed().await)
     }
 
     /// The network announcing `host`'s first public address.
