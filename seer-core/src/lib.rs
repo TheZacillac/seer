@@ -190,7 +190,9 @@ pub use mailreport::{
 #[cfg(feature = "cli")]
 pub use output::{OutputFormat, OutputFormatter};
 pub use parked::{ParkedReport, ParkingChecker, SiteUse};
-pub use portfolio::{portfolio, PortfolioDomain, PortfolioReport, PortfolioSummary};
+pub use portfolio::{
+    portfolio, portfolio_domains, PortfolioDomain, PortfolioReport, PortfolioSummary,
+};
 pub use posture::{
     lookup_email_posture, BimiPolicy, DanePolicy, DmarcPolicy, EmailPosture,
     ExternalReportDestination, MailExchangers, MtaStsPolicy, MxIssue, MxIssueKind, PostureVerdict,

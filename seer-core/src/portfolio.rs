@@ -125,21 +125,14 @@ pub async fn portfolio(lookup: &SmartLookup, domains: &[String]) -> Result<Portf
     .await
 }
 
-/// [`portfolio`] with the lookup and the clock as parameters (the tests'
-/// seam).
-async fn portfolio_with<F, Fut>(
-    domains: &[String],
-    now: Timestamp,
-    lookup: F,
-) -> Result<PortfolioReport>
-where
-    F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = Result<LookupResult>>,
-{
+/// The domains [`portfolio`] looks up from `lines` — blank lines and `#`
+/// comments skipped, names normalized, duplicates dropped, at most
+/// [`MAX_DOMAINS`] — with a note for each line skipped and for a cut list.
+pub fn portfolio_domains(lines: &[String]) -> (Vec<String>, Vec<String>) {
     let mut notes = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
-    for raw in domains {
+    for raw in lines {
         let raw = raw.trim();
         if raw.is_empty() || raw.starts_with('#') {
             continue;
@@ -153,17 +146,32 @@ where
             Err(_) => notes.push(format!("{raw:?} is not a valid domain name; skipped.")),
         }
     }
-    if names.is_empty() {
-        return Err(SeerError::InvalidInput(
-            "the portfolio holds no valid domain name".into(),
-        ));
-    }
     if names.len() > MAX_DOMAINS {
         notes.push(format!(
             "Reading the first {MAX_DOMAINS} of {} domains.",
             names.len()
         ));
         names.truncate(MAX_DOMAINS);
+    }
+    (names, notes)
+}
+
+/// [`portfolio`] with the lookup and the clock as parameters (the tests'
+/// seam).
+async fn portfolio_with<F, Fut>(
+    domains: &[String],
+    now: Timestamp,
+    lookup: F,
+) -> Result<PortfolioReport>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<LookupResult>>,
+{
+    let (names, notes) = portfolio_domains(domains);
+    if names.is_empty() {
+        return Err(SeerError::InvalidInput(
+            "the portfolio holds no valid domain name".into(),
+        ));
     }
 
     let lookup = &lookup;
@@ -305,6 +313,24 @@ pub fn summarize(rows: &[PortfolioDomain]) -> PortfolioSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The CLI's spinner counted raw lines; it now counts these.
+    #[test]
+    fn the_domains_read_skip_blanks_comments_and_repeats() {
+        let lines: Vec<String> = [
+            "# mine",
+            "",
+            "Example.com",
+            "example.com",
+            "bad..name",
+            "a.org",
+        ]
+        .map(String::from)
+        .to_vec();
+        let (names, notes) = portfolio_domains(&lines);
+        assert_eq!(names, ["example.com", "a.org"]);
+        assert_eq!(notes.len(), 1);
+    }
 
     fn domain(name: &str, days: Option<i64>, registrar: &str, dns: &[&str]) -> PortfolioDomain {
         PortfolioDomain {
