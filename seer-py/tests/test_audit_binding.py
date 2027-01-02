@@ -46,6 +46,15 @@ def test_audit_unknown_format_raises_before_any_io():
         seer.audit("example.com", format="html")
 
 
+def test_audit_accepts_json_as_the_default_format():
+    # REST and MCP call the default "json"; here it was a format ValueError.
+    # The bad domain's error now comes first, so this stays hermetic.
+    with pytest.raises(ValueError, match=r"(?i)domain"):
+        seer.audit("not a domain!!", format="json")
+    with pytest.raises(ValueError, match="format"):
+        seer.audit("example.com", format="xml")
+
+
 def test_audit_unknown_check_name_raises_before_any_io():
     # Selector validation runs before the first probe.
     with pytest.raises(ValueError, match="unknown audit check"):
