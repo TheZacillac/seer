@@ -3,7 +3,9 @@
 //! HTTPS page (mixed content). It reads the one GET of `https://<host>/`
 //! it shares with `web.headers` (body capped by the fetcher); the markup
 //! is scanned with patterns, not parsed, so the check reads only
-//! `<script src>`, `<link href>` and the embedding tags' `src`.
+//! `<script src>`, `<link href>`, `<object data>` and the other embedding
+//! tags' `src`, outside HTML comments. Each resource is a subject without
+//! its query, so a baseline holds across cache-busting URLs.
 //!
 //! A failed connection is the `web.headers` check's finding, so here it is
 //! not applicable; any other failure is incomplete. A page that is not
@@ -39,6 +41,8 @@ static_regex! {
     TAG = r#"(?is)<(script|link|img|iframe|audio|video|source|embed|object)\b([^>]*)>"#;
     /// One attribute: name and its (quoted or bare) value.
     ATTR = r#"(?is)([a-z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#;
+    /// An HTML comment, whose markup the browser never loads.
+    COMMENT = r"(?s)<!--.*?-->";
 }
 
 fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
@@ -75,10 +79,11 @@ struct Resource {
     stylesheet: bool,
 }
 
-/// Every `src` (or a `<link>`'s `href`) the markup loads, with whether it
-/// carries an `integrity` attribute.
+/// Every `src` (or a `<link>`'s `href`, an `<object>`'s `data`) the markup
+/// outside comments loads, with whether it carries an `integrity` attribute.
 fn resources(body: &str) -> Vec<Resource> {
-    TAG.captures_iter(body)
+    let body = COMMENT.replace_all(body, "");
+    TAG.captures_iter(&body)
         .filter_map(|tag| {
             let name = tag[1].to_ascii_lowercase();
             let mut url = None;
@@ -92,7 +97,10 @@ fn resources(body: &str) -> Vec<Resource> {
                     .map_or("", |m| m.as_str())
                     .trim();
                 match attr[1].to_ascii_lowercase().as_str() {
-                    "src" if name != "link" => url = Some(value.to_string()),
+                    "src" if name != "link" && name != "object" => {
+                        url = Some(value.to_string());
+                    }
+                    "data" if name == "object" => url = Some(value.to_string()),
                     "href" if name == "link" => url = Some(value.to_string()),
                     "integrity" => integrity = !value.is_empty(),
                     "rel" => rel = value.to_ascii_lowercase(),
@@ -127,15 +135,24 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
     let page_site = page_host
         .as_deref()
         .map(|h| registrable_domain(h).unwrap_or(h));
-    let mut mixed = Vec::new();
-    let mut unpinned = Vec::new();
+    let (mut mixed, mut mixed_subjects) = (Vec::new(), Vec::new());
+    let (mut unpinned, mut unpinned_subjects) = (Vec::new(), Vec::new());
+    // Listed in full; a baseline compares them without the query and
+    // fragment, so a cache-busting `?v=123` is not a new resource.
+    let add = |list: &mut Vec<String>, subjects: &mut Vec<String>, url: &Url| {
+        let text = url.to_string();
+        if !list.contains(&text) {
+            list.push(text);
+        }
+        let subject = subject(url);
+        if !subjects.contains(&subject) {
+            subjects.push(subject);
+        }
+    };
     for r in resources(body) {
         let Ok(url) = page.join(&r.url) else { continue };
-        let text = url.to_string();
         if url.scheme() == "http" {
-            if !mixed.contains(&text) {
-                mixed.push(text);
-            }
+            add(&mut mixed, &mut mixed_subjects, &url);
             continue;
         }
         let foreign = url.host_str().is_some_and(|h| {
@@ -143,12 +160,8 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
             let h = registrable_domain(&h).unwrap_or(&h);
             h != site && Some(h) != page_site
         });
-        if (r.tag == "script" || r.stylesheet)
-            && foreign
-            && !r.integrity
-            && !unpinned.contains(&text)
-        {
-            unpinned.push(text);
+        if (r.tag == "script" || r.stylesheet) && foreign && !r.integrity {
+            add(&mut unpinned, &mut unpinned_subjects, &url);
         }
     }
     let new = |id, title: &str| Finding::new(id, W, Severity::Low, host, title);
@@ -160,6 +173,7 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
                 "HTTPS page loads resources over plain HTTP",
             )
             .evidence(listed(&mixed, MAX_LISTED, ", "))
+            .subjects(mixed_subjects)
             .fix("Load every resource over https:// (or add CSP upgrade-insecure-requests)."),
         );
     }
@@ -170,10 +184,19 @@ pub(crate) fn assess(domain: &str, host: &str, page: &Url, body: &str) -> Vec<Fi
                 "Scripts or stylesheets from another site have no integrity hash",
             )
             .evidence(listed(&unpinned, MAX_LISTED, ", "))
+            .subjects(unpinned_subjects)
             .fix("Add integrity=\"sha384-…\" and crossorigin to fixed third-party files, or host them yourself; whoever controls that site controls this page."),
         );
     }
     out
+}
+
+/// A resource's URL without its query and fragment.
+fn subject(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
 }
 
 #[cfg(test)]
@@ -188,6 +211,38 @@ mod tests {
 
     fn ids(findings: &[Finding]) -> Vec<&'static str> {
         findings.iter().map(|f| f.id).collect()
+    }
+
+    /// Regression: commented-out markup was reported (browsers load none
+    /// of it), and an `<object>`'s `data` was never read.
+    #[test]
+    fn comments_are_skipped_and_object_data_is_read() {
+        let body = r#"<!-- <script src="http://old.example.net/x.js"></script>
+            <script src="https://cdn.other.net/old.js"></script> -->
+            <object data="http://x.test/a.swf"></object>"#;
+        let findings = assess("example.com", "www.example.com", &page(), body);
+        assert_eq!(ids(&findings), ["web.content.mixed"]);
+        assert_eq!(findings[0].subjects, ["http://x.test/a.swf"]);
+    }
+
+    /// Regression: these findings had no subjects, so a baseline accepted
+    /// any new mixed or unpinned resource; the subject drops the query.
+    #[test]
+    fn resources_are_subjects_without_their_query() {
+        let one = assess(
+            "example.com",
+            "www.example.com",
+            &page(),
+            r#"<script src="https://cdn.other.net/app.js?v=1"></script>"#,
+        );
+        let two = assess(
+            "example.com",
+            "www.example.com",
+            &page(),
+            r#"<script src="https://cdn.other.net/app.js?v=2#x"></script>"#,
+        );
+        assert_eq!(one[0].subjects, ["https://cdn.other.net/app.js"]);
+        assert_eq!(one[0].subjects, two[0].subjects);
     }
 
     #[test]
