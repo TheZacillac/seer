@@ -6,7 +6,7 @@
 //! an address in `127.0.0.0/8` when listed and NXDOMAIN when not.
 //! [`check_blocklists`] asks every list in [`BLOCKLISTS`] about:
 //!
-//! - the IPv4 addresses of its first `MAX_MX_HOSTS` MX hosts,
+//! - the IPv4 addresses of its MX hosts (the first `MAX_MX_HOSTS`, 16),
 //! - the domain's own IPv4 addresses (its A records), and
 //! - the registrable domain itself, on the domain lists.
 //!
@@ -168,8 +168,10 @@ pub const BLOCKLISTS: &[Blocklist] = &[
     },
 ];
 
-/// MX hosts whose addresses are checked, in preference order.
-const MAX_MX_HOSTS: usize = 5;
+/// MX hosts whose addresses are checked, in preference order: as many as
+/// the address cap, which bounds the list queries anyway. A domain with
+/// more has its mail role listed as unchecked.
+const MAX_MX_HOSTS: usize = MAX_ADDRESSES;
 /// Addresses checked in all (mail first, then web).
 const MAX_ADDRESSES: usize = 16;
 /// Blocklist queries in flight at once.
@@ -247,7 +249,8 @@ pub struct BlocklistReport {
     /// True when `listings` is non-empty.
     pub listed: bool,
     /// Roles whose addresses were not all checked (a failed A or MX lookup,
-    /// or an address cut by the address cap): some of their targets were
+    /// a mail host past the host cap, or an address cut by the address
+    /// cap): some of their targets were
     /// never asked about, so a clean result says nothing about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchecked: Vec<TargetRole>,
@@ -424,6 +427,11 @@ async fn test_entry_problem(
     };
     match verdict {
         Verdict::Listed(_) => None,
+        // Spamhaus refuses some public resolvers with `127.255.255.254`
+        // rather than silence: the fix is the same.
+        Verdict::Unavailable(reason) if keyed.is_none() && list.dqs_zone.is_some() => Some(
+            format!("{reason}; set {SPAMHAUS_KEY_ENV} or use your own resolver"),
+        ),
         Verdict::Unavailable(reason) => Some(reason),
         Verdict::Clean => Some(match keyed {
             Some(_) => format!(
@@ -527,6 +535,13 @@ async fn collect_targets(
     match mx {
         Ok(records) => {
             let hosts = crate::routing::role_hosts(&records);
+            if hosts.len() > MAX_MX_HOSTS {
+                notes.push(format!(
+                    "Checked the first {MAX_MX_HOSTS} of {} mail hosts.",
+                    hosts.len()
+                ));
+                unchecked.push(TargetRole::Mx);
+            }
             let lookups = hosts.iter().take(MAX_MX_HOSTS).map(|host| async move {
                 (
                     host,
@@ -620,16 +635,17 @@ async fn check_blocklists_keyed(
     key: Option<&str>,
 ) -> Result<BlocklistReport> {
     let domain = normalize_domain(domain)?;
-    let (targets, notes, unchecked) = collect_targets(resolver, &domain, nameserver).await;
-    // list index -> why its test entry says it cannot be trusted here.
-    let problems: Vec<Option<String>> =
+    // The targets and the test entries are independent: asked side by side.
+    // `problems`: list index -> why its test entry says it cannot be trusted.
+    let ((targets, notes, unchecked), problems): (_, Vec<Option<String>>) = tokio::join!(
+        collect_targets(resolver, &domain, nameserver),
         futures::future::join_all(BLOCKLISTS.iter().map(|list| async move {
             match list.test_entry {
                 Some(entry) => test_entry_problem(resolver, list, entry, key, nameserver).await,
                 None => None,
             }
-        }))
-        .await;
+        })),
+    );
     let problems = &problems;
 
     let queries: Vec<(usize, usize, String)> = targets
@@ -1138,6 +1154,72 @@ mod tests {
             .unwrap();
         assert_eq!(report.targets.len(), 10);
         assert!(report.unchecked.is_empty());
+    }
+
+    /// Regression (INT-11, third review): through a resolver Spamhaus
+    /// answers with its refusal code, the reason gave no hint of the key.
+    #[tokio::test]
+    async fn a_spamhaus_refusal_names_the_key_variable() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            ("2.0.0.127.sbl-xbl.spamhaus.org", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([127, 255, 255, 254])])
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report =
+            check_blocklists_keyed(&mock_dns_resolver_default(port), "shop.example", None, None)
+                .await
+                .unwrap();
+        let sbl = report
+            .unavailable
+            .iter()
+            .find(|u| u.zone == "sbl-xbl.spamhaus.org")
+            .unwrap_or_else(|| panic!("{:?}", report.unavailable));
+        assert!(
+            sbl.reason.starts_with("refused the query"),
+            "{}",
+            sbl.reason
+        );
+        assert!(sbl.reason.contains(SPAMHAUS_KEY_ENV), "{}", sbl.reason);
+    }
+
+    /// Regression (INT-4, third review): MX hosts past the fifth were
+    /// dropped without a note, so a listed sixth host read as clean.
+    #[tokio::test]
+    async fn every_mail_host_is_checked_and_a_cut_one_is_reported() {
+        let spawn = |hosts: u16| {
+            spawn_mock_dns_fn(move |qname, qtype| match (qname, qtype) {
+                ("shop.example", WireType::MX) => MockReply::Answer(
+                    (1..=hosts)
+                        .map(|n| mx(n, &format!("mx{n}.shop.example.")))
+                        .collect(),
+                ),
+                (host, WireType::A) if host.starts_with("mx") => {
+                    let n: u8 = host[2..host.find('.').unwrap()].parse().unwrap();
+                    MockReply::Answer(vec![a_rdata([93, 184, 217, n])])
+                }
+                _ => MockReply::NxDomain,
+            })
+        };
+        let six = spawn(6).await;
+        let report = check_blocklists(&mock_dns_resolver_default(six), "shop.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.targets.len(), 7, "six mail hosts and the domain");
+        assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+
+        let many = spawn(MAX_MX_HOSTS as u16 + 1).await;
+        let report = check_blocklists(&mock_dns_resolver_default(many), "shop.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.unchecked, vec![TargetRole::Mx]);
+        let note = format!(
+            "Checked the first {MAX_MX_HOSTS} of {} mail hosts.",
+            MAX_MX_HOSTS + 1
+        );
+        assert!(report.notes.contains(&note), "{:?}", report.notes);
     }
 
     /// A failed A or MX lookup leaves those targets unasked: the report

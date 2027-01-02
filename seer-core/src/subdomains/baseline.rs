@@ -18,8 +18,9 @@
 //! [`SubdomainBaselineDiff::has_new_names`], which callers (CLI/cron) use for
 //! a non-zero exit code, mirroring [`crate::drift::DriftReport::has_drift`].
 //! The same truncation cuts the other way when it is the *baseline* that was
-//! incomplete, so a baseline records whether it only ever saw truncated runs,
-//! and additions against such a baseline are listed but not material.
+//! incomplete, so a baseline records whether it only ever saw truncated runs
+//! (a Cert Spotter run always counts as one: it lists unexpired certificates
+//! only), and additions against such a baseline are listed but not material.
 //!
 //! Persistence mirrors [`crate::history`]: owner-only permissions on Unix,
 //! atomic write-and-rename saves, corrupt files backed up to `.corrupt`
@@ -168,11 +169,16 @@ impl SubdomainBaselines {
     /// capped certspotter fallback) shrink the baseline, and every
     /// long-standing name it dropped would then resurface as "new" — a false
     /// alert — on the next healthy run. The merged baseline is truncated only
-    /// while every run merged into it was: one complete run completes it.
+    /// while every run merged into it was: one complete run completes it. A
+    /// Cert Spotter run counts as truncated however it ended: it lists only
+    /// unexpired certificates, so the names crt.sh still shows from expired
+    /// ones would otherwise all read as new the next time crt.sh answers.
     pub fn record(&mut self, result: &SubdomainResult) {
         let key = result.domain.to_lowercase();
         let previous = self.domains.remove(&key);
-        let truncated = result.truncated && previous.as_ref().is_none_or(|p| p.truncated);
+        let incomplete =
+            result.truncated || result.source == super::sources::CERTSPOTTER_SOURCE_NAME;
+        let truncated = incomplete && previous.as_ref().is_none_or(|p| p.truncated);
         let mut merged: BTreeSet<String> = previous.map(|p| p.names).unwrap_or_default();
         merged.extend(result.subdomains.iter().map(|n| normalize_name(n)));
         self.domains.insert(
@@ -231,6 +237,32 @@ mod tests {
     /// Records a complete run.
     fn record(store: &mut SubdomainBaselines, domain: &str, names: &[String], source: &str) {
         store.record(&run(domain, names, source, false));
+    }
+
+    /// Regression (INT-2, third review): Cert Spotter lists unexpired
+    /// certificates only, so a complete run of it made a baseline that the
+    /// next crt.sh run (expired certificates too) seemed to add names to.
+    #[test]
+    fn a_cert_spotter_baseline_stays_incomplete_until_crt_sh_answers() {
+        let certspotter = super::super::sources::CERTSPOTTER_SOURCE_NAME;
+        let mut store = SubdomainBaselines::default();
+        record(
+            &mut store,
+            "example.com",
+            &names(&["a.example.com"]),
+            certspotter,
+        );
+        let crtsh = names(&["a.example.com", "b.example.com"]);
+        assert!(!store.diff("example.com", &crtsh).has_new_names());
+
+        record(
+            &mut store,
+            "example.com",
+            &crtsh,
+            "crt.sh (Certificate Transparency)",
+        );
+        let later = names(&["a.example.com", "b.example.com", "c.example.com"]);
+        assert!(store.diff("example.com", &later).has_new_names());
     }
 
     /// Regression: a first baseline recorded from a truncated certspotter

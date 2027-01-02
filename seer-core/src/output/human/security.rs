@@ -8,7 +8,7 @@ use crate::confusables::ConfusableReport;
 use crate::dnsbl::BlocklistReport;
 use crate::drift::DriftReport;
 use crate::headers::HeaderReport;
-use crate::output::{grade_emphasis, subdomain_status_label, takeover_label};
+use crate::output::{confusables_failed, grade_emphasis, subdomain_status_label, takeover_label};
 use crate::posture::{EmailPosture, PostureVerdict};
 use crate::routing::{RoutingReport, RpkiStatus};
 use crate::subdomains::{SubdomainBaselineDiff, SubdomainClassification, SubdomainStatus};
@@ -496,9 +496,10 @@ impl HumanFormatter {
             self.value(&report.candidates_generated.to_string()),
             self.value(&report.registered.len().to_string()),
         ));
-        if report.registered.is_empty() {
+        let failed = confusables_failed(report);
+        if report.registered.is_empty() && failed.is_none() {
             out.push(self.success("No registered look-alikes found"));
-        } else {
+        } else if !report.registered.is_empty() {
             out.push(String::new());
             for r in &report.registered {
                 let created = r
@@ -514,6 +515,9 @@ impl HumanFormatter {
                     self.dim(&sanitize_line(registrar)),
                 ));
             }
+        }
+        if let Some(note) = failed {
+            out.push(self.warning(&note));
         }
         out.join("\n")
     }

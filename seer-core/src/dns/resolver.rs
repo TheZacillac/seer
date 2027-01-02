@@ -650,7 +650,9 @@ fn build_upstream_config(
 
 /// DNS resolver for querying various record types.
 ///
-/// Uses Google DNS (8.8.8.8) by default, but supports custom nameservers
+/// Uses Google DNS (8.8.8.8) by default — or, built
+/// [`from_config`](Self::from_config), the config's `nameserver` — but
+/// supports custom nameservers
 /// over plain UDP, DNS over TLS (`tls://`), and DNS over HTTPS (`https://`)
 /// — see [`NameserverSpec`] for the accepted forms.
 /// The default resolver is cached and reused across queries to avoid
@@ -678,11 +680,10 @@ pub struct DnsResolver {
     /// Resolvers built for custom nameservers, reused across lookups (see
     /// [`CustomResolvers`]).
     custom: Arc<CustomResolvers>,
-    /// Test-only: nameserver spec used when a caller passes `None`, so code
-    /// that always queries the default upstream (posture, CAA) can be pointed
-    /// at the loopback fixture. Absent from release builds.
-    #[cfg(test)]
-    test_default_nameserver: Option<String>,
+    /// The nameserver spec used when a caller passes `None`: the config's
+    /// `nameserver` ([`from_config`](Self::from_config)); `None` is the
+    /// default upstream (Google). Tests point it at a loopback fixture.
+    default_nameserver: Option<String>,
 }
 
 impl std::fmt::Debug for DnsResolver {
@@ -715,8 +716,7 @@ impl DnsResolver {
             port_override: None,
             allow_private_hosts: false,
             custom: Arc::default(),
-            #[cfg(test)]
-            test_default_nameserver: None,
+            default_nameserver: None,
         }
     }
 
@@ -724,14 +724,15 @@ impl DnsResolver {
     ///
     /// Reads `timeouts.dns_secs` (already clamped to 1–60s by
     /// [`crate::config::SeerConfig::load`]) — the same resolver as
-    /// `DnsResolver::new().with_timeout(config.dns_timeout())`, built once.
-    ///
-    /// The `nameserver` config key is deliberately NOT applied here: the
-    /// resolver takes the nameserver per-query (see [`DnsResolver::resolve`]),
-    /// so callers thread `config.nameserver` at the call site where it can be
-    /// overridden per-invocation.
+    /// `DnsResolver::new().with_timeout(config.dns_timeout())`, built once —
+    /// and its `nameserver`, used by every lookup whose caller names none,
+    /// so each client built from the config honors it. A caller's own
+    /// nameserver still wins.
     pub fn from_config(config: &crate::config::SeerConfig) -> Self {
-        Self::with_timeout_only(config.dns_timeout())
+        Self {
+            default_nameserver: config.nameserver.clone(),
+            ..Self::with_timeout_only(config.dns_timeout())
+        }
     }
 
     /// The per-query timeout, for callers that budget a walk of several
@@ -761,7 +762,7 @@ impl DnsResolver {
     /// instead of the cached default (Google) resolver.
     #[cfg(test)]
     pub(crate) fn with_default_nameserver(mut self, nameserver: &str) -> Self {
-        self.test_default_nameserver = Some(nameserver.to_string());
+        self.default_nameserver = Some(nameserver.to_string());
         self
     }
 
@@ -792,17 +793,11 @@ impl DnsResolver {
         self
     }
 
-    /// The nameserver a query actually uses: the caller's choice, or (in test
-    /// builds only) the fixture default installed by
-    /// [`with_default_nameserver`](Self::with_default_nameserver).
-    #[cfg(test)]
+    /// The nameserver a query actually uses: the caller's choice, else the
+    /// resolver's default (the config's, see
+    /// [`from_config`](Self::from_config)).
     fn effective_nameserver<'a>(&'a self, nameserver: Option<&'a str>) -> Option<&'a str> {
-        nameserver.or(self.test_default_nameserver.as_deref())
-    }
-
-    #[cfg(not(test))]
-    fn effective_nameserver<'a>(&self, nameserver: Option<&'a str>) -> Option<&'a str> {
-        nameserver
+        nameserver.or(self.default_nameserver.as_deref())
     }
 
     /// Sets the timeout for DNS queries.
@@ -1006,7 +1001,7 @@ impl DnsResolver {
     /// Takes the same input as [`resolve`](Self::resolve) — normalization,
     /// the dig-style `_service._proto.name` SRV form, a raw IP literal for
     /// PTR, and a custom nameserver spec (SSRF-vetted) or `None` for the
-    /// default upstream — but where `resolve` folds every negative answer
+    /// resolver's default — but where `resolve` folds every negative answer
     /// into an empty list, `query` reports it: NXDOMAIN, NODATA, SERVFAIL
     /// and REFUSED are `Ok` results with that [`DnsQueryResult::status`].
     /// An `Err` means there is no response to report: invalid input (a
@@ -1071,7 +1066,9 @@ impl DnsResolver {
         let upstream = self.query_upstream(&name, nameserver).await?;
 
         debug!(
-            nameserver = nameserver.unwrap_or(DEFAULT_UPSTREAM),
+            nameserver = self
+                .effective_nameserver(nameserver)
+                .unwrap_or(DEFAULT_UPSTREAM),
             "Querying DNS"
         );
 
@@ -1167,10 +1164,12 @@ impl DnsResolver {
     /// # Arguments
     /// * `domain` - The domain name to query
     /// * `record_type` - The type of DNS record to look up (A, AAAA, MX, etc.)
-    /// * `nameserver` - Optional custom nameserver spec; uses Google DNS if
-    ///   None. Accepts a bare IP/hostname with optional port (UDP),
-    ///   `tls://host[:port]` (DNS over TLS), or `https://host[:port][/path]`
-    ///   (DNS over HTTPS) — see [`NameserverSpec`]
+    /// * `nameserver` - Optional custom nameserver spec; `None` is the
+    ///   resolver's default (the config's `nameserver` for a resolver built
+    ///   [`from_config`](Self::from_config), else Google DNS). Accepts a
+    ///   bare IP/hostname with optional port (UDP), `tls://host[:port]` (DNS
+    ///   over TLS), or `https://host[:port][/path]` (DNS over HTTPS) — see
+    ///   [`NameserverSpec`]
     ///
     /// A custom nameserver's resolver is reused for up to a minute, so a
     /// repeated name may be answered from its cache, as the default
@@ -1258,7 +1257,9 @@ impl DnsResolver {
         let target = self.upstream(nameserver, fresh).await?;
 
         debug!(
-            nameserver = nameserver.unwrap_or(DEFAULT_UPSTREAM),
+            nameserver = self
+                .effective_nameserver(nameserver)
+                .unwrap_or(DEFAULT_UPSTREAM),
             "Resolving DNS"
         );
 
@@ -2830,6 +2831,27 @@ mod tests {
         assert!(started.elapsed() < timeout, "{:?}", started.elapsed());
         assert!(err.to_string().contains("Server Failure"), "{err}");
         assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Regression (INT-3, third review): `from_config` dropped the config's
+    /// `nameserver`, so routing, stack, abuse, parked, evidence and the
+    /// dependency check asked Google while dig and blocklist asked the
+    /// configured server. Every lookup that names no server now uses it.
+    #[tokio::test]
+    async fn from_config_lookups_that_name_no_server_use_the_configured_one() {
+        let port = spawn_mock_dns_fn(|_, _| MockReply::Answer(vec![a_rdata([192, 0, 2, 9])])).await;
+        let config = crate::config::SeerConfig {
+            nameserver: Some("127.0.0.1".into()),
+            ..Default::default()
+        };
+        let resolver = DnsResolver::from_config(&config)
+            .allowing_private_hosts()
+            .with_port(port);
+        let records = resolver
+            .resolve("seer.test", RecordType::A, None)
+            .await
+            .unwrap();
+        assert_eq!(records[0].data.address(), Some("192.0.2.9"));
     }
 
     /// Regression (DNS-1, third review): a truncated answer's TCP follow-up

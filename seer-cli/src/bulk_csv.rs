@@ -753,6 +753,7 @@ mod tests {
                 creation_date: None,
                 nameservers: vec![],
             }],
+            lookups_failed: 0,
         };
         let result = BulkResult {
             operation: BulkOperation::Confusables {
@@ -1395,6 +1396,7 @@ mod tests {
                         nameservers: vec![],
                     },
                 ],
+                lookups_failed: 0,
             };
             let confusables = [
                 ok(

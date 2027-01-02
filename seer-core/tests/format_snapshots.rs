@@ -581,10 +581,23 @@ fn fixture_confusables() -> ConfusableReport {
                 nameservers: Vec::new(),
             },
         ],
+        lookups_failed: 0,
+    }
+}
+
+/// A scan two of whose registry lookups failed.
+fn fixture_confusables_with_failures() -> ConfusableReport {
+    ConfusableReport {
+        lookups_failed: 2,
+        ..fixture_confusables()
     }
 }
 
 snapshot_tests! {
+    human_confusables_failures_snapshot =>
+        human.format_confusables(fixture_confusables_with_failures());
+    markdown_confusables_failures_snapshot =>
+        markdown.format_confusables(fixture_confusables_with_failures());
     human_confusables_snapshot => human.format_confusables(fixture_confusables());
     markdown_confusables_snapshot => markdown.format_confusables(fixture_confusables());
 }

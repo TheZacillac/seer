@@ -127,6 +127,9 @@ where
     let mut notes = Vec::new();
     let mut unresolved = Vec::new();
     let mut found: Vec<Dependency> = Vec::new();
+    // A subdomain's own registrable domain is the domain itself, not an
+    // outside dependency.
+    let own = registrable_domain(&domain).unwrap_or(&domain).to_string();
     let (ns, mx, delegated) = futures::join!(
         dns.resolve(&domain, RecordType::NS, None),
         dns.resolve(&domain, RecordType::MX, None),
@@ -174,7 +177,7 @@ where
             let Some(registrable) = registrable_domain(&host) else {
                 continue;
             };
-            if registrable == domain {
+            if registrable == own {
                 continue;
             }
             match found.iter_mut().find(|d| d.domain == registrable) {
@@ -269,6 +272,34 @@ mod tests {
             ]
         );
         assert!(report.available(DependencyRole::Ns).is_empty());
+    }
+
+    /// Regression (INT-8, third review): for a subdomain, its own
+    /// registrable domain was listed as an outside dependency.
+    #[tokio::test]
+    async fn a_subdomain_does_not_depend_on_its_own_registrable_domain() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.corp.example", WireType::NS) => {
+                MockReply::Answer(vec![RData::NS(NS(name("ns1.corp.example.")))])
+            }
+            ("shop.corp.example", WireType::MX) => {
+                MockReply::Answer(vec![RData::MX(MX::new(10, name("mx.mailhost.co.uk.")))])
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+        let dns = mock_dns_resolver_default(port);
+        let report = check_with(&dns, "shop.corp.example", async { Ok(vec![]) }, |_| async {
+            DependencyState::Registered
+        })
+        .await
+        .unwrap();
+        let got: Vec<&str> = report
+            .dependencies
+            .iter()
+            .map(|d| d.domain.as_str())
+            .collect();
+        assert_eq!(got, ["mailhost.co.uk"]);
     }
 
     #[tokio::test]

@@ -1225,7 +1225,8 @@ Initialize a config file at `~/.seer/config.toml`:
 seer config --init
 ```
 
-Settings: default output format, nameserver (UDP, `tls://`, or `https://`),
+Settings: default output format, nameserver (UDP, `tls://`, or `https://`;
+every DNS lookup that names no server of its own uses it),
 per-protocol timeouts, bulk concurrency, rate-limit delay — all clamped to
 safe ranges — plus a `[watch]` table (`webhook_url` for `seer watch` report
 delivery, `audit = true` to audit every watched domain, `certs = true` to

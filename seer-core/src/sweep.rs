@@ -92,8 +92,9 @@ pub struct SweepReport {
 
 /// Looks `label` up under each of `tlds` ([`DEFAULT_TLDS`] when empty).
 ///
-/// `label` may be a bare label (`example`) or a domain, whose first label
-/// is used (`example.com` sweeps `example`).
+/// `label` may be a bare label (`example`) or a domain, whose brand label
+/// (the first label of its registrable domain) is used: `example.com` and
+/// `www.example.co.uk` both sweep `example`.
 ///
 /// # Errors
 /// For a label that is not a valid DNS label, or when no TLD given is
@@ -155,6 +156,14 @@ struct Plan {
 /// The label and the names to look up.
 fn plan(label: &str, tlds: &[String]) -> Result<Plan> {
     let label = label.trim().trim_matches('.').to_lowercase();
+    // A full name sweeps its brand label, as every registration command
+    // reads it: `www.example.co.uk` is `example`, not `www`.
+    let registrable = label
+        .contains('.')
+        .then(|| normalize_domain(&label).ok())
+        .flatten()
+        .and_then(|d| crate::psl::registrable_domain(&d).map(str::to_string));
+    let label = registrable.as_deref().unwrap_or(&label);
     let label = label.split('.').next().unwrap_or_default().to_string();
     if label.is_empty() {
         return Err(SeerError::InvalidInput(
@@ -279,6 +288,11 @@ mod tests {
             ]
         );
         assert!(notes.is_empty());
+        // Regression (INT-10, third review): the first label was taken as
+        // written, so `www.example.co.uk` swept `www`.
+        for name in ["www.example.co.uk", "shop.example.com"] {
+            assert_eq!(plan(name, &tlds(&["com"])).unwrap().label, "example");
+        }
     }
 
     /// Regression: normalization punycodes the name, and the result was

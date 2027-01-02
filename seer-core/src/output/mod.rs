@@ -439,7 +439,18 @@ pub(crate) fn dns_delegation_differs(ns: &crate::DnsNameservers) -> bool {
     !ns.in_sync && !ns.whois_lists_none()
 }
 
-/// Formats a [`SignedDuration`] as a compact duration (`Ns` / `Nm Ns` / `Nh Nm`).
+/// The note on a look-alike scan some of whose registry lookups failed:
+/// those candidates exist in DNS but are in neither list.
+fn confusables_failed(report: &crate::ConfusableReport) -> Option<String> {
+    let n = report.lookups_failed;
+    (n > 0).then(|| {
+        format!(
+            "{n} look-alike{} that DNS did not rule out could not be looked up at the registry.",
+            if n == 1 { "" } else { "s" }
+        )
+    })
+}
+
 /// The note under a follow round whose `ANY` query got no answer for some
 /// types: their records are missing, and that is not a change.
 fn follow_failed_types(types: &[crate::dns::RecordType]) -> Option<String> {
@@ -452,6 +463,7 @@ fn follow_failed_types(types: &[crate::dns::RecordType]) -> Option<String> {
     })
 }
 
+/// Formats a [`SignedDuration`] as a compact duration (`Ns` / `Nm Ns` / `Nh Nm`).
 fn format_duration(duration: SignedDuration) -> String {
     let total_secs = duration.as_secs();
     if total_secs < 60 {

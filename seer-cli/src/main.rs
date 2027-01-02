@@ -561,7 +561,7 @@ enum Commands {
     /// Look one label up across many TLDs: where it is registered, by
     /// whom, and where it is free
     Sweep {
-        /// Label to sweep (`example`, or a domain whose first label is used)
+        /// Label to sweep (`example`, or a domain, whose brand label is used)
         label: String,
         /// TLDs to sweep, comma-separated (default: a built-in list of 40)
         #[arg(long, value_delimiter = ',')]
