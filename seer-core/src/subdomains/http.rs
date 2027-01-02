@@ -156,15 +156,20 @@ enum FetchOutcome {
 /// all within `budget`: each attempt gets at most the per-request timeout or
 /// what is left before the deadline, and a backoff (or a server-supplied
 /// `Retry-After`, preferred over exponential backoff) that would end past the
-/// deadline stops the retries instead.
-pub(crate) async fn fetch_with_retry(url: &str, budget: Budget) -> Result<Vec<u8>> {
+/// deadline stops the retries instead. `bearer` is an API key sent as
+/// `Authorization: Bearer` (Cert Spotter's, when the user set one).
+pub(crate) async fn fetch_with_retry(
+    url: &str,
+    bearer: Option<&str>,
+    budget: Budget,
+) -> Result<Vec<u8>> {
     let mut last_err: Option<SeerError> = None;
     for attempt in 0..MAX_ATTEMPTS {
         let timeout = budget.timeout.min(budget.remaining());
         if timeout.is_zero() {
             break;
         }
-        match fetch_once(url, timeout).await {
+        match fetch_once(url, bearer, timeout).await {
             Ok(body) => return Ok(body),
             Err(FetchOutcome::Terminal(e)) => return Err(e),
             Err(FetchOutcome::Retryable { err, retry_after }) => {
@@ -194,24 +199,36 @@ pub(crate) async fn fetch_with_retry(url: &str, budget: Budget) -> Result<Vec<u8
 /// Single-attempt fetch under `timeout`. Splits failures into retryable vs
 /// terminal so `fetch_with_retry` can decide whether another attempt is worth
 /// making.
-async fn fetch_once(url: &str, timeout: Duration) -> std::result::Result<Vec<u8>, FetchOutcome> {
-    let response = client_for(url)
+async fn fetch_once(
+    url: &str,
+    bearer: Option<&str>,
+    timeout: Duration,
+) -> std::result::Result<Vec<u8>, FetchOutcome> {
+    let mut request = client_for(url)
         .await
         .map_err(FetchOutcome::Terminal)?
         .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(|e| FetchOutcome::Retryable {
-            err: SeerError::HttpError(format!("CT log query failed: {}", e)),
-            retry_after: None,
-        })?;
+        .timeout(timeout);
+    if let Some(key) = bearer {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.map_err(|e| FetchOutcome::Retryable {
+        err: SeerError::HttpError(format!("CT log query failed: {}", e)),
+        retry_after: None,
+    })?;
 
     let status = response.status();
     match classify_status(status) {
         StatusClass::Ok => {}
         class => {
-            let err = SeerError::HttpError(format!("CT log returned status {}", status));
+            let err = if bearer.is_some() && status == StatusCode::UNAUTHORIZED {
+                SeerError::HttpError(format!(
+                    "CT log refused the API key (status {status}); check {}",
+                    super::CERTSPOTTER_KEY_ENV
+                ))
+            } else {
+                SeerError::HttpError(format!("CT log returned status {}", status))
+            };
             let retry_after = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
