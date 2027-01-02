@@ -179,24 +179,24 @@ impl Auditor {
             notes.push(cap_note(hosts_live, limit));
         }
         let host_options = host_options(&options.audit);
-        let audited: Vec<(String, Result<super::AuditReport>)> =
-            stream::iter(live.into_iter().take(limit))
-                .map(|(host, dangling)| {
-                    let mut options = host_options.clone();
-                    if dangling {
-                        options.only = vec!["takeover".to_string()];
-                    }
-                    let below_domain = !is_own_www(&host, &domain);
-                    async move {
-                        let outcome = self.audit_inner(&host, options, below_domain).await;
-                        (host, outcome)
-                    }
-                })
-                // Unordered: `roll_up` sorts the hosts, and `buffered` would
-                // leave slots idle while a slow audit holds the queue's head.
-                .buffer_unordered(concurrency)
-                .collect()
-                .await;
+        type Audited = (String, Result<super::AuditReport>);
+        let audited: Vec<Audited> = stream::iter(live.into_iter().take(limit))
+            .map(|(host, dangling)| {
+                let mut options = host_options.clone();
+                if dangling {
+                    options.only = vec!["takeover".to_string()];
+                }
+                let below_domain = !is_own_www(&host, &domain);
+                async move {
+                    let outcome = self.audit_inner(&host, options, below_domain).await;
+                    (host, outcome)
+                }
+            })
+            // Unordered: `roll_up` sorts the hosts, and `buffered` would
+            // leave slots idle while a slow audit holds the queue's head.
+            .buffer_unordered(concurrency)
+            .collect()
+            .await;
         let mut unaudited = !unknown.is_empty();
         let mut hosts = Vec::new();
         for (host, outcome) in audited {

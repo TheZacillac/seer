@@ -1196,6 +1196,7 @@ Propagation checks query **20 public resolvers** in **3 regions** (where the ope
 | `SEER_PORT` | API bind port | `8000` |
 | `SEER_API_KEY` | Bearer token. seer-api: required for all non-`/health` requests. seer-server: the keyed tier's key (at least 16 characters), and required to start unless `[server] public = true` | — |
 | `SEER_ALLOWED_HOSTS` | Comma-separated `Host:` values (`host:*` matches any port) the API also answers without `SEER_API_KEY`. Without a key only a loopback `Host` (`localhost`, `127.0.0.0/8`, `[::1]`) is served otherwise — any other gets a 421, which stops DNS-rebinding pages. Ignored with a key; `/mcp` uses `SEER_MCP_ALLOWED_HOSTS` instead when that is set | — |
+| `SEER_CERTSPOTTER_API_KEY` | Optional [Cert Spotter](https://sslmate.com/ct_search_api/) (SSLMate) API key for subdomain enumeration's fallback, sent as a Bearer token. Read by the CLI, the Python bindings, seer-api and seer-server. Without it Cert Spotter is asked anonymously, which SSLMate allows only for personal or evaluation use at a low hourly limit; a free account raises the limit and covers production use | — |
 | `SEER_CORS_ORIGINS` | Comma-separated CORS origins for the REST API. Unset: no CORS headers, and without `SEER_API_KEY` a request from a non-loopback `Origin` is refused (403) | — |
 | `SEER_DOCS_ENABLED` | Expose `/docs`, `/redoc`, `/openapi.json`. This and the other on/off switches below take `1`, `true`, `yes` or `on` | `false` |
 | `SEER_METRICS_ENABLED` | Expose `/metrics` to non-loopback clients | `false` |

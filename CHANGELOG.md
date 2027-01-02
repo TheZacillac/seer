@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Cert Spotter API key.** Set `SEER_CERTSPOTTER_API_KEY` to an SSLMate
+  API key and subdomain enumeration sends it (as a Bearer token) on every
+  request to Cert Spotter, crt.sh's fallback: a higher hourly limit, and the
+  use SSLMate asks of production callers. Without it nothing changes. A
+  rejected key ends that source at once with an error naming the variable.
+
 ### Fixed
 - **DNS lookups no longer stall on networks that drop IPv6.** Google's
   IPv4 servers are asked first, and its IPv6 servers only when IPv4 cannot
