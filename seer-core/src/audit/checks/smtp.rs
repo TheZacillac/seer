@@ -139,7 +139,11 @@ pub(crate) fn assess(report: &SmtpReport) -> CheckOutput {
             }
             SmtpState::Starttls => {
                 let Some(tls) = &host.tls else { continue };
-                if !tls.date_valid || !tls.hostname_match {
+                // A DANE-EE match authenticates the host whatever its names
+                // and dates (RFC 7672 §3.1.1); an enforced MTA-STS policy
+                // still needs them.
+                let dane_ee = tls.dane_ee_match && !enforced;
+                if (!tls.date_valid || !tls.hostname_match) && !dane_ee {
                     let what = if !tls.date_valid {
                         "outside its validity dates"
                     } else {
@@ -229,6 +233,7 @@ mod tests {
                 date_valid: true,
                 hostname_match: true,
                 dane_match: None,
+                dane_ee_match: false,
             }),
             mta_sts_match: None,
         }
@@ -361,6 +366,22 @@ mod tests {
         );
         assert!(out.findings.iter().all(|f| f.severity == Severity::High));
         assert!(ids(&out).iter().all(|id| IDS.contains(id)));
+    }
+
+    /// Regression: a self-signed or name-mismatched leaf under a matching
+    /// DANE-EE record was "a certificate senders cannot verify".
+    #[test]
+    fn a_dane_ee_match_verifies_the_host_unless_mta_sts_enforces() {
+        let mut dane = host("mx1.example.com", SmtpState::Starttls);
+        let tls = dane.tls.as_mut().unwrap();
+        tls.hostname_match = false;
+        tls.dane_match = Some(true);
+        tls.dane_ee_match = true;
+        assert!(assess(&report(vec![dane.clone()])).findings.is_empty());
+        let mut strict = report(vec![dane]);
+        strict.mta_sts = enforce();
+        strict.hosts[0].mta_sts_match = Some(true);
+        assert_eq!(ids(&assess(&strict)), ["email.smtp.cert-invalid"]);
     }
 
     #[test]
