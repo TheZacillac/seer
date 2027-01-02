@@ -596,7 +596,10 @@ It needs a Seer release that has `seer audit --sarif`.
 
 Each domain is uploaded under its own code-scanning category,
 `seer-audit/<domain>`, so a matrix over several domains keeps each one's
-alerts. Up to Seer 0.70 every domain shared one category, `seer-audit`. After
+alerts. `<domain>` is the name as Seer normalizes it (`Example.com`,
+`www.example.com` and `https://example.com/` are all `example.com`); up to
+Seer 0.72 it was the input as typed, so an input in another spelling moves
+to a new category once. Up to Seer 0.70 every domain shared one category, `seer-audit`. After
 upgrading, the alerts filed under it stay open, because no new upload replaces
 them. To close them, delete that configuration: **Security → Code scanning →
 Tool status → seer → `seer-audit` → Delete configuration**, or with the GitHub

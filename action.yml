@@ -164,11 +164,15 @@ runs:
         # +e: the runner starts bash with -e, and a failing audit must still
         # reach the outputs below.
         set +e -uo pipefail
-        args=(audit "$SEER_DOMAIN" --sarif "$SEER_SARIF")
+        args=(audit --sarif "$SEER_SARIF")
         [ -n "$SEER_FAIL_UNDER" ] && args+=(--fail-under "$SEER_FAIL_UNDER")
         [ -n "$SEER_SKIP" ] && args+=(--skip "$SEER_SKIP")
-        [ "$SEER_NO_THIRD_PARTY" = "true" ] && args+=(--no-third-party)
+        # Lowercased with tr: macOS runners' /bin/bash 3.2 has no ${x,,}.
+        no_third_party=$(printf '%s' "$SEER_NO_THIRD_PARTY" | tr '[:upper:]' '[:lower:]')
+        [ "$no_third_party" = "true" ] && args+=(--no-third-party)
         [ -n "$SEER_BASELINE" ] && args+=(--baseline "$SEER_BASELINE")
+        # Last, after --: a domain input that starts with - is no flag.
+        args+=(-- "$SEER_DOMAIN")
         # An earlier run's report must not go up as this domain's.
         rm -f -- "$SEER_SARIF"
         "$SEER_BIN" --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -177,6 +181,10 @@ runs:
         # Tested here, not with hashFiles(), which sees only the workspace.
         if [ -s "$SEER_SARIF" ]; then
           echo "sarif-written=true" >> "$GITHUB_OUTPUT"
+          # The domain as seer normalized it, so Example.com, example.com.
+          # and https://example.com/ share one code-scanning category.
+          domain=$(jq -r '.runs[0].properties.domain // empty' "$SEER_SARIF" 2>/dev/null || true)
+          echo "domain=${domain:-$SEER_DOMAIN}" >> "$GITHUB_OUTPUT"
         else
           echo "::warning::no SARIF report was written, so nothing is uploaded"
         fi
@@ -193,7 +201,7 @@ runs:
       uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ inputs.sarif-file }}
-        category: seer-audit/${{ inputs.domain }}
+        category: seer-audit/${{ steps.audit.outputs.domain }}
 
     - name: Gate
       shell: bash
