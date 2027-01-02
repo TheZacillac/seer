@@ -875,9 +875,10 @@ except seer.WhoisServerNotFoundError:
 ```python
 status = seer.status("example.com")
 if cert := status.get("certificate"):
-    print(f"SSL Valid: {cert['is_valid']}")
-    print(f"Expires:   {cert['valid_until']}")
-    print(f"Days left: {cert['days_until_expiry']}")
+    print(f"In date:      {cert['is_valid']}")  # the dates only, not trust
+    print(f"Name matches: {cert['hostname_verified']}")
+    print(f"Expires:      {cert['valid_until']}")
+    print(f"Days left:    {cert['days_until_expiry']}")
 ```
 
 </details>

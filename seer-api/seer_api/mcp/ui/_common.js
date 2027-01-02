@@ -243,12 +243,22 @@ function unregisteredChip(a) {
   return a.available ? chip("Not registered", "success") : chip("Unknown", "muted");
 }
 
+/** A nested record field as one line: SVCB/HTTPS `params` (`[{key, value}]`)
+ * as `key=value` (a bare `key` when the value is empty), anything else as
+ * its JSON. Both go through `line()`, like every other remote string. */
+function nestedText(v) {
+  if (Array.isArray(v) && v.every((p) => isObject(p) && "key" in p)) {
+    return v.map((p) => (line(p.value) ? `${line(p.key)}=${line(p.value)}` : line(p.key))).join(" ");
+  }
+  return line(JSON.stringify(v));
+}
+
 /** One DNS record's data (`{record_type, value: {...}}`) as text. */
 function recordText(record) {
   const value = record?.data?.value;
   // TXT is {text, strings}: the same data twice.
   if (typeof value?.text === "string") return line(value.text);
-  if (isObject(value)) return Object.values(value).map((v) => (isObject(v) || Array.isArray(v) ? JSON.stringify(v) : line(v))).join(" ");
+  if (isObject(value)) return Object.values(value).map((v) => (isObject(v) || Array.isArray(v) ? nestedText(v) : line(v))).join(" ");
   return line(value);
 }
 

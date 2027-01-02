@@ -1784,6 +1784,16 @@ def test_metrics_allows_real_loopback(reset_limiter, app_module):
     assert "total_requests" in resp.json()
 
 
+@pytest.mark.parametrize(
+    ("peer", "status"), [("::ffff:127.0.0.1", 200), ("127.0.0.2", 200), ("192.0.2.1", 403)]
+)
+def test_metrics_uses_the_one_loopback_rule(reset_limiter, app_module, peer, status):
+    """A local IPv4 client of a dual-stack bind (``::ffff:127.0.0.1``) and
+    the rest of 127/8 are loopback too; they got 403 (API-10)."""
+    c = TestClient(app_module.app, base_url="http://localhost", client=(peer, 1))
+    assert c.get("/metrics").status_code == status
+
+
 def test_metrics_rate_limited(reset_limiter, monkeypatch):
     """/metrics is now rate-limited to 10/minute (was exempt)."""
     import seer_api.main as main

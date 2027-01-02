@@ -524,6 +524,22 @@ _AVAILABLE_INFO = {**_INFO, "source": "available", "registrar": None}
             ["1 field differs"],
             ["fields differ"],
         ),
+        # Read from registry RDAP, nothing was probed (API-4).
+        (
+            "delegation",
+            {
+                "domain": "x.example",
+                "parent_zone": "example",
+                "source": "registry-rdap",
+                "delegated_ns": ["ns1.x.example"],
+                "zone_ns": ["ns1.x.example"],
+                "in_sync": True,
+                "lame": [],
+                "nameserver_addresses": [{"host": "ns1.x.example", "addresses": ["192.0.2.1"]}],
+            },
+            ["no nameserver was probed", "In registry", "Not probed"],
+            ["every probed nameserver", "In .example", "[OK|success]"],
+        ),
     ],
 )
 def test_cards_never_say_more_than_seer_checked(view, payload, shown, hidden):
@@ -568,3 +584,21 @@ def test_bulk_table_tells_unregistered_names_apart_and_prints_txt_once():
         ],
     )
     assert card.count(spf) == 1, card
+
+    # A nested record field (HTTPS params) passes line() too: no U+202E,
+    # and it reads as dig writes it, not as JSON (API-5).
+    params = [{"key": "alpn", "value": "h3\u202egnp.exe"}, {"key": "no-default-alpn", "value": ""}]
+    https = {"record_type": "HTTPS", "value": {"priority": 1, "target": ".", "params": params}}
+    row = {"name": "t.example", "record_type": "HTTPS", "ttl": 1, "data": https}
+    card = _card(
+        "bulk",
+        [
+            {
+                "operation": {"type": "dns", "domain": "t.example"},
+                "success": True,
+                "data": {"type": "dns", "data": [row]},
+            }
+        ],
+    )
+    assert "1 . alpn=h3gnp.exe no-default-alpn" in card, card
+    assert "\u202e" not in card and '"key"' not in card, card
