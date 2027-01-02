@@ -401,7 +401,7 @@ step). The tables:
   `Call::ct_deadline` (two-thirds of `request_timeout_secs` from the
   request's arrival, slot wait included) through `enumerate_by`: crt.sh
   runs to that end, and Cert Spotter is asked alongside once a third of
-  it has gone, its answer used only if crt.sh has none. `/confusables` can
+  it has gone (two-thirds without a key), its answer used only if crt.sh has none. `/confusables` can
   still hit the deadline when registries are slow (one lookup per
   candidate); that is a 504 with every slot returned, not a bug.
 - **seer-server mirrors seer-api's paths and JSON, not its edge:**
