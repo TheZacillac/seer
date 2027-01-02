@@ -1,4 +1,5 @@
-//! DKIM key strength from selector probing. Probing cannot prove absence,
+//! DKIM key strength from selector probing (a key that cannot be decoded,
+//! or of a type verifiers do not know, is a finding too). Probing cannot prove absence,
 //! so "no selector found" is Info only; when some selectors could not be
 //! queried and none was found, the check is incomplete.
 
@@ -24,6 +25,8 @@ pub(crate) const SPEC: CheckSpec = CheckSpec {
 #[cfg(test)]
 pub(crate) const IDS: &[&str] = &[
     "email.dkim.weak-key",
+    "email.dkim.bad-key",
+    "email.dkim.unsupported-type",
     "email.dkim.1024-key",
     "email.dkim.testing",
     "email.dkim.none-found",
@@ -88,18 +91,19 @@ pub(crate) fn assess(domain: &str, r: &DkimReport) -> CheckOutput {
             testing,
         } = &s.state
         {
-            if *key_type == DkimKeyType::Rsa {
-                match bits {
-                    Some(b) if *b < 1024 => by_id
-                        .entry((Severity::High, "email.dkim.weak-key"))
-                        .or_default()
-                        .push(&s.selector),
-                    Some(1024) => by_id
-                        .entry((Severity::Medium, "email.dkim.1024-key"))
-                        .or_default()
-                        .push(&s.selector),
-                    _ => {}
+            // A key nobody can decode fails every signature (RFC 6376
+            // §6.1.2), so it is never a clean selector.
+            let key = match (key_type, bits) {
+                (DkimKeyType::Other, _) => Some((Severity::Low, "email.dkim.unsupported-type")),
+                (_, None) => Some((Severity::Medium, "email.dkim.bad-key")),
+                (DkimKeyType::Rsa, Some(b)) if *b < 1024 => {
+                    Some((Severity::High, "email.dkim.weak-key"))
                 }
+                (DkimKeyType::Rsa, Some(1024)) => Some((Severity::Medium, "email.dkim.1024-key")),
+                _ => None,
+            };
+            if let Some(key) = key {
+                by_id.entry(key).or_default().push(&s.selector);
             }
             if *testing {
                 by_id
@@ -121,6 +125,14 @@ pub(crate) fn assess(domain: &str, r: &DkimReport) -> CheckOutput {
                 "email.dkim.1024-key" => {
                     ("DKIM key is 1024-bit RSA", "Rotate to a 2048-bit RSA key.")
                 }
+                "email.dkim.bad-key" => (
+                    "DKIM key cannot be decoded",
+                    "Republish the key's p= value in full (a key split across TXT strings is often cut short); verifiers fail every signature made with it.",
+                ),
+                "email.dkim.unsupported-type" => (
+                    "DKIM key type is not one verifiers support",
+                    "Publish an RSA (k=rsa) or Ed25519 (k=ed25519) key.",
+                ),
                 _ => (
                     "DKIM key in test mode (t=y)",
                     "Remove t=y once signing is verified.",
@@ -161,6 +173,45 @@ mod tests {
             bits: Some(bits),
             testing,
         }
+    }
+
+    /// Regression: a key that could not be decoded, or of an unknown type,
+    /// counted as a found selector with nothing wrong.
+    #[test]
+    fn undecodable_and_unknown_keys_are_findings() {
+        let key = |key_type, bits| SelectorState::Key {
+            key_type,
+            bits,
+            testing: false,
+        };
+        let out = assess(
+            "example.com",
+            &report(vec![
+                ("s1", key(DkimKeyType::Rsa, None)),
+                ("s2", key(DkimKeyType::Ed25519, None)),
+                ("s3", key(DkimKeyType::Other, None)),
+            ]),
+        );
+        let found: Vec<(&str, Severity, &[String])> = out
+            .findings
+            .iter()
+            .map(|f| (f.id, f.severity, f.subjects.as_slice()))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "email.dkim.bad-key",
+                    Severity::Medium,
+                    &["s1".to_string(), "s2".to_string()][..]
+                ),
+                (
+                    "email.dkim.unsupported-type",
+                    Severity::Low,
+                    &["s3".to_string()][..]
+                ),
+            ]
+        );
     }
 
     #[test]
