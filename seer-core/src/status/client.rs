@@ -889,9 +889,6 @@ mod tests {
         assert!(expiration_of(found(true, "high")).unwrap().is_none());
     }
 
-    /// Sub-check errors reach REST/MCP/Python, so they carry the sanitized
-    /// message, never the upstream detail.
-    #[test]
     /// Regression: `Text/HTML` pages had no title, and entities were shown
     /// as written.
     #[test]
@@ -908,6 +905,8 @@ mod tests {
         );
     }
 
+    /// Sub-check errors reach REST/MCP/Python, so they carry the sanitized
+    /// message, never the upstream detail.
     #[test]
     fn sub_check_errors_are_sanitized() {
         let e = SeerError::SslError("failed to connect to internal.corp: refused".into());

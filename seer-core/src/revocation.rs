@@ -740,7 +740,10 @@ mod tests {
         let decoy = CertificateDer::from(fixture!("decoy_ca.der").to_vec());
         let sent = [decoy.clone(), p.ca.clone()];
         assert_eq!(issuer_of(&p.good, &sent), Some(&p.ca));
-        assert_eq!(issuer_of(&p.good, &[decoy.clone()]), Some(&decoy));
+        assert_eq!(
+            issuer_of(&p.good, std::slice::from_ref(&decoy)),
+            Some(&decoy)
+        );
         assert_eq!(issuer_of(&p.good, &[]), None);
     }
 
