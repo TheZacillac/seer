@@ -224,6 +224,10 @@ def test_a_version_that_is_not_a_tag_is_refused(tmp_path):
 
 
 def _audit(tmp_path: Path, seer: str, sarif: Path):
+    return _run_audit_with(tmp_path, seer, sarif, {})
+
+
+def _run_audit_with(tmp_path: Path, seer: str, sarif: Path, overrides: dict):
     env = {
         "SEER_DOMAIN": "example.com",
         "SEER_FAIL_UNDER": "",
@@ -232,6 +236,7 @@ def _audit(tmp_path: Path, seer: str, sarif: Path):
         "SEER_BASELINE": "",
         "SEER_SARIF": str(sarif),
         "SEER_BIN": str(tmp_path / "bin" / "seer"),
+        **overrides,
     }
     return _run(tmp_path, "Audit", {"seer": seer}, env)
 
@@ -239,7 +244,7 @@ def _audit(tmp_path: Path, seer: str, sarif: Path):
 def test_a_sarif_file_outside_the_workspace_is_uploaded(tmp_path):
     """Regression: the upload was gated on hashFiles(), which matches nothing
     outside the workspace, so it was skipped without a word."""
-    _, outputs = _audit(tmp_path, 'echo "{}" > "${@: -1}"; exit 1', tmp_path / "out.sarif")
+    _, outputs = _audit(tmp_path, 'echo "{}" > "$SEER_SARIF"; exit 1', tmp_path / "out.sarif")
     assert outputs["sarif-written"] == "true"
     assert outputs["passed"] == "false"
     upload = ACTION.read_text().split("- name: Upload SARIF\n", 1)[1]
@@ -270,4 +275,22 @@ def test_inputs_never_reach_a_script_as_text():
 def test_each_domain_uploads_under_its_own_category():
     """Regression: one fixed category made a second domain's upload fail in
     the same job, or replace the first one's alerts from another job."""
-    assert "category: seer-audit/${{ inputs.domain }}\n" in ACTION.read_text()
+    assert "category: seer-audit/${{ steps.audit.outputs.domain }}\n" in ACTION.read_text()
+
+
+def test_the_category_uses_the_domain_as_seer_normalized_it(tmp_path):
+    """Example.com and example.com. share one code-scanning category: the
+    Audit step reads the domain back from the SARIF report."""
+    sarif = tmp_path / "out.sarif"
+    report = '{"runs":[{"properties":{"domain":"example.com"}}]}'
+    seer = f"""echo '{report}' > "$SEER_SARIF"; exit 0"""
+    env = {"SEER_DOMAIN": "Example.com."}
+    _, outputs = _run_audit_with(tmp_path, seer, sarif, env)
+    assert outputs["domain"] == "example.com"
+
+
+def test_a_domain_that_starts_with_a_dash_is_no_flag(tmp_path):
+    seer = 'echo "$@" > "$SEER_SARIF.args"; exit 0'
+    _run_audit_with(tmp_path, seer, tmp_path / "out.sarif", {"SEER_DOMAIN": "-x.com"})
+    args = (tmp_path / "out.sarif.args").read_text().split()
+    assert args[-2:] == ["--", "-x.com"]
