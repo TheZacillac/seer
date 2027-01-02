@@ -70,7 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `seer audit` refuses an IP address. `--with` (and `[audit] with`) refuses
   a check that already runs by default instead of ignoring it, and check
   names in `--only`, `--skip` and `--with` are trimmed.
-- Baselines: `web.content.mixed` and `web.content.no-sri` name each URL
+- Baselines: `web.cookie.insecure` and `web.cookie.flags` name each cookie
+  whose name is stable between visits (IIS's `ASPSESSIONID…` as one), so a
+  new insecure session cookie is a new finding. `web.content.mixed` and
+  `web.content.no-sri` name each URL
   (without its query), and `tls.ct.issuer-not-in-caa` names the issuer, so a
   new resource or CA is a new finding. Old baselines keep accepting these
   ids until recorded again; their SARIF fingerprints change once.
