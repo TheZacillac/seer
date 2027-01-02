@@ -31,6 +31,9 @@ pub struct BulkOp {
     /// The core operation for one domain; `record_type` only matters for the
     /// `dig`/`prop` families.
     build: fn(String, RecordType) -> BulkOperation,
+    /// Whether `build` reads its record type (the `dig`/`prop` families):
+    /// a type given to any other op is a usage error, not silently dropped.
+    pub takes_type: bool,
     /// The CSV export's columns and cells.
     pub csv: bulk_csv::CsvLayout,
 }
@@ -42,6 +45,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Smart lookup (RDAP first, WHOIS fallback)",
         build: |domain, _| BulkOperation::Lookup { domain },
+        takes_type: false,
         csv: bulk_csv::REGISTRATION,
     },
     BulkOp {
@@ -49,6 +53,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Check HTTP, SSL, and domain expiration",
         build: |domain, _| BulkOperation::Status { domain },
+        takes_type: false,
         csv: bulk_csv::STATUS,
     },
     BulkOp {
@@ -59,6 +64,7 @@ pub const BULK_OPS: &[BulkOp] = &[
             domain,
             record_type,
         },
+        takes_type: true,
         csv: bulk_csv::DNS,
     },
     BulkOp {
@@ -66,6 +72,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Check domain registration availability",
         build: |domain, _| BulkOperation::Avail { domain },
+        takes_type: false,
         csv: bulk_csv::AVAIL,
     },
     BulkOp {
@@ -73,6 +80,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Comprehensive domain info (RDAP + WHOIS merged)",
         build: |domain, _| BulkOperation::Info { domain },
+        takes_type: false,
         csv: bulk_csv::INFO,
     },
     BulkOp {
@@ -80,6 +88,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Query WHOIS information",
         build: |domain, _| BulkOperation::Whois { domain },
+        takes_type: false,
         csv: bulk_csv::REGISTRATION,
     },
     BulkOp {
@@ -87,6 +96,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Query RDAP registry data",
         build: |domain, _| BulkOperation::Rdap { domain },
+        takes_type: false,
         csv: bulk_csv::REGISTRATION,
     },
     BulkOp {
@@ -94,6 +104,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Inspect SSL certificate chain (deep)",
         build: |domain, _| BulkOperation::Ssl { domain },
+        takes_type: false,
         csv: bulk_csv::SSL,
     },
     BulkOp {
@@ -104,6 +115,7 @@ pub const BULK_OPS: &[BulkOp] = &[
             domain,
             record_type,
         },
+        takes_type: true,
         csv: bulk_csv::PROPAGATION,
     },
     BulkOp {
@@ -111,6 +123,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "SPF, DMARC, MTA-STS, TLS-RPT, BIMI, DANE posture",
         build: |domain, _| BulkOperation::Posture { domain },
+        takes_type: false,
         csv: bulk_csv::POSTURE,
     },
     BulkOp {
@@ -118,6 +131,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Look-alike scan (costly per domain)",
         build: |domain, _| BulkOperation::Confusables { domain },
+        takes_type: false,
         csv: bulk_csv::CONFUSABLES,
     },
     BulkOp {
@@ -125,6 +139,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Look up CAA (cert authority) policy",
         build: |domain, _| BulkOperation::Caa { domain },
+        takes_type: false,
         csv: bulk_csv::CAA,
     },
     BulkOp {
@@ -132,6 +147,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "DNS blocklists for the domain and its addresses",
         build: |domain, _| BulkOperation::Blocklist { domain },
+        takes_type: false,
         csv: bulk_csv::BLOCKLIST,
     },
     BulkOp {
@@ -139,6 +155,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Origin AS and RPKI validity of the addresses",
         build: |domain, _| BulkOperation::Routing { domain },
+        takes_type: false,
         csv: bulk_csv::ROUTING,
     },
     BulkOp {
@@ -146,6 +163,7 @@ pub const BULK_OPS: &[BulkOp] = &[
         alias: None,
         about: "Graded security audit (costly per domain)",
         build: |domain, _| BulkOperation::Audit { domain },
+        takes_type: false,
         csv: bulk_csv::AUDIT,
     },
 ];
@@ -203,21 +221,29 @@ pub fn bulk_operation_for(
     find_bulk_op(op).map(|row| (row.build)(domain, record_type))
 }
 
-/// Builds the full operation list for a bulk run, or an error message naming
-/// the valid operations when `op` is unknown.
+/// Builds the full operation list for a bulk run (`record_type`: the one
+/// given, `A` when none), or an error message naming the valid operations
+/// when `op` is unknown, or saying so when a type is given to an op that
+/// takes none.
 pub fn build_bulk_operations(
     op: &str,
     domains: &[String],
-    record_type: RecordType,
+    record_type: Option<RecordType>,
 ) -> Result<Vec<BulkOperation>, String> {
-    // Validate the op name once up front (with a throwaway domain) so an
-    // unknown op errors even before any domains are inspected.
-    if bulk_operation_for(op, String::new(), record_type).is_none() {
+    // Validate the op name once up front so an unknown op errors even
+    // before any domains are inspected.
+    let Some(row) = find_bulk_op(op) else {
         return Err(format!(
             "Unknown operation: {}. Use: {}",
             op, *BULK_OPS_SUMMARY
         ));
+    };
+    if let (Some(t), false) = (record_type, row.takes_type) {
+        return Err(format!(
+            "bulk {op} takes no record type (got {t}); only dig and prop do"
+        ));
     }
+    let record_type = record_type.unwrap_or(RecordType::A);
     Ok(domains
         .iter()
         .filter_map(|d| bulk_operation_for(op, d.clone(), record_type))
@@ -641,10 +667,27 @@ mod tests {
         ));
     }
 
+    /// Regression: `bulk status list.txt MX` ran and dropped the `MX`, so
+    /// the user could believe a filter applied.
+    #[test]
+    fn a_record_type_is_refused_by_ops_that_take_none() {
+        let domains = ["a.com".to_string()];
+        let err = build_bulk_operations("status", &domains, Some(RecordType::MX))
+            .expect_err("status takes no type");
+        assert!(err.contains("takes no record type"), "got: {err}");
+        for op in ["dig", "dns", "prop", "propagation"] {
+            assert!(
+                build_bulk_operations(op, &domains, Some(RecordType::MX)).is_ok(),
+                "{op}"
+            );
+        }
+        assert!(build_bulk_operations("status", &domains, None).is_ok());
+    }
+
     #[test]
     fn unknown_op_is_rejected_with_op_list() {
         assert!(bulk_operation_for("bogus", "a.com".into(), RecordType::A).is_none());
-        let err = build_bulk_operations("bogus", &["a.com".to_string()], RecordType::A)
+        let err = build_bulk_operations("bogus", &["a.com".to_string()], None)
             .expect_err("unknown op must error");
         assert!(err.contains("Unknown operation: bogus"), "got: {err}");
         // The error must name the full valid set, including the new ops.
@@ -656,7 +699,7 @@ mod tests {
     #[test]
     fn build_bulk_operations_builds_one_per_domain() {
         let domains = vec!["a.com".to_string(), "b.com".to_string()];
-        let ops = build_bulk_operations("caa", &domains, RecordType::A).expect("valid op");
+        let ops = build_bulk_operations("caa", &domains, None).expect("valid op");
         assert_eq!(ops.len(), 2);
         assert_eq!(ops[0].domain(), "a.com");
         assert_eq!(ops[1].domain(), "b.com");

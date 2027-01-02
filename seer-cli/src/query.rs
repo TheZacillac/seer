@@ -502,7 +502,7 @@ async fn run_query(
     let payload = match query {
         Query::Lookup(domain) => {
             let spinner = Arc::new(spinner(format!(
-                "Smart lookup for {} (trying RDAP first)",
+                "Smart lookup for {} (RDAP and WHOIS)",
                 domain
             )));
             let progress_spinner = spinner.clone();
@@ -726,7 +726,9 @@ async fn run_query(
                 Some(path) => read_text(path).await?.lines().map(str::to_string).collect(),
                 None => baseline_io(seer_core::Watchlist::load).await?.domains,
             };
-            let _spinner = spinner(format!("Looking up {} domains", domains.len()));
+            // The count core will look up: no blanks, comments or repeats.
+            let count = seer_core::portfolio_domains(&domains).0.len();
+            let _spinner = spinner(format!("Looking up {count} domains"));
             let lookup = seer_core::SmartLookup::from_config(config);
             Payload::Portfolio(Box::new(seer_core::portfolio(&lookup, &domains).await?))
         }

@@ -5,7 +5,8 @@
 //!
 //! A revoked certificate is Critical: clients that check refuse it, and a
 //! CA revokes for key compromise or mis-issuance. A status nothing could
-//! verify is incomplete, never a pass; a self-issued leaf has no CA to ask.
+//! verify is incomplete, never a pass; a self-issued leaf has no CA to ask,
+//! and an estate host with no HTTPS listener has no certificate.
 
 use futures::future::BoxFuture;
 
@@ -33,7 +34,7 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
         let presented = match ctx.auditor.ssl.presented(ctx.host).await {
             Ok(p) => p,
             Err(e) => {
-                out.failed(CHECK, T, &e);
+                out.inspection_failed(SPEC.checks, &e, ctx.no_https_listener().await);
                 return out;
             }
         };

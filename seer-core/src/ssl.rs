@@ -59,9 +59,9 @@ fn derive_cert_warnings(
     // Weak public key.
     if let (Some(kt), Some(bits)) = (leaf.key_type.as_deref(), leaf.key_bits) {
         match kt {
-            "RSA" if bits < RSA_MIN_KEY_BITS => warnings.push(critical(
+            "RSA" | "RSA-PSS" | "DSA" if bits < RSA_MIN_KEY_BITS => warnings.push(critical(
                 CertWarningKind::WeakKey,
-                format!("RSA key size {bits} is below the {RSA_MIN_KEY_BITS}-bit minimum"),
+                format!("{kt} key size {bits} is below the {RSA_MIN_KEY_BITS}-bit minimum"),
             )),
             "EC" if bits < EC_MIN_KEY_BITS => warnings.push(critical(
                 CertWarningKind::WeakKey,
@@ -74,7 +74,10 @@ fn derive_cert_warnings(
     // Deprecated signature algorithm (SHA-1 / MD5).
     if let Some(sig) = leaf.signature_algorithm.as_deref() {
         let lower = sig.to_lowercase();
-        if lower.contains("sha-1") || lower.contains("sha1") || lower.contains("md5") {
+        if ["sha-1", "sha1", "md5", "md2"]
+            .iter()
+            .any(|h| lower.contains(h))
+        {
             warnings.push(critical(
                 CertWarningKind::DeprecatedSignature,
                 format!("Certificate uses deprecated signature algorithm: {sig}"),
@@ -212,9 +215,9 @@ pub enum CertWarningSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CertWarningKind {
-    /// RSA below 2048 bits or EC below 256 bits.
+    /// RSA (PSS too) or DSA below 2048 bits, or EC below 256 bits.
     WeakKey,
-    /// SHA-1 or MD5 signature.
+    /// SHA-1, MD5 or MD2 signature.
     DeprecatedSignature,
     /// Issuer equals subject.
     SelfSigned,
@@ -425,12 +428,13 @@ fn build_report(
     // Annotate the CAA policy with the issuer comparison before
     // attaching it to the report.
     // RFC 8659 §4.3: `issuewild` governs a wildcard certificate.
-    let wildcard = crate::tls::cert_names_wildcard(&x509);
+    let (wildcard, plain) = crate::tls::cert_name_kinds(&x509);
     let caa_applies = caa::applies_to(&domain);
-    caa_policy.issuer_match = Some(caa::classify_issuer(
+    caa_policy.issuer_match = Some(caa::classify_issuer_for_names(
         &leaf_detail.issuer,
         &caa_policy,
         wildcard,
+        plain,
     ));
 
     // Derive posture warnings from the parsed leaf (pure post-processing).
@@ -631,16 +635,30 @@ fn parse_cert_detail(cert: &X509Certificate) -> Result<CertDetail> {
 
 /// Extracts key type and size from a SubjectPublicKeyInfo.
 pub(crate) fn extract_key_info(spki: &SubjectPublicKeyInfo) -> (Option<String>, Option<u32>) {
-    use x509_parser::public_key::PublicKey;
+    use x509_parser::public_key::{PublicKey, RSAPublicKey};
     let oid = &spki.algorithm.algorithm;
     let key_type = Some(oid_to_key_type(oid));
     let key_bits = match spki.parsed() {
         Ok(PublicKey::RSA(rsa)) => Some(rsa.key_size() as u32),
         Ok(PublicKey::EC(ec)) => Some(ec.key_size() as u32),
+        // The public value `y` is as long as the modulus `p`.
+        Ok(PublicKey::DSA(y)) => {
+            let y = &y[y.iter().take_while(|b| **b == 0).count()..];
+            u32::try_from(y.len() * 8).ok()
+        }
+        // RSASSA-PSS keys hold an RSAPublicKey, as rsaEncryption ones do.
+        Ok(PublicKey::Unknown(der)) if oid.to_id_string() == OID_RSASSA_PSS => {
+            RSAPublicKey::from_der(der)
+                .ok()
+                .map(|(_, rsa)| rsa.key_size() as u32)
+        }
         _ => None,
     };
-    (key_type, key_bits)
+    (key_type, key_bits.filter(|&bits| bits > 0))
 }
+
+/// RSASSA-PSS (RFC 4055), as a key and as a signature algorithm.
+const OID_RSASSA_PSS: &str = "1.2.840.113549.1.1.10";
 
 /// Maps common OIDs to human-readable algorithm names; any other OID is
 /// shown in dotted form.
@@ -653,6 +671,9 @@ fn oid_to_name(oid: &Oid) -> String {
         // Deprecated algorithms are named (rather than left as raw OIDs) so
         // the "sha1"/"md5" signature warning can recognize them.
         "1.2.840.113549.1.1.4" => "MD5 with RSA",
+        "1.2.840.113549.1.1.2" => "MD2 with RSA",
+        "1.3.14.3.2.29" => "SHA-1 with RSA (OIW)",
+        OID_RSASSA_PSS => "RSASSA-PSS",
         "1.2.840.10045.4.1" => "ECDSA with SHA-1",
         "1.2.840.10040.4.3" => "DSA with SHA-1",
         "1.2.840.113549.1.1.14" => "SHA-224 with RSA",
@@ -671,6 +692,8 @@ fn oid_to_name(oid: &Oid) -> String {
 fn oid_to_key_type(oid: &Oid) -> String {
     let name = match oid.to_id_string().as_str() {
         "1.2.840.113549.1.1.1" => "RSA",
+        OID_RSASSA_PSS => "RSA-PSS",
+        "1.2.840.10040.4.1" => "DSA",
         "1.2.840.10045.2.1" => "EC",
         "1.3.101.112" => "Ed25519",
         "1.3.101.113" => "Ed448",
@@ -1012,6 +1035,46 @@ mod tests {
         leaf.is_ca = true;
         let w = derive_cert_warnings(&leaf, true, true, 90);
         assert!(w.iter().any(|x| x.message.contains("marked as a CA")));
+    }
+
+    /// Regression: DSA and RSASSA-PSS keys had no size, so a 1024-bit one
+    /// raised no weak-key warning; MD2 and the OIW SHA-1 OID were not named,
+    /// so they raised no deprecated-signature one.
+    #[test]
+    fn every_key_family_is_sized_and_old_hashes_are_named() {
+        use x509_parser::prelude::FromDer;
+        for (der, kind) in [
+            (&include_bytes!("testdata/keys/dsa1024.spki.der")[..], "DSA"),
+            (
+                &include_bytes!("testdata/keys/rsapss1024.spki.der")[..],
+                "RSA-PSS",
+            ),
+        ] {
+            let (_, spki) = SubjectPublicKeyInfo::from_der(der).unwrap();
+            assert_eq!(
+                extract_key_info(&spki),
+                (Some(kind.to_string()), Some(1024))
+            );
+            let mut leaf = sample_leaf();
+            leaf.key_type = Some(kind.into());
+            leaf.key_bits = Some(1024);
+            let w = derive_cert_warnings(&leaf, true, true, 90);
+            assert!(
+                w.iter().any(|w| w.kind == CertWarningKind::WeakKey),
+                "{kind}"
+            );
+        }
+        for oid in ["1.2.840.113549.1.1.2", "1.3.14.3.2.29"] {
+            let mut leaf = sample_leaf();
+            let oid: Oid = std::str::FromStr::from_str(oid).unwrap();
+            leaf.signature_algorithm = Some(oid_to_name(&oid));
+            let w = derive_cert_warnings(&leaf, true, true, 90);
+            assert!(
+                w.iter()
+                    .any(|w| w.kind == CertWarningKind::DeprecatedSignature),
+                "{oid}"
+            );
+        }
     }
 
     /// Regression: `seer ssl` switched the CN fallback off for any SAN, so an

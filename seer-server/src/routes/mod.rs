@@ -8,6 +8,7 @@
 
 mod assessment;
 mod dns;
+mod intel;
 mod probes;
 mod registration;
 
@@ -65,6 +66,10 @@ pub fn routes() -> Vec<Route> {
         Route::keyed("/audit/{domain}", Heavy, get(assessment::audit)).within(Deadline::Audit),
         Route::keyed("/takeover/{domain}", Heavy, get(assessment::takeover)),
         Route::keyed("/confusables/{domain}", Heavy, get(assessment::confusables)),
+        Route::keyed("/abuse/{domain}", Moderate, get(intel::abuse)),
+        Route::keyed("/parked/{domain}", Moderate, get(intel::parked)),
+        Route::keyed("/stack/{domain}", Moderate, get(intel::stack)),
+        Route::keyed("/svcb/{domain}", Moderate, get(intel::svcb)),
     ]
 }
 
@@ -164,6 +169,10 @@ mod tests {
         ("/audit/{domain}", "/audit/example.com"),
         ("/takeover/{domain}", "/takeover/example.com"),
         ("/confusables/{domain}", "/confusables/example.com"),
+        ("/abuse/{domain}", "/abuse/example.com"),
+        ("/parked/{domain}", "/parked/example.com"),
+        ("/stack/{domain}", "/stack/example.com"),
+        ("/svcb/{domain}", "/svcb/example.com"),
     ];
 
     #[test]
@@ -320,17 +329,17 @@ mod tests {
         (
             "/subdomains/{domain}",
             "/subdomains/example.com",
-            "subdomains example.com",
+            "subdomains example.com ct=20s",
         ),
         (
             "/subdomains/{domain}",
             "/subdomains/example.com?resolve=true&concurrency=7",
-            "subdomains_resolved example.com x7",
+            "subdomains_resolved example.com x7 ct=20s",
         ),
         (
             "/subdomains/{domain}",
             "/subdomains/example.com?resolve=true",
-            "subdomains_resolved example.com x10",
+            "subdomains_resolved example.com x10 ct=20s",
         ),
         (
             "/diff/{domain_a}/{domain_b}",
@@ -374,12 +383,28 @@ mod tests {
         (
             "/takeover/{domain}",
             "/takeover/example.com?concurrency=3",
-            "takeover example.com x3",
+            "takeover example.com x3 ct=20s",
         ),
         (
             "/confusables/{domain}",
             "/confusables/example.com?concurrency=50",
             "confusables example.com x50",
+        ),
+        (
+            "/abuse/{domain}",
+            "/abuse/WWW.Example.com",
+            "abuse WWW.Example.com",
+        ),
+        (
+            "/parked/{domain}",
+            "/parked/example.com",
+            "parked example.com",
+        ),
+        ("/stack/{domain}", "/stack/example.com", "stack example.com"),
+        (
+            "/svcb/{domain}",
+            "/svcb/www.example.com",
+            "svcb www.example.com",
         ),
     ];
 
@@ -517,6 +542,30 @@ mod tests {
                 &["www.example.com"],
                 "/headers/www.example.COM",
                 "/headers/example.com",
+            ),
+            (
+                "/abuse/{domain}",
+                &["www.example.com"],
+                "/abuse/WWW.example.com",
+                "/abuse/example.com",
+            ),
+            (
+                "/parked/{domain}",
+                &["www.example.com"],
+                "/parked/www.Example.com",
+                "/parked/example.com",
+            ),
+            (
+                "/stack/{domain}",
+                &["www.example.com"],
+                "/stack/www.example.COM",
+                "/stack/example.com",
+            ),
+            (
+                "/svcb/{domain}",
+                &["www.example.com"],
+                "/svcb/WWW.example.com",
+                "/svcb/example.com",
             ),
             (
                 "/audit/{domain}",

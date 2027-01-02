@@ -3,7 +3,8 @@
 //! `legacy_tls`, `weak_cipher` and the embedded CAA policy — never warning
 //! text. Chain trust is not verified by `ssl` (inspection
 //! only), so there is no "untrusted chain" finding; self-signed is the
-//! structured signal. A failed handshake is the Web check's finding.
+//! structured signal. A failed handshake is the Web check's finding; on an
+//! estate host with no HTTPS listener these checks are not applicable.
 
 use futures::future::BoxFuture;
 
@@ -53,9 +54,7 @@ fn run<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
             Ok(report) => assess(ctx.host, &report),
             Err(e) => {
                 let mut out = CheckOutput::default();
-                for &(check, category) in SPEC.checks {
-                    out.failed(check, category, &e);
-                }
+                out.inspection_failed(SPEC.checks, &e, ctx.no_https_listener().await);
                 out
             }
         }

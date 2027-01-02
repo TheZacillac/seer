@@ -30,5 +30,5 @@ expression: human ().format_lookup (& fixture_lookup_rdap_with_contacts())
   [1;96mStatus[0m:
     - [97mclient transfer prohibited[0m
   [1;96mNameservers[0m:
-    - [97mNS1.EXAMPLE.COM[0m
+    - [97mns1.example.com[0m
   [1;96mDNSSEC[0m: [1;92msigned[0m

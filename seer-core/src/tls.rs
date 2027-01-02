@@ -281,12 +281,13 @@ pub(crate) fn cert_matches_host(cert: &X509Certificate<'_>, host: &str) -> bool 
             .any(|cn| hostname_matches_pattern(host, cn))
 }
 
-/// Whether `cert` names a wildcard (`*.example.com`) among its DNS-IDs — or,
-/// with none, in its CN — which is what makes CAA `issuewild` govern it. A
-/// SAN extension that cannot be read names none.
-pub(crate) fn cert_names_wildcard(cert: &X509Certificate<'_>) -> bool {
+/// Whether `cert` names a wildcard (`*.example.com`), and whether it names
+/// any other name, among its DNS-IDs — or, with none, in its CN: CAA
+/// `issuewild` governs the first kind, `issue` the second. A SAN extension
+/// that cannot be read names only a plain name.
+pub(crate) fn cert_name_kinds(cert: &X509Certificate<'_>) -> (bool, bool) {
     let Ok(san) = cert.subject_alternative_name() else {
-        return false;
+        return (false, true);
     };
     let dns_ids: Vec<&str> = san
         .iter()
@@ -296,14 +297,17 @@ pub(crate) fn cert_names_wildcard(cert: &X509Certificate<'_>) -> bool {
             _ => None,
         })
         .collect();
-    if dns_ids.is_empty() {
+    let names: Vec<&str> = if dns_ids.is_empty() {
         cert.subject()
             .iter_common_name()
             .filter_map(|cn| cn.as_str().ok())
-            .any(|cn| cn.starts_with("*."))
+            .collect()
     } else {
-        dns_ids.iter().any(|name| name.starts_with("*."))
-    }
+        dns_ids
+    };
+    let wildcard = names.iter().any(|name| name.starts_with("*."));
+    let plain = names.iter().any(|name| !name.starts_with("*."));
+    (wildcard, plain || !wildcard)
 }
 
 /// Exact (case-insensitive) or single-label wildcard match per RFC 6125:

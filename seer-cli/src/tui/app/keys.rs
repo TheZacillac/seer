@@ -639,13 +639,15 @@ impl App {
     /// Build a Copy action from the current lens's loaded output.
     pub(super) fn copy_action(&mut self) -> Vec<Action> {
         let label = self.current_lens().label;
-        // History has no serialized form (the shared payload serializer
-        // yields a placeholder string), so copying would put that placeholder
-        // on the clipboard and still report success.
-        if self.current_lens().key == LensKey::History {
+        // History has no prose form (the shared payload serializer yields a
+        // placeholder string for human and Markdown), so copying would put
+        // that placeholder on the clipboard and still report success. JSON
+        // and YAML serialize the entries.
+        let structured = matches!(self.format, OutputFormat::Json | OutputFormat::Yaml);
+        if self.current_lens().key == LensKey::History && !structured {
             self.set_toast(
                 Tone::Info,
-                "history can't be copied — ↵ replays an entry, then y copies it",
+                "history copies as json or yaml (:set output json) — or ↵ replays an entry",
             );
             return vec![];
         }

@@ -90,7 +90,8 @@ pub async fn watch_edit(action: &str, domains: &[String], cmd: &str) -> Result<L
         };
         changes.push(WatchChange {
             action: if adding { "add" } else { "remove" },
-            domain: domain.clone(),
+            // As stored: `WWW.Example.COM` is kept as `www.example.com`.
+            domain: seer_core::Watchlist::key(domain),
             changed,
         });
     }
@@ -163,6 +164,20 @@ impl WatchExtras {
         }
         Some(extras)
     }
+}
+
+/// Best-effort delivery of a watch report: POSTed to `flag` (`--webhook`),
+/// else to `[watch] webhook_url`. Returns the warning to print when the
+/// POST failed; a failure never changes the check's result.
+pub async fn deliver_watch_report(
+    report: &seer_core::WatchReport,
+    flag: Option<&str>,
+    config: &seer_core::SeerConfig,
+) -> Option<String> {
+    let url = flag.or(config.watch.webhook_url.as_deref())?;
+    let client = seer_core::webhook::WebhookClient::from_config(config);
+    let e = client.post_json(url, report).await.err()?;
+    Some(format!("webhook delivery failed: {e}"))
 }
 
 /// CT log reads run beside each other in a watch: crt.sh throttles.
@@ -613,6 +628,35 @@ fn export_path(
     }
 }
 
+/// Opens the export file, empty and owner-only: the report holds what the
+/// logs hold. An explicit path may already exist; `mode` applies only to a
+/// file it creates, so an existing regular file is made owner-only before
+/// anything is written to it.
+fn open_export(path: &std::path::Path, explicit: bool) -> std::io::Result<std::fs::File> {
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true);
+    if explicit {
+        open.create(true).truncate(true);
+    } else {
+        open.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let file = open.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = file.metadata()?;
+        if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(file)
+}
+
 fn logs_export(
     settings: &seer_core::logging::FileLogSettings,
     since: Option<String>,
@@ -659,21 +703,7 @@ fn logs_export(
     }
 
     let (path, explicit) = export_path(output, now);
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true);
-    if explicit {
-        open.create(true).truncate(true);
-    } else {
-        open.create_new(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // The report holds what the logs hold: owner-only, like them.
-        open.mode(0o600);
-    }
-    let file = open
-        .open(&path)
+    let file = open_export(&path, explicit)
         .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     let summary = export_to(
         std::io::BufWriter::new(file),
@@ -733,6 +763,20 @@ fn human_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: only `seer watch` sent the report to `[watch]
+    /// webhook_url`; the REPL's `watch` skipped it. Both now deliver
+    /// through this, which uses the config's URL when no flag is given (a
+    /// loopback URL is refused before any connection, so this is offline).
+    #[tokio::test]
+    async fn the_config_webhook_is_used_without_a_flag() {
+        let mut config = seer_core::SeerConfig::default();
+        let report = seer_core::check_watchlist_with_config(&[], &config).await;
+        assert_eq!(deliver_watch_report(&report, None, &config).await, None);
+        config.watch.webhook_url = Some("http://127.0.0.1/hook".into());
+        let warning = deliver_watch_report(&report, None, &config).await;
+        assert!(warning.is_some_and(|w| w.starts_with("webhook delivery failed")));
+    }
 
     /// Regression: a stored registrar name reached Markdown output as live
     /// markup, and with terminal colours around the domain.
@@ -933,6 +977,24 @@ mod tests {
 
     /// Regression: REPL `logs export -o ~/r.json` failed with "No such file
     /// or directory" — the `~` was used as typed.
+    /// Regression: `mode(0o600)` applies only when the file is created, so
+    /// exporting over an existing world-readable file left it 0644.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_over_an_existing_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("seer-logs-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("report.json");
+        std::fs::write(&path, "old contents").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        drop(open_export(&path, true).expect("open"));
+        let meta = std::fs::metadata(&path).expect("stat");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.len(), 0, "the old contents are gone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn logs_export_expands_a_leading_tilde() {
         let now = jiff::Timestamp::UNIX_EPOCH;

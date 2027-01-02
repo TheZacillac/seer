@@ -60,12 +60,21 @@ pub async fn run(domain: Option<String>) -> Result<()> {
     // A stderr line would garble the screen: store-reset notices are toasted
     // instead (`run_loop`), and printed in full after it: a toast is one
     // clipped line for two seconds.
+    // Log lines are held the same way and written once the screen is back.
     seer_core::defer_store_notices();
-    let mut terminal = setup_terminal()?;
+    crate::display::hold_log_lines();
+    let mut terminal = match setup_terminal() {
+        Ok(terminal) => terminal,
+        Err(e) => {
+            release_held_log_lines();
+            return Err(e);
+        }
+    };
     install_panic_hook();
     let mut notices = Vec::new();
     let res = run_loop(&mut terminal, domain, &mut notices).await;
     let restored = restore_terminal(&mut terminal);
+    release_held_log_lines();
     notices.extend(seer_core::take_store_notices());
     for notice in notices {
         eprintln!("{notice}");
@@ -73,6 +82,13 @@ pub async fn run(domain: Option<String>) -> Result<()> {
     // The loop's own error explains the exit; a restore failure is reported
     // only when there is none.
     res.and(restored)
+}
+
+/// Writes the log lines held during the session to stderr.
+fn release_held_log_lines() {
+    for line in crate::display::release_log_lines() {
+        eprintln!("{line}");
+    }
 }
 
 fn setup_terminal() -> Result<Term> {
@@ -207,7 +223,7 @@ fn bulk_operations(
     op: &str,
     domains: &[String],
 ) -> Result<Vec<seer_core::bulk::BulkOperation>, String> {
-    crate::ops::build_bulk_operations(op, domains, seer_core::RecordType::A)
+    crate::ops::build_bulk_operations(op, domains, None)
 }
 
 /// Ends a bulk run that could not start, telling the user why.
@@ -238,9 +254,9 @@ async fn run_bulk(
 }
 
 /// Read and validate a bulk domains file with the CLI's guards: tilde
-/// expansion, regular files only (a FIFO would block the read forever) under
-/// the size cap, and the same non-empty / `MAX_BULK_DOMAINS` domain-count
-/// limits — an over-long list is rejected rather than silently truncated.
+/// expansion, the size cap, and the same non-empty / `MAX_BULK_DOMAINS`
+/// domain-count limits — an over-long list is rejected rather than silently
+/// truncated. The caller runs it on a blocking thread.
 fn load_bulk_file(path: &str) -> Result<Vec<String>, String> {
     let path = crate::utils::expand_tilde(path);
     let content = crate::utils::read_bulk_input(&path)?;
@@ -562,34 +578,40 @@ impl Tasks {
         let nameserver = self.config.nameserver.clone();
         tokio::spawn(async move {
             let interval_minutes = p.interval_secs as f64 / 60.0;
-            if let Ok(config) = seer_core::FollowConfig::new(p.iterations, interval_minutes) {
-                let config = config.with_changes_only(false);
-                let cb_tx = tx.clone();
-                let cb: seer_core::dns::FollowProgressCallback =
-                    Arc::new(move |it: &seer_core::dns::FollowIteration| {
-                        let _ = cb_tx.send(Msg::FollowStep {
-                            gen,
-                            it: Box::new(it.clone()),
+            // Option values `follow` refuses are reported like a failed run.
+            let outcome = match seer_core::FollowConfig::new(p.iterations, interval_minutes) {
+                Ok(config) => {
+                    let config = config.with_changes_only(false);
+                    let cb_tx = tx.clone();
+                    let cb: seer_core::dns::FollowProgressCallback =
+                        Arc::new(move |it: &seer_core::dns::FollowIteration| {
+                            let _ = cb_tx.send(Msg::FollowStep {
+                                gen,
+                                it: Box::new(it.clone()),
+                            });
                         });
-                    });
-                let outcome = follower
-                    .follow(
-                        &p.domain,
-                        seer_core::RecordType::A,
-                        nameserver.as_deref(),
-                        config,
-                        Some(cb),
-                        Some(cancel_rx),
-                    )
-                    .await;
-                // A run that could not start (a name `follow` rejects, a bad
-                // nameserver) would otherwise just end, with nothing said.
-                if let Some(msg) = follow_failure(&outcome) {
-                    let _ = tx.send(Msg::Toast {
-                        tone: Tone::Fail,
-                        msg,
-                    });
+                    follower
+                        .follow(
+                            &p.domain,
+                            seer_core::RecordType::A,
+                            nameserver.as_deref(),
+                            config,
+                            Some(cb),
+                            Some(cancel_rx),
+                        )
+                        .await
+                        .map(drop)
                 }
+                Err(e) => Err(e),
+            };
+            // A run that could not start (a name `follow` rejects, a bad
+            // nameserver, bad options) would otherwise just end, with
+            // nothing said.
+            if let Some(msg) = follow_failure(&outcome) {
+                let _ = tx.send(Msg::Toast {
+                    tone: Tone::Fail,
+                    msg,
+                });
             }
             let _ = tx.send(Msg::FollowDone { gen });
         });
@@ -623,6 +645,10 @@ mod tests {
             "{msg}"
         );
         assert!(follow_failure(&Ok(())).is_none());
+        // Regression: option values `FollowConfig` refuses were dropped
+        // without a word; they now take the same path.
+        let refused = seer_core::FollowConfig::new(0, 1.0);
+        assert!(follow_failure(&refused).is_some_and(|m| m.contains("iterations")));
     }
 
     #[test]
@@ -652,11 +678,10 @@ mod tests {
         // A missing path errors with a reason (was: silent "not found").
         let missing = std::env::temp_dir().join("seer-tui-no-such-bulk-file.txt");
         assert!(load_bulk_file(missing.to_str().unwrap()).is_err());
-        // A directory is not a regular file — read_bulk_input's guard
-        // (the same one that stops a FIFO from blocking the read forever).
+        // A directory cannot be read as a list.
         let dir = std::env::temp_dir();
         let err = load_bulk_file(dir.to_str().unwrap()).unwrap_err();
-        assert!(err.contains("not a regular file"), "got: {err}");
+        assert!(err.contains("cannot read input file"), "got: {err}");
     }
 
     #[test]

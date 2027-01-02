@@ -7,7 +7,9 @@
 //!
 //! A failed HTTPS connection to the host itself (refused, remote
 //! unreachable, TLS handshake failure) is a finding — the site is not
-//! reachable over HTTPS — reported by the `web.headers` check; any other
+//! reachable over HTTPS — reported by the `web.headers` check (on an estate
+//! host below the domain it only means nothing serves HTTPS there, so the
+//! check is not applicable); any other
 //! fetch failure (a timeout, no route from this host, or a redirect target
 //! that fails after the host answered) is unknown (incomplete).
 
@@ -294,6 +296,7 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
         out.push(
             new("web.cookie.insecure", severity, "Cookie set without Secure")
                 .evidence(names.join(", "))
+                .subjects(stable_cookie_subjects(&names))
                 .fix("Set the Secure flag on every cookie."),
         );
     }
@@ -317,6 +320,7 @@ pub(crate) fn assess_headers(host: &str, r: &HeaderReport) -> Vec<Finding> {
                 "Session cookie missing HttpOnly or SameSite",
             )
             .evidence(loose.join(", "))
+            .subjects(stable_cookie_subjects(&loose))
             .fix("Set HttpOnly and SameSite=Lax (or Strict) on session cookies (CSRF cookies need SameSite only)."),
         );
     }
@@ -410,6 +414,33 @@ pub(crate) fn assess_security_txt(host: &str, r: &SecurityTxtReport) -> Vec<Find
 const SESSION_COOKIE_HINTS: &[&str] = &[
     "auth", "csrf", "jwt", "login", "sess", "sid", "token", "xsrf",
 ];
+
+/// The baseline subjects for a cookie finding: the names that stay the same
+/// between visits. IIS's `ASPSESSIONID…` suffix is random, so it is cut; a
+/// name with a digit (`incap_ses_123_456`, `TS01ab…`) or longer than 32
+/// characters likely carries a per-visit part and is left out, so it never
+/// makes the finding "new". A cookie left out is still covered by the id.
+fn stable_cookie_subjects(names: &[&str]) -> Vec<String> {
+    const ASP: &str = "ASPSESSIONID";
+    let mut out: Vec<String> = names
+        .iter()
+        .filter_map(|name| {
+            if name
+                .get(..ASP.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(ASP))
+            {
+                Some(ASP.to_string())
+            } else if name.len() > 32 || name.bytes().any(|b| b.is_ascii_digit()) {
+                None
+            } else {
+                Some((*name).to_string())
+            }
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
 
 /// Whether a cookie's name looks like a session or login cookie.
 fn is_session_cookie(name: &str) -> bool {
@@ -570,9 +601,9 @@ mod tests {
         assert_eq!(f[0].evidence.as_deref(), Some("sid"));
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[1].evidence.as_deref(), Some("sid_pref"));
-        // Baseline subjects: stable names, never the banner's version. Cookie
-        // names can carry a random part (`ASPSESSIONID…`), so they are none.
-        assert!(f[0].subjects.is_empty() && f[1].subjects.is_empty());
+        // Baseline subjects: stable names, never the banner's version.
+        assert_eq!(f[0].subjects, ["sid"]);
+        assert_eq!(f[1].subjects, ["sid_pref"]);
         assert_eq!(f[2].subjects, ["server"]);
     }
 
@@ -627,6 +658,25 @@ mod tests {
         let f = assess_headers("example.com", &r);
         assert_eq!(ids(&f), vec!["web.cookie.flags"]);
         assert_eq!(f[0].evidence.as_deref(), Some("XSRF-TOKEN"));
+    }
+
+    /// Regression: cookie findings had no subjects, so a baseline accepted a
+    /// new insecure session cookie silently; per-visit names must not churn.
+    #[test]
+    fn cookie_subjects_keep_stable_names_only() {
+        assert_eq!(
+            stable_cookie_subjects(&[
+                "auth_token",
+                "ASPSESSIONIDQCRBRSDA",
+                "ASPSESSIONIDSATBQCTB",
+                "incap_ses_123_456",
+                "TS01ab23cd",
+                "a_very_long_cookie_name_that_is_surely_random",
+                "ASPSESSIONé",
+            ]),
+            ["ASPSESSIONID", "ASPSESSIONé", "auth_token"]
+        );
+        assert!(stable_cookie_subjects(&["TS01ab23cd"]).is_empty());
     }
 
     #[test]
@@ -752,6 +802,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             redirects: 0,
+            own_hsts: None,
         };
         let graded = |headers: &[(&str, &str)]| {
             let r = build_report("example.com".into(), &response(headers));

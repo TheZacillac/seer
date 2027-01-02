@@ -71,7 +71,13 @@ const SOURCE_BUDGET_TIMEOUTS: u32 = 3;
 /// Under a deadline, how far into the time left the fallback sources start
 /// alongside a primary that has not answered yet, as a fraction. The primary
 /// keeps running until the deadline, and its answer wins when it comes.
+/// A keyed fallback (a large quota) is asked after a third; a keyless
+/// metered one (Cert Spotter's small hourly quota) only after two thirds,
+/// so a crt.sh that is merely slow does not spend, on answers thrown away,
+/// the quota an outage of crt.sh needs. A primary that fails outright hands
+/// over at once either way.
 const HEDGE_AFTER: (u32, u32) = (1, 3);
+const HEDGE_AFTER_KEYLESS: (u32, u32) = (2, 3);
 
 /// The environment variable holding an optional Cert Spotter (SSLMate) API
 /// key. A secret, so it is not in `~/.seer/config.toml`.
@@ -166,10 +172,12 @@ impl SubdomainEnumerator {
 
     /// [`enumerate`](Self::enumerate), finished by `end`, for a caller with
     /// a deadline of its own (seer-server's request timeout). crt.sh may run
-    /// until `end`; once a third of the time is gone without its answer,
-    /// Cert Spotter is asked alongside it, and its answer is used only if
-    /// crt.sh has none by `end`. So a slow crt.sh is neither cut short nor
-    /// left to use the whole deadline alone.
+    /// until `end`; once a third of the time is gone without its answer (two
+    /// thirds when no Cert Spotter key is set, to spare its small keyless
+    /// quota), Cert Spotter is asked alongside it, and its answer is used
+    /// only if crt.sh has none by `end`. A crt.sh that fails outright hands
+    /// over at once. So a slow crt.sh is neither cut short nor left to use
+    /// the whole deadline alone.
     #[instrument(skip(self), fields(domain = %domain))]
     pub async fn enumerate_by(
         &self,
@@ -202,7 +210,12 @@ async fn enumerate_with_sources(
         timeout,
         deadline: (now + timeout * SOURCE_BUDGET_TIMEOUTS).min(end),
     };
-    let hedge_at = now + end.saturating_duration_since(now) * HEDGE_AFTER.0 / HEDGE_AFTER.1;
+    let (after, of) = if rest.iter().any(|s| s.metered && s.bearer.is_none()) {
+        HEDGE_AFTER_KEYLESS
+    } else {
+        HEDGE_AFTER
+    };
+    let hedge_at = now + end.saturating_duration_since(now) * after / of;
     let mut primary = pin!(fetch_source(domain, first, budget));
     let fallback = in_order(domain, rest, timeout, Some(end));
 
@@ -282,12 +295,16 @@ async fn fetch_source(
     budget: http::Budget,
 ) -> Result<(Vec<String>, bool)> {
     match &src.fetch {
-        Fetch::Paged(spec) => {
-            fetch_paginated(domain, &src.base, src.bearer.as_deref(), spec, budget).await
-        }
+        Fetch::Paged(spec) => fetch_paginated(domain, src, spec, budget).await,
         Fetch::Single { build_url, parse } => {
             let url = build_url(&src.base, domain);
-            let body = http::fetch_with_retry(&url, src.bearer.as_deref(), budget).await?;
+            let body = http::fetch_with_retry(
+                &url,
+                src.bearer.as_deref(),
+                src.retries_rate_limit(),
+                budget,
+            )
+            .await?;
             parse(&body).map(|names| (names, false))
         }
     }
@@ -311,23 +328,29 @@ fn unavailable(src: &Source, e: &SeerError) {
 /// the cursor is exhausted or `max_pages` is reached, every page within the
 /// source's `budget`. A failure on the FIRST page propagates (the source is
 /// down — let the chain fall through); a failure on a LATER page returns what
-/// was gathered so far rather than discarding the earlier pages. Returns the
-/// names and whether pagination stopped before the last page.
+/// was gathered so far rather than discarding the earlier pages. A page whose
+/// `Link` header says the next one is empty ends it, as an empty page does.
+/// Returns the names and whether pagination stopped before the last page.
 async fn fetch_paginated(
     domain: &str,
-    base: &str,
-    bearer: Option<&str>,
+    src: &Source,
     spec: &PaginationSpec,
     budget: http::Budget,
 ) -> Result<(Vec<String>, bool)> {
+    let (base, bearer) = (&src.base, src.bearer.as_deref());
     let mut names = Vec::new();
     let mut cursor: Option<String> = None;
 
     for page_num in 0..spec.max_pages {
         let url = (spec.url_after)(base, domain, cursor.as_deref());
-        let page = match http::fetch_with_retry(&url, bearer, budget)
-            .await
-            .and_then(|body| (spec.parse_page)(&body))
+        let (page, last) = match http::fetch_page_with_retry(
+            &url,
+            bearer,
+            src.retries_rate_limit(),
+            budget,
+        )
+        .await
+        .and_then(|(body, last)| Ok(((spec.parse_page)(&body)?, last)))
         {
             Ok(page) => page,
             Err(e) if page_num == 0 => return Err(e),
@@ -341,6 +364,10 @@ async fn fetch_paginated(
             return Ok((names, false));
         }
         names.extend(page.names);
+        // The server says the next page is empty: no need to ask for it.
+        if last {
+            return Ok((names, false));
+        }
 
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -498,6 +525,7 @@ mod tests {
                     parse: sources::parse_crtsh,
                 },
                 bearer: None,
+                metered: false,
             },
             Source {
                 name: "fallback",
@@ -507,6 +535,7 @@ mod tests {
                     parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
                 },
                 bearer: None,
+                metered: false,
             },
         ];
 
@@ -535,6 +564,7 @@ mod tests {
                 parse: sources::parse_crtsh,
             },
             bearer: None,
+            metered: false,
         }];
 
         let err = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None).await;
@@ -592,6 +622,7 @@ mod tests {
                 max_pages: 10,
             }),
             bearer: None,
+            metered: false,
         }];
 
         let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
@@ -618,7 +649,45 @@ mod tests {
                 max_pages,
             }),
             bearer: None,
+            metered: false,
         }
+    }
+
+    /// Regression (INT-6, third review): a domain whose issuances fit on one
+    /// page cost a second request for the empty page after it, though Cert
+    /// Spotter's `Link` header says there is none (anonymous callers get 10
+    /// requests).
+    #[tokio::test]
+    async fn a_link_marked_results_false_ends_pagination_without_another_request() {
+        use wiremock::matchers::{query_param, query_param_is_missing};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(query_param_is_missing("after"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(
+                        "link",
+                        r#"<https://api.certspotter.com/v1/issuances?after=100>; rel="next"; results="false""#,
+                    )
+                    .set_body_string(r#"[{"id":"100","dns_names":["a.example.com"]}]"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("after", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let srcs = vec![paged_source(server.uri(), 10)];
+        let result = enumerate_with_sources("example.com", &srcs, TEST_TIMEOUT, None)
+            .await
+            .unwrap();
+        assert_eq!(result.subdomains, vec!["a.example.com"]);
+        assert!(!result.truncated);
     }
 
     /// A Cert Spotter key reaches every page as a Bearer token, and a source
@@ -769,6 +838,7 @@ mod tests {
                     parse: sources::parse_crtsh,
                 },
                 bearer: None,
+                metered: false,
             },
             Source {
                 name: "fallback",
@@ -778,6 +848,7 @@ mod tests {
                     parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
                 },
                 bearer: None,
+                metered: false,
             },
         ];
         (slow, fallback, srcs)
@@ -820,6 +891,46 @@ mod tests {
         assert_eq!(result.subdomains, vec!["p.example.com"]);
     }
 
+    /// Regression (SRV-2): keyless, Cert Spotter was asked once a third of
+    /// the window had gone, so every crt.sh answer slower than that spent
+    /// its small hourly quota on an answer then thrown away. Keyless, it is
+    /// now asked only after two thirds; keyed, after one.
+    #[tokio::test]
+    async fn a_keyless_metered_fallback_is_spared_a_primary_that_answers_by_two_thirds() {
+        for keyed in [false, true] {
+            let (_slow, fallback, mut srcs) = slow_then_fast(Duration::from_millis(800)).await;
+            srcs[1].metered = true;
+            srcs[1].bearer = keyed.then(|| "k".to_string());
+            let end = Instant::now() + Duration::from_millis(1500);
+            let result =
+                enumerate_with_sources("example.com", &srcs, Duration::from_secs(30), Some(end))
+                    .await
+                    .unwrap();
+            assert_eq!(result.source, "slow");
+            let asked = fallback.received_requests().await.unwrap().len();
+            assert_eq!(asked, usize::from(keyed), "keyed={keyed}");
+        }
+    }
+
+    /// Keyless, a metered source's 429 is its spent quota: one request,
+    /// not four.
+    #[tokio::test]
+    async fn a_keyless_metered_429_is_not_retried() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut src = paged_source(server.uri(), 10);
+        src.metered = true;
+        assert!(
+            enumerate_with_sources("example.com", &[src], TEST_TIMEOUT, None)
+                .await
+                .is_err()
+        );
+    }
+
     /// Regression: enumeration had no overall bound (4 attempts × 30s plus
     /// 30s Retry-After waits per request). A source that never answers now
     /// gives up after its budget and the chain moves on.
@@ -851,6 +962,7 @@ mod tests {
                     parse: sources::parse_crtsh,
                 },
                 bearer: None,
+                metered: false,
             },
             Source {
                 name: "fallback",
@@ -860,6 +972,7 @@ mod tests {
                     parse: |b| Ok(sources::parse_certspotter_page(b)?.names),
                 },
                 bearer: None,
+                metered: false,
             },
         ];
         let timeout = Duration::from_millis(200);

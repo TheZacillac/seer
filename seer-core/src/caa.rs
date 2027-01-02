@@ -214,7 +214,7 @@ pub(crate) fn applies_to(host: &str) -> bool {
 }
 
 /// Looks up CAA records for `host`, climbing the DNS tree per RFC 8659
-/// section 3 until a record set is found or only a TLD remains.
+/// section 3 until a record set is found, the TLD included.
 ///
 /// `host` is normalized here with [`normalize_host`]: CAA is a per-name
 /// policy, so `www.` is kept (it can carry its own records). `nameserver`
@@ -269,7 +269,7 @@ pub async fn lookup_caa(
                 if !caa.is_empty() {
                     return Ok(CaaPolicy {
                         lookup_failed: failed,
-                        ..CaaPolicy::from_records(caa, current)
+                        ..CaaPolicy::from_records(caa, current.trim_end_matches('.').to_string())
                     });
                 }
             }
@@ -277,9 +277,11 @@ pub async fn lookup_caa(
             Err(_) => failed = true,
         }
 
-        // Strip the leftmost label. Stop when only one label (TLD) remains.
+        // Strip the leftmost label, up to and including the TLD, which is
+        // asked written absolute (`com.`: a bare single label is no name).
         match current.split_once('.') {
             Some((_, rest)) if rest.contains('.') => current = rest.to_string(),
+            Some((_, rest)) if !rest.is_empty() => current = format!("{rest}."),
             _ => {
                 return Ok(CaaPolicy {
                     lookup_failed: failed,
@@ -296,8 +298,23 @@ pub async fn lookup_caa(
 /// `wildcard` says whether the certificate names a wildcard
 /// (`*.example.com`). Per RFC 8659 §4.3, `issuewild` governs wildcard
 /// issuance — falling back to `issue` when the policy has no `issuewild` —
-/// and is ignored for every other name, which `issue` alone governs.
+/// and is ignored for every other name, which `issue` alone governs. A
+/// certificate with both kinds of name is
+/// [`classify_issuer_for_names`]'s case.
 pub fn classify_issuer(issuer: &str, policy: &CaaPolicy, wildcard: bool) -> IssuerCaaMatch {
+    classify_issuer_for_names(issuer, policy, wildcard, !wildcard)
+}
+
+/// [`classify_issuer`] for a certificate that names a wildcard
+/// (`wildcard`), another name (`plain`), or both: each name is governed by
+/// its own tag (RFC 8659 §4.3), so the issuer is permitted only when every
+/// governing tag permits it.
+pub fn classify_issuer_for_names(
+    issuer: &str,
+    policy: &CaaPolicy,
+    wildcard: bool,
+    plain: bool,
+) -> IssuerCaaMatch {
     // A level nearer the host could not be read, so what the rest of the
     // climb found (or did not) may not be what governs it.
     if policy.lookup_failed {
@@ -322,11 +339,23 @@ pub fn classify_issuer(issuer: &str, policy: &CaaPolicy, wildcard: bool) -> Issu
     }
 
     let has_issuewild = policy.records.iter().any(|r| r.tag == "issuewild");
-    let governing = if wildcard && has_issuewild {
-        "issuewild"
+    let wild_tag = if has_issuewild { "issuewild" } else { "issue" };
+    let verdicts: Vec<IssuerCaaMatch> = [(wildcard, wild_tag), (plain, "issue")]
+        .into_iter()
+        .filter(|(named, _)| *named)
+        .map(|(_, tag)| classify_under(issuer, policy, tag))
+        .collect();
+    if verdicts.contains(&IssuerCaaMatch::Mismatch) {
+        IssuerCaaMatch::Mismatch
+    } else if verdicts.is_empty() || verdicts.contains(&IssuerCaaMatch::Indeterminate) {
+        IssuerCaaMatch::Indeterminate
     } else {
-        "issue"
-    };
+        IssuerCaaMatch::Permitted
+    }
+}
+
+/// The issuer against one governing tag's values. Pure.
+fn classify_under(issuer: &str, policy: &CaaPolicy, governing: &str) -> IssuerCaaMatch {
     let issue_values: Vec<String> = policy
         .records
         .iter()
@@ -433,10 +462,18 @@ const CA_ALIASES: &[(&str, &[&str])] = &[
     ("letsencrypt.org", &["let's encrypt", "letsencrypt"]),
     ("pki.goog", &["google trust services", "gts"]),
     ("digicert.com", &["digicert"]),
-    ("sectigo.com", &["sectigo", "comodo"]),
+    ("sectigo.com", &["sectigo", "comodo", "usertrust"]),
+    ("comodoca.com", &["sectigo", "comodo", "usertrust"]),
+    ("comodo.com", &["sectigo", "comodo", "usertrust"]),
+    ("usertrust.com", &["sectigo", "comodo", "usertrust"]),
+    ("trust-provider.com", &["sectigo", "comodo", "usertrust"]),
     ("globalsign.com", &["globalsign"]),
     ("amazon.com", &["amazon"]),
     ("amazontrust.com", &["amazon"]),
+    ("awstrust.com", &["amazon"]),
+    ("amazonaws.com", &["amazon"]),
+    ("godaddy.com", &["godaddy", "go daddy", "starfield"]),
+    ("starfieldtech.com", &["starfield", "godaddy", "go daddy"]),
     ("zerossl.com", &["zerossl"]),
     ("buypass.com", &["buypass"]),
     ("entrust.net", &["entrust"]),
@@ -898,6 +935,84 @@ mod tests {
             classify_issuer("CN=R3, O=Let's Encrypt", &policy, false),
             IssuerCaaMatch::Indeterminate
         );
+    }
+
+    /// Regression: the climb stopped at two labels, so a TLD-level policy
+    /// read as "no CAA records" (RFC 8659 §3 climbs to the TLD).
+    #[tokio::test]
+    async fn the_climb_asks_the_tld() {
+        use hickory_resolver::proto::rr::{rdata::CAA, RData};
+        let port = spawn_mock_dns_fn(|qname, _| match qname {
+            "test" => MockReply::Answer(vec![RData::CAA(CAA::new_issue(
+                false,
+                Some(crate::dns::test_support::fq_name("digicert.com")),
+                vec![],
+            ))]),
+            _ => MockReply::NoData,
+        })
+        .await;
+        let policy = lookup_caa(&mock_dns_resolver_default(port), "www.caa.test", None)
+            .await
+            .unwrap();
+        assert!(policy.has_policy && !policy.lookup_failed, "{policy:?}");
+        assert_eq!(policy.effective_domain.as_deref(), Some("test"));
+    }
+
+    /// Regression: a certificate for `example.com` and `*.example.com` was
+    /// judged on `issuewild` alone, though `issue` governs the plain name.
+    #[test]
+    fn a_mixed_certificate_needs_every_governing_tag() {
+        const LE: &str = "CN=R3, O=Let's Encrypt";
+        let policy = policy_with(vec![("issue", ";"), ("issuewild", "letsencrypt.org")]);
+        assert_eq!(
+            classify_issuer_for_names(LE, &policy, true, false),
+            IssuerCaaMatch::Permitted
+        );
+        assert_eq!(
+            classify_issuer_for_names(LE, &policy, true, true),
+            IssuerCaaMatch::Mismatch
+        );
+        let both = policy_with(vec![
+            ("issue", "letsencrypt.org"),
+            ("issuewild", "letsencrypt.org"),
+        ]);
+        assert_eq!(
+            classify_issuer_for_names(LE, &both, true, true),
+            IssuerCaaMatch::Permitted
+        );
+    }
+
+    /// Regression: CAs' other identifiers (Cloudflare's `comodoca.com`, AWS's
+    /// `awstrust.com`, GoDaddy's Starfield) did not match their issuers.
+    #[test]
+    fn ca_aliases_cover_each_cas_identifiers() {
+        for (value, issuer) in [
+            (
+                "comodoca.com",
+                "CN=Sectigo RSA Domain Validation Secure Server CA, O=Sectigo Limited",
+            ),
+            (
+                "usertrust.com",
+                "CN=Sectigo RSA DV Secure Server CA, O=Sectigo Limited",
+            ),
+            ("awstrust.com", "CN=Amazon RSA 2048 M02, O=Amazon"),
+            ("amazonaws.com", "CN=Amazon RSA 2048 M02, O=Amazon"),
+            (
+                "starfieldtech.com",
+                "CN=Starfield Secure Certificate Authority - G2, O=Starfield Technologies, Inc.",
+            ),
+            (
+                "godaddy.com",
+                "CN=Go Daddy Secure Certificate Authority - G2, O=GoDaddy.com, Inc.",
+            ),
+        ] {
+            let policy = policy_with(vec![("issue", value)]);
+            assert_eq!(
+                classify_issuer(issuer, &policy, false),
+                IssuerCaaMatch::Permitted,
+                "{value}"
+            );
+        }
     }
 
     #[tokio::test]

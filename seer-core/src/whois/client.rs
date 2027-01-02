@@ -825,17 +825,6 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_domain() {
-        assert_eq!(normalize_domain("example.com").unwrap(), "example.com");
-        assert_eq!(normalize_domain("EXAMPLE.COM").unwrap(), "example.com");
-        assert_eq!(
-            normalize_domain("https://www.example.com/path").unwrap(),
-            "example.com"
-        );
-        assert!(normalize_domain("invalid").is_err());
-    }
-
-    #[test]
     fn test_default_client_has_retry_policy() {
         let client = WhoisClient::new();
         assert_eq!(client.retry_policy.max_attempts, 3);
@@ -956,14 +945,6 @@ mod tests {
         // A legitimate hostname is accepted.
         assert!(is_safe_whois_server("whois.nic.xyz"));
     }
-
-    // H13 regression: with MAX_REFERRAL_DEPTH = 3, exactly 3 servers should be
-    // queried across a longer referral chain. Verifying this end-to-end
-    // requires mocking TCP WHOIS servers. The depth check in
-    // `lookup_with_referrals` now fires BEFORE `query_server_with_retry`, so
-    // the sequence 0 -> 1 -> 2 (each queries) then 3 (rejected pre-query)
-    // consults exactly MAX_REFERRAL_DEPTH servers. See the diff for
-    // Batch 5 / H13 for the fix location.
 
     #[tokio::test]
     async fn whois_refuses_loopback_server() {
@@ -1313,6 +1294,37 @@ mod tests {
         assert!(is_iana_record("% This query returned 0 objects.\n"));
         assert!(!is_iana_record(""));
         assert!(!is_iana_record("% rate limit exceeded\n"));
+    }
+
+    /// The hop at `MAX_REFERRAL_DEPTH` is refused before it connects, so at
+    /// most that many servers are asked. Starts one hop short of the limit:
+    /// the referral is to `localhost`, the only second loopback name every
+    /// CI runner has.
+    #[tokio::test]
+    async fn the_referral_at_the_depth_limit_is_never_asked() {
+        use std::sync::atomic::Ordering;
+        let (port, accepted) = spawn_counting_whois(vec![
+            Some("Domain Name: EXAMPLE.COM\nRegistrar WHOIS Server: localhost\n"),
+            Some("Domain Name: EXAMPLE.COM\nRegistrar: Example Registrar\n"),
+        ])
+        .await;
+        let client = mock_client(port);
+        let mut visited = HashSet::new();
+        let resp = client
+            .lookup_with_referrals(
+                "example.com",
+                "127.0.0.1",
+                MAX_REFERRAL_DEPTH - 1,
+                &mut visited,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.whois_server, "127.0.0.1", "registry response kept");
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "the hop past the limit never connected"
+        );
     }
 
     /// A referral hop runs once, not under the registry's retry policy: the

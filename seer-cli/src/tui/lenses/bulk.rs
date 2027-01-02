@@ -59,17 +59,8 @@ pub fn page(theme: &Theme, bulk: &BulkState, spin: usize) -> Page {
     }
     let status_line = Line::from(status_spans);
 
-    // Optional note (e.g. file error)
-    let mut lines = vec![gauge_line, status_line];
-    if let Some(note) = &bulk.note {
-        lines.push(Line::from(Span::styled(
-            sanitize_line(note),
-            Style::default().fg(theme.red),
-        )));
-    }
-
     let page = Page::new(top_title, theme.mauve)
-        .push(Block::Lines(lines))
+        .push(Block::Lines(vec![gauge_line, status_line]))
         .push(Block::Gap);
 
     // The op the rows were produced with — the Op option is the NEXT run's.

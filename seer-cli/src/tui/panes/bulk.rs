@@ -16,8 +16,6 @@ pub struct BulkState {
     pub rows: Vec<BulkResult>,
     /// True while a bulk task is in flight.
     pub running: bool,
-    /// Optional status note (e.g. error from file load).
-    pub note: Option<String>,
     /// Generation counter — callbacks from superseded runs are dropped.
     pub gen: u64,
     /// Expected row count for the current run (drives the gauge denominator).
@@ -144,7 +142,6 @@ impl BulkState {
     fn begin_run(&mut self, op: &'static str) {
         self.rows.clear();
         self.running = true;
-        self.note = None;
         self.gen += 1;
         self.selected = None;
         self.detail = false;
@@ -296,7 +293,6 @@ mod tests {
         assert!(s.run_op.is_none());
         assert!(!s.running);
         assert!(s.rows.is_empty());
-        assert!(s.note.is_none());
     }
 
     #[test]

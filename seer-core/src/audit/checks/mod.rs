@@ -107,6 +107,12 @@ impl<'a> AuditContext<'a> {
             })
             .await
     }
+
+    /// True for an estate host whose home page fetch could not connect:
+    /// nothing serves HTTPS there (a mail or VPN host named in CT).
+    pub async fn no_https_listener(&self) -> bool {
+        self.below_domain && matches!(self.home_page().await, Err(SendError::Connect(_)))
+    }
 }
 
 /// The first `max` of `items` joined by `sep`, then `+N more` for the rest:
@@ -205,6 +211,24 @@ impl CheckOutput {
         tracing::debug!(check, error = %error, "audit check failed");
         self.incomplete(check, category, error.sanitized_message());
     }
+
+    /// A failed TLS inspection, for each of `checks`: not applicable where
+    /// nothing serves HTTPS ([`AuditContext::no_https_listener`]),
+    /// otherwise incomplete.
+    pub fn inspection_failed(
+        &mut self,
+        checks: &[(&'static str, Category)],
+        error: &SeerError,
+        no_listener: bool,
+    ) {
+        for &(check, category) in checks {
+            if no_listener {
+                self.not_applicable(check, category, "no HTTPS listener");
+            } else {
+                self.failed(check, category, error);
+            }
+        }
+    }
 }
 
 /// An adapter's async entry point.
@@ -287,7 +311,8 @@ impl Selection<'_> {
     }
 
     /// Errors on a selector that names no check and no category, or a
-    /// `with` entry that names no check (opt-ins are chosen by check name).
+    /// `with` entry that names no opt-in check (opt-ins are chosen by check
+    /// name, and the rest run already).
     pub(crate) fn validate(&self, specs: &[CheckSpec]) -> Result<()> {
         let check = |name: &str| {
             specs
@@ -295,11 +320,23 @@ impl Selection<'_> {
                 .flat_map(|s| s.checks.iter())
                 .any(|(check, _)| *check == name)
         };
+        let opt_in = |name: &str| {
+            specs
+                .iter()
+                .filter(|s| s.opt_in.is_some())
+                .flat_map(|s| s.checks.iter())
+                .any(|(check, _)| *check == name)
+        };
         let known = |name: &str| check(name) || Category::ALL.iter().any(|c| c.as_str() == name);
         let with = self.with.iter().filter(|n| *n != WITH_ALL);
-        if let Some(category) = with.clone().find(|n| !check(n) && known(n)) {
+        if let Some(name) = with.clone().find(|n| known(n) && !opt_in(n)) {
+            let what = if check(name) {
+                "runs by default"
+            } else {
+                "is a category"
+            };
             return Err(SeerError::InvalidInput(format!(
-                "\"{category}\" is a category; --with (and [audit] with) takes check names or \"{WITH_ALL}\" (opt-in checks: {})",
+                "\"{name}\" {what}; --with (and [audit] with) takes opt-in check names or \"{WITH_ALL}\" (opt-in checks: {})",
                 specs
                     .iter()
                     .filter(|s| s.opt_in.is_some())
@@ -460,6 +497,28 @@ mod tests {
         let items: Vec<String> = ["a", "b", "c"].map(String::from).into();
         assert_eq!(listed(&items, 3, ", "), "a, b, c");
         assert_eq!(listed(&items, 2, "; "), "a; b; +1 more");
+    }
+
+    /// Regression: an estate host with no HTTPS listener (a mail host named
+    /// in CT) left every TLS check incomplete, so the host was held at A
+    /// and the estate was never complete.
+    #[test]
+    fn a_failed_inspection_is_not_applicable_only_without_a_listener() {
+        let checks = tls::SPEC.checks.iter().chain(revocation::SPEC.checks);
+        let checks: Vec<_> = checks.copied().collect();
+        let error = SeerError::SslError("connection refused".into());
+        for (no_listener, na) in [(true, true), (false, false)] {
+            let mut out = CheckOutput::default();
+            out.inspection_failed(&checks, &error, no_listener);
+            assert_eq!(out.runs.len(), 5);
+            assert!(out
+                .runs
+                .iter()
+                .all(
+                    |r| matches!(r.status, CheckStatus::NotApplicable { .. }) == na
+                        && matches!(r.status, CheckStatus::Incomplete { .. }) != na
+                ));
+        }
     }
 
     fn instant<'a>(_: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
@@ -833,6 +892,16 @@ mod tests {
             err.contains("\"web\"") && err.contains("web.exposure"),
             "{err}"
         );
+
+        // Regression: a default check in `with` was accepted and did
+        // nothing (`--only tls --with email.dkim` ran no DKIM check).
+        let dkim = ["email.dkim".to_string()];
+        let selection = Selection {
+            with: &dkim,
+            ..Selection::ALL
+        };
+        let err = selection.validate(CHECKS).unwrap_err().to_string();
+        assert!(err.contains("runs by default"), "{err}");
     }
 
     /// Regression: an opt-in check named in `with` but left out because

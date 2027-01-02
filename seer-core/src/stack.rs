@@ -18,6 +18,7 @@
 
 use std::net::IpAddr;
 
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::config::SeerConfig;
@@ -214,17 +215,24 @@ impl StackChecker {
             self.dns.resolve(&zone, RecordType::MX, None),
             self.dns.resolve(&host, RecordType::CNAME, None),
         );
-        for (layer, table, records) in [
-            (StackLayer::Dns, DNS_PROVIDERS, ns),
-            (StackLayer::Mail, MAIL_PROVIDERS, mx),
+        let ns = ns.map(|records| role_hosts(&records));
+        let mx = mx.map(|records| role_hosts(&records));
+        let first =
+            |hosts: &Result<Vec<String>>| hosts.as_ref().ok().and_then(|h| h.first().cloned());
+        // The three networks are independent: asked side by side.
+        let (ns_network, mx_network, web_network) = tokio::join!(
+            self.network_of_first(first(&ns)),
+            self.network_of_first(first(&mx)),
+            self.network_of(&host).boxed(),
+        );
+        for (layer, table, hosts, network) in [
+            (StackLayer::Dns, DNS_PROVIDERS, ns, ns_network),
+            (StackLayer::Mail, MAIL_PROVIDERS, mx, mx_network),
         ] {
-            match records {
-                Ok(records) => {
-                    let hosts = role_hosts(&records);
-                    if hosts.is_empty() {
-                        continue;
-                    }
-                    let network = self.network_of(&hosts[0]).await;
+            match hosts {
+                Ok(hosts) if hosts.is_empty() => {}
+                Ok(hosts) => {
+                    let network = network.and_then(|n| n.named(&hosts[0], &mut notes));
                     layers.push(entry(layer, table, hosts, network));
                 }
                 Err(e) => notes.push(format!(
@@ -241,12 +249,13 @@ impl StackChecker {
                 _ => None,
             })
         });
-        let network = self.network_of(&host).await;
-        if target.is_some() || network.is_some() {
-            let hosts = vec![target.unwrap_or_else(|| host.clone())];
-            layers.push(entry(StackLayer::Web, WEB_PROVIDERS, hosts, network));
-        } else {
-            notes.push(format!("{host} has no public web address."));
+        match (target, web_network) {
+            (None, Network::NoAddress) => notes.push(format!("{host} has no public web address.")),
+            (target, network) => {
+                let network = network.named(&host, &mut notes);
+                let hosts = vec![target.unwrap_or_else(|| host.clone())];
+                layers.push(entry(StackLayer::Web, WEB_PROVIDERS, hosts, network));
+            }
         }
 
         Ok(StackReport {
@@ -256,22 +265,65 @@ impl StackChecker {
         })
     }
 
-    /// `AS<n> <name>` for the network announcing `host`'s first public
-    /// address.
-    async fn network_of(&self, host: &str) -> Option<String> {
+    /// [`network_of`](Self::network_of) for `host`, when there is one.
+    async fn network_of_first(&self, host: Option<String>) -> Option<Network> {
+        Some(self.network_of(&host?).boxed().await)
+    }
+
+    /// The network announcing `host`'s first public address.
+    async fn network_of(&self, host: &str) -> Network {
         let (v4, v6) = tokio::join!(
             self.dns.resolve(host, RecordType::A, None),
             self.dns.resolve(host, RecordType::AAAA, None),
         );
-        let ip = [v4, v6]
+        let Some(ip) = [v4, v6]
             .into_iter()
             .flat_map(|r| first_public(&r.unwrap_or_default()))
-            .next()?;
-        let origin = self.routing.named_origin(ip).await?;
-        Some(match origin.name {
-            Some(name) => format!("AS{} {name}", origin.asn),
-            None => format!("AS{}", origin.asn),
-        })
+            .next()
+        else {
+            return Network::NoAddress;
+        };
+        match self.routing.named_origin(ip).await {
+            Some(origin) => Network::Named(match origin.name {
+                Some(name) => format!("AS{} {name}", origin.asn),
+                None => format!("AS{}", origin.asn),
+            }),
+            None => Network::Unknown,
+        }
+    }
+
+    /// Test-only: a checker reading DNS (Team Cymru's zone included) from `dns`.
+    #[cfg(test)]
+    fn for_test(dns: DnsResolver) -> Self {
+        Self {
+            routing: RoutingChecker::for_test(dns.clone(), "http://127.0.0.1:9".into()),
+            dns,
+        }
+    }
+}
+
+/// What [`StackChecker::network_of`] found for a host.
+enum Network {
+    /// It has no public address (or its lookup failed).
+    NoAddress,
+    /// It has one, but the origin lookup failed.
+    Unknown,
+    /// `AS<n> <name>`.
+    Named(String),
+}
+
+impl Network {
+    /// The network's name, noting in `notes` when `host` has an address
+    /// whose network could not be looked up.
+    fn named(self, host: &str, notes: &mut Vec<String>) -> Option<String> {
+        match self {
+            Network::Named(name) => Some(name),
+            Network::Unknown => {
+                notes.push(format!("The network behind {host} could not be looked up."));
+                None
+            }
+            Network::NoAddress => None,
+        }
     }
 }
 
@@ -362,6 +414,50 @@ mod tests {
 
     fn hosts(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// Regression (INT-5, third review): a failed origin lookup dropped the
+    /// web layer and claimed the host had no public web address.
+    #[tokio::test]
+    async fn a_failed_origin_lookup_keeps_the_web_layer() {
+        use crate::dns::test_support::MockReply;
+        use crate::dns::test_support::{a_rdata, mock_dns_resolver_default, spawn_mock_dns_fn};
+        use hickory_resolver::proto::op::ResponseCode;
+        use hickory_resolver::proto::rr::RecordType as WireType;
+
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            (name, _) if name.ends_with("origin.asn.cymru.com") => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            _ => MockReply::NoData,
+        })
+        .await;
+        let report = StackChecker::for_test(mock_dns_resolver_default(port))
+            .check("shop.example")
+            .await
+            .unwrap();
+        let web = report
+            .layers
+            .iter()
+            .find(|l| l.layer == StackLayer::Web)
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(web.network, None);
+        assert!(
+            report
+                .notes
+                .iter()
+                .all(|n| !n.contains("no public web address")),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            report
+                .notes
+                .contains(&"The network behind shop.example could not be looked up.".to_string()),
+            "{:?}",
+            report.notes
+        );
     }
 
     #[test]

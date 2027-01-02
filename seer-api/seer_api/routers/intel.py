@@ -7,8 +7,10 @@ look-alikes). Each router is mounted under its own prefix in ``main.py``.
 
 For most routes here the queried domain is a DNS/RDAP/WHOIS *question*, not a
 connect target, so — like ``dns.dns_lookup`` — they apply no API-layer SSRF
-guard. ``headers``, ``takeover`` and ``audit`` are the exceptions: they do connect to the
-queried host over HTTPS. They still apply no API-layer guard — seer-core
+guard. ``headers``, ``takeover``, ``audit``, ``parked`` (it fetches the site's
+page), ``svcb`` (an HTTPS request for ``Alt-Svc``) and ``diff`` (a status check
+of both domains) are the exceptions: they do connect to the queried host. They
+still apply no API-layer guard — seer-core
 resolves and vets every target itself and pins the validated addresses, so a
 second check here would add nothing but its own TOCTOU window. (``ssl`` and
 ``status`` do guard at the API layer, to keep their 400 contract for reserved
@@ -268,7 +270,7 @@ async def headers(request: Request, domain: Domain):
 
 
 def _check_names(value: str | None) -> list[str]:
-    """A comma-separated ``only``/``skip`` parameter as a list of names."""
+    """A comma-separated ``only``/``skip``/``with`` parameter as a list of names."""
     return [name.strip() for name in (value or "").split(",") if name.strip()]
 
 
@@ -284,14 +286,17 @@ async def audit(
     skip: str | None = Query(None, max_length=AUDIT_CHECKS_MAX_LENGTH),
     third_party: bool = Query(True),
     format: Literal["json", "sarif", "junit"] = Query("json"),
+    with_checks: str | None = Query(None, alias="with", max_length=AUDIT_CHECKS_MAX_LENGTH),
 ):
     """Graded security audit across email, web, TLS, DNS, takeover, registration.
 
     ``only`` and ``skip`` are comma-separated check names as the report's
     ``runs`` list them (``tls.cipher``) or category names (``email``);
-    ``third_party=false`` leaves out the checks that ask outside reputation
-    and routing services about the domain's addresses. ``format=sarif``
-    returns SARIF 2.1.0 and ``format=junit`` JUnit XML.
+    ``with`` names opt-in checks to run too (``tls.ct-issuers``,
+    ``web.exposure``, or ``all``; the CLI-only active probes never run
+    here). ``third_party=false`` leaves out the checks that ask outside
+    reputation and routing services about the domain's addresses.
+    ``format=sarif`` returns SARIF 2.1.0 and ``format=junit`` JUnit XML.
 
     Roughly forty outbound requests per call (DNS, one HTTPS origin, the
     registry), hence the heavy rate limit. Like ``headers`` it connects to the
@@ -306,6 +311,7 @@ async def audit(
             _check_names(skip),
             third_party,
             None if format == "json" else format,
+            _check_names(with_checks),
         ),
         "Security audit failed",
     )

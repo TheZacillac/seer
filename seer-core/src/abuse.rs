@@ -15,8 +15,9 @@
 //!
 //! The input may be a domain, a host, a URL or an IP address. Registration is looked up
 //! for the registrable domain (PSL); addresses are resolved for the host
-//! as given. One RIR lookup is made per distinct network, and at most
-//! `MAX_NETWORK_LOOKUPS` in all. A lookup that fails is a note, never an
+//! as given. One RIR lookup is made per distinct address (so at most one
+//! per role), all side by side; roles that share an address share its
+//! contact. A lookup that fails is a note, never an
 //! error: a report with only the registrar contact is still useful. An IP
 //! address has only its network, so there a failed lookup is the error.
 
@@ -33,9 +34,6 @@ use crate::psl::registrable_domain;
 use crate::rdap::{RdapClient, RdapEntity, RdapResponse};
 use crate::routing::role_hosts;
 use crate::validation::normalize_host;
-
-/// RIR lookups per run: one per role at most.
-const MAX_NETWORK_LOOKUPS: usize = 3;
 
 /// How deep the `abuse` entity may be nested inside an RDAP answer.
 const MAX_ENTITY_DEPTH: usize = 4;
@@ -173,38 +171,65 @@ impl AbuseLookup {
             Ok(ip) => targets.push((AbuseRole::Hosting, host.clone(), ip)),
             Err(note) => notes.push(note),
         }
+        // The NS and MX hosts' addresses, side by side.
+        let mut role_hosts_of = Vec::new();
         for (role, records) in [(AbuseRole::Dns, ns), (AbuseRole::Mail, mx)] {
-            let records = match records {
-                Ok(records) => records,
-                Err(e) => {
-                    notes.push(format!(
-                        "The {} records could not be looked up ({}).",
-                        if role == AbuseRole::Dns { "NS" } else { "MX" },
-                        e.sanitized_message()
-                    ));
-                    continue;
+            match records {
+                Ok(records) => {
+                    if let Some(role_host) = role_hosts(&records).into_iter().next() {
+                        role_hosts_of.push((role, role_host));
+                    }
                 }
-            };
-            let Some(role_host) = role_hosts(&records).into_iter().next() else {
-                continue;
-            };
-            match self.first_address(&role_host).await {
+                Err(e) => notes.push(format!(
+                    "The {} records could not be looked up ({}).",
+                    if role == AbuseRole::Dns { "NS" } else { "MX" },
+                    e.sanitized_message()
+                )),
+            }
+        }
+        let addresses = futures::future::join_all(role_hosts_of.into_iter().map(
+            |(role, role_host)| async move {
+                let ip = self.first_address(&role_host).await;
+                (role, role_host, ip)
+            },
+        ))
+        .await;
+        for (role, role_host, ip) in addresses {
+            match ip {
                 Ok(ip) => targets.push((role, role_host, ip)),
                 Err(note) => notes.push(note),
             }
         }
 
-        // One RIR lookup per distinct address; a later role on the same
-        // network joins the contact it produced.
+        // One RIR lookup per distinct address, all side by side; merged in
+        // role order, so a later role on the same network joins the contact
+        // an earlier one produced.
+        let mut distinct: Vec<IpAddr> = Vec::new();
+        for (_, _, ip) in &targets {
+            if !distinct.contains(ip) {
+                distinct.push(*ip);
+            }
+        }
+        let networks = futures::future::join_all(
+            distinct
+                .iter()
+                .map(|ip| async move { self.rdap.lookup_ip(&ip.to_string()).await }),
+        )
+        .await;
+        let mut networks: Vec<Option<_>> = networks.into_iter().map(Some).collect();
         let mut asked: Vec<(IpAddr, Option<usize>)> = Vec::new();
-        for (role, role_host, ip) in targets.into_iter().take(MAX_NETWORK_LOOKUPS) {
+        for (role, role_host, ip) in targets {
             if let Some((_, index)) = asked.iter().find(|(seen, _)| *seen == ip) {
                 if let Some(contact) = index.and_then(|i| contacts.get_mut(i)) {
                     push_role(contact, role);
                 }
                 continue;
             }
-            match self.rdap.lookup_ip(&ip.to_string()).await {
+            let slot = distinct.iter().position(|seen| *seen == ip);
+            let Some(network) = slot.and_then(|i| networks[i].take()) else {
+                continue;
+            };
+            match network {
                 Ok(network) => {
                     let found = network_contact(role, &network, &role_host, ip);
                     let index = merge_contact(&mut contacts, found);

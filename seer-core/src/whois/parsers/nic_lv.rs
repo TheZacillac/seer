@@ -41,7 +41,7 @@
 //! `crate::whois::parser`, so this parser does not need to special-case it.
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 static_regex! {
     SECTION_HEADER = r"^\[([A-Za-z]+)\]\s*$";
@@ -129,11 +129,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
             // NIC.LV emits `Nserver: -` for domains with no delegation;
             // the dash is a placeholder, not a nameserver.
             (Section::Nservers, "nserver") if value != "-" => {
-                push_bounded(
-                    &mut nameservers,
-                    value.to_ascii_lowercase(),
-                    MAX_NAMESERVERS,
-                );
+                if let Some(ns) = clean_nameserver(value) {
+                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                }
             }
             _ => {}
         }

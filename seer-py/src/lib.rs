@@ -439,9 +439,20 @@ macro_rules! call_fn {
 }
 
 call_fn! {
+    /// Smart registration lookup: RDAP and WHOIS raced, RDAP preferred,
+    /// with an availability fallback. Returns a dict whose `source` says
+    /// which answered (`rdap`, `whois` or `available`) and whose `data`
+    /// holds that answer.
     lookup(domain: String) => SMART_LOOKUP.lookup(&domain);
+    /// Query the domain's registry WHOIS server (following a referral to
+    /// the registrar's server). Returns the parsed response as a dict,
+    /// `raw_response` included.
     whois(domain: String) => WHOIS_CLIENT.lookup(&domain);
+    /// Look up a domain's RDAP record at its registry (found through the
+    /// IANA bootstrap). Returns the RDAP response as a dict.
     rdap_domain(domain: String) => RDAP_CLIENT.lookup_domain(&domain);
+    /// Look up the RDAP record of an IPv4 or IPv6 address at its regional
+    /// registry. Returns the RDAP response as a dict.
     rdap_ip(ip: String) => RDAP_CLIENT.lookup_ip(&ip);
     /// Look up RDAP data for a domain, IP address or ASN. The shape of
     /// `query` picks the lookup:
@@ -452,13 +463,36 @@ call_fn! {
     ///
     /// Returns the RDAP response as a dict. seer.rdap is the same function.
     rdap_auto(query: String) => seer_core::rdap::auto_lookup(&RDAP_CLIENT, &query);
+    /// Check a host's HTTPS and plain HTTP answers, its certificate, its
+    /// DNS, its CAA policy and the domain's registration expiry. Returns a
+    /// dict (`http_status`, `plain_http`, `certificate`,
+    /// `domain_expiration`, `dns_resolution`, ...).
     status(domain: String) => STATUS_CLIENT.check(&domain);
+    /// Whether a domain can be registered. Returns a dict with
+    /// `available`, a `confidence` and the `method` that decided it.
     availability(domain: String) => AVAILABILITY_CHECKER.check(&domain);
+    /// Enumerate a domain's subdomains from Certificate Transparency logs.
+    /// Returns a dict with the `subdomains` found and the `source` that
+    /// answered.
     subdomains(domain: String) => SUBDOMAIN_ENUMERATOR.enumerate(&domain);
+    /// Inspect a host's TLS certificate chain. Returns a dict with the
+    /// `chain`, `san_names` and `is_valid`, which covers the date range
+    /// only (the chain's trust is reported, not verified).
     ssl(domain: String) => SSL_CHECKER.check(&domain);
+    /// Check a domain's DNSSEC chain (DS at the parent, DNSKEY, signatures).
+    /// Returns the report as a dict with a `status` and its `issues`.
     dnssec(domain: String) => DNSSEC_CHECKER.check(&domain);
+    /// Compare a domain's NS delegation at the parent zone with the zone's
+    /// own NS set, and check each nameserver answers for it. Returns the
+    /// report as a dict; `source` is `registry-rdap` when no parent server
+    /// answered and the registry's RDAP record was used instead (no
+    /// nameserver is probed then).
     delegation(domain: String) => DELEGATION_CHECKER.check(&domain);
+    /// Read a domain's email security posture: SPF, DMARC, MTA-STS,
+    /// TLS-RPT, BIMI and DANE. Returns the report as a dict.
     posture(domain: String) => seer_core::lookup_email_posture(&DNS_RESOLVER, &domain, None);
+    /// Fetch a host's HTTPS response headers and grade its security
+    /// headers. Returns the report as a dict.
     headers(domain: String)
         => seer_core::audit_headers(&domain, seer_core::DEFAULT_HEADER_TIMEOUT);
     /// CAA policy for a domain. The input goes to core as given: normalizing
@@ -502,7 +536,12 @@ call_fn! {
 /// ValueError. `third_party=False` leaves out the checks that ask outside
 /// reputation and routing services about the domain's addresses (DNS
 /// blocklists, RPKI). `format="sarif"` returns the report as a SARIF 2.1.0
-/// dict and `format="junit"` as a JUnit XML string.
+/// dict and `format="junit"` as a JUnit XML string; `"json"` or None
+/// returns the report dict.
+///
+/// `with_checks` names opt-in checks to run too (`tls.ct-issuers`,
+/// `web.exposure`, or `"all"`). The active probes are never run from
+/// Python: one named here is reported as not run.
 #[pyfunction]
 #[pyo3(signature = (domain, only = None, skip = None, third_party = true, format = None, with_checks = None))]
 fn audit<'py>(
@@ -514,9 +553,11 @@ fn audit<'py>(
     format: Option<String>,
     with_checks: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    // "json" is the name REST and MCP give the default; it means None here.
+    let format = format.filter(|f| f != "json");
     if !matches!(format.as_deref(), None | Some("sarif" | "junit")) {
         return Err(PyValueError::new_err(
-            "format must be \"sarif\", \"junit\" or None",
+            "format must be \"json\", \"sarif\", \"junit\" or None",
         ));
     }
     let options = seer_core::AuditOptions {
@@ -646,6 +687,10 @@ fn dns_trace<'py>(
     to_py(py, &trace)
 }
 
+/// Ask public resolvers around the world for one record type and compare
+/// their answers. Returns a dict with each server's `results`, the
+/// `consensus_values`, the `inconsistencies` and `propagation_percentage`
+/// (the share of all servers agreeing with the consensus).
 #[pyfunction]
 #[pyo3(signature = (domain, record_type = "A"))]
 fn propagation<'py>(
@@ -814,9 +859,9 @@ impl Drop for ProgressPipe {
         // callback invocations before `bulk_*` returns — otherwise a
         // test that asserts "N events fired" would race with the drainer.
         if let Some(handle) = self.drainer.take() {
-            // A panic on the drainer thread would already have been
-            // surfaced via `e.print(py)` inside the loop; a secondary
-            // panic from join itself should not crash the bulk run.
+            // A raising callback is logged inside the loop; `join` fails
+            // only if the drainer panicked, which is logged here rather
+            // than failing the bulk run.
             if let Err(e) = handle.join() {
                 tracing::warn!(?e, "progress drainer thread panicked during teardown");
             }
@@ -889,8 +934,17 @@ fn run_bulk<'py>(
 }
 
 /// Generates the `bulk_*` bindings whose operation needs only the domain.
+/// Their `concurrency = 10` repeats `contract::CONCURRENCY_DEFAULT` as a
+/// literal so `help()` shows the number; the assert below pins the two.
 macro_rules! bulk_fn {
-    ($($name:ident => $variant:ident;)*) => {$(
+    ($($(#[$meta:meta])* $name:ident => $variant:ident;)*) => {$(
+        $(#[$meta])*
+        ///
+        /// `domains` holds at most 100 names; `concurrency` (1 to 50, 0 is
+        /// read as 1) is how many run at once. `progress`, when given, is
+        /// called as `progress(completed, total, domain)` after each one.
+        /// Returns a list with one dict per domain: `success`, `data`,
+        /// `error`, `duration_ms` and the `operation`.
         #[pyfunction]
         #[pyo3(signature = (domains, concurrency = 10, *, progress = None))]
         fn $name<'py>(
@@ -906,15 +960,30 @@ macro_rules! bulk_fn {
     )*};
 }
 
+const _: () = assert!(seer_core::contract::CONCURRENCY_DEFAULT == 10);
+
 bulk_fn! {
+    /// `seer.lookup` for each of many domains.
     bulk_lookup => Lookup;
+    /// `seer.whois` for each of many domains.
     bulk_whois => Whois;
+    /// `seer.status` for each of many domains.
     bulk_status => Status;
+    /// `seer.ssl` for each of many domains.
     bulk_ssl => Ssl;
+    /// `seer.availability` for each of many domains.
     bulk_availability => Avail;
+    /// `seer.info` for each of many domains.
     bulk_info => Info;
 }
 
+/// `seer.dig`'s query of one record type for each of many domains.
+///
+/// `domains` holds at most 100 names; `concurrency` (1 to 50, 0 is read as
+/// 1) is how many run at once. `progress`, when given, is called as
+/// `progress(completed, total, domain)` after each one. Returns a list with
+/// one dict per domain: `success`, `data`, `error`, `duration_ms` and the
+/// `operation`.
 #[pyfunction]
 #[pyo3(signature = (domains, record_type = "A", concurrency = 10, *, progress = None))]
 fn bulk_dig<'py>(
@@ -933,6 +1002,14 @@ fn bulk_dig<'py>(
     })
 }
 
+/// `seer.propagation` for each of many domains. Its `concurrency`
+/// defaults to 5, not 10: each check asks every public resolver.
+///
+/// `domains` holds at most 100 names; `concurrency` (1 to 50, 0 is read as
+/// 1) is how many run at once. `progress`, when given, is called as
+/// `progress(completed, total, domain)` after each one. Returns a list with
+/// one dict per domain: `success`, `data`, `error`, `duration_ms` and the
+/// `operation`.
 #[pyfunction]
 #[pyo3(signature = (domains, record_type = "A", concurrency = 5, *, progress = None))]
 fn bulk_propagation<'py>(
@@ -951,6 +1028,10 @@ fn bulk_propagation<'py>(
     })
 }
 
+/// Scan a domain's subdomains (from Certificate Transparency logs) for
+/// takeover exposure: CNAMEs to a provider that no longer serves them.
+/// `concurrency` (1 to 50) is how many subdomains are checked at once.
+/// Returns the report as a dict.
 #[pyfunction]
 #[pyo3(signature = (domain, concurrency = 10))]
 fn takeover<'py>(
@@ -973,6 +1054,9 @@ fn takeover<'py>(
     to_py(py, &response)
 }
 
+/// Generate look-alike domains (homoglyphs, typos, transpositions) and
+/// look each one up to see which are registered. `concurrency` (1 to 50)
+/// is how many lookups run at once. Returns the report as a dict.
 #[pyfunction]
 #[pyo3(signature = (domain, concurrency = 10))]
 fn confusables<'py>(
@@ -987,6 +1071,9 @@ fn confusables<'py>(
     to_py(py, &response)
 }
 
+/// `seer.subdomains`, with each name resolved and classified (live,
+/// dangling CNAME, provider). `concurrency` (1 to 50) is how many are
+/// resolved at once. Returns the classified list as a dict.
 #[pyfunction]
 #[pyo3(signature = (domain, concurrency = 10))]
 fn subdomains_classify<'py>(
@@ -1010,6 +1097,9 @@ fn subdomains_classify<'py>(
     to_py(py, &response)
 }
 
+/// Ask two nameservers for the same record type and compare their
+/// answers. `server_a` and `server_b` take the specs `dig`'s `nameserver`
+/// does. Returns a dict with each side's records and whether they match.
 #[pyfunction]
 fn dns_compare<'py>(
     py: Python<'py>,
@@ -1029,6 +1119,11 @@ fn dns_compare<'py>(
     to_py(py, &response)
 }
 
+/// Watch one record type over time: `iterations` lookups (at most 100),
+/// `interval_minutes` apart, 60 minutes in all at most. Returns a dict
+/// with every iteration's records and what changed. One call runs at a
+/// time (a second raises RuntimeError); `seer.cancel_follow()` stops it,
+/// and so does Ctrl-C.
 #[pyfunction]
 #[pyo3(signature = (domain, record_type="A", nameserver=None, iterations=3, interval_minutes=1.0))]
 fn dns_follow<'py>(
@@ -1128,6 +1223,9 @@ fn cancel_follow() -> PyResult<()> {
     Ok(())
 }
 
+/// Compare two domains side by side: `registration`, `dns` and `ssl`, from
+/// a lookup and a status check of each. Returns the comparison as a dict;
+/// a check that failed is named in `errors`, its fields left empty.
 #[pyfunction]
 fn diff<'py>(py: Python<'py>, domain_a: String, domain_b: String) -> PyResult<Bound<'py, PyAny>> {
     let response = run_async(
@@ -1137,6 +1235,9 @@ fn diff<'py>(py: Python<'py>, domain_a: String, domain_b: String) -> PyResult<Bo
     to_py(py, &response)
 }
 
+/// `seer.lookup`'s answer as one flat dict of the common fields
+/// (registrar, dates, status, nameservers, contacts), RDAP and WHOIS
+/// merged.
 #[pyfunction]
 fn info<'py>(py: Python<'py>, domain: String) -> PyResult<Bound<'py, PyAny>> {
     let lookup_result = run_async(py, async move { SMART_LOOKUP.lookup(&domain).await })?;
@@ -1334,33 +1435,88 @@ fn _raise_retry_exhausted_for_test(kind: &str) -> PyResult<()> {
     }))
 }
 
+/// The bridge from Rust `log` records to Python `logging`: pyo3-log's
+/// logger, with every message passed through
+/// [`seer_core::contract::log_safe`] first. hickory logs each DNS query
+/// name (the Spamhaus key among them), and seer-core's spans carry the
+/// caller's raw input, so a record is cut of the key and kept to one line
+/// before it reaches seer-api's, seer-mcp's or any Python program's log.
+struct SafeLogger(pyo3_log::Logger);
+
+impl log::Log for SafeLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.0.enabled(record.metadata()) {
+            return;
+        }
+        let text = record.args().to_string();
+        let text = seer_core::contract::log_safe(&text);
+        self.0.log(
+            &log::Record::builder()
+                .metadata(record.metadata().clone())
+                .args(format_args!("{text}"))
+                .module_path(record.module_path())
+                .file(record.file())
+                .line(record.line())
+                .build(),
+        );
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+/// Installs [`SafeLogger`] as the process's `log` logger, at pyo3-log's
+/// default filter (Debug: Python's logger levels decide), unless another
+/// logger is already installed, which is left alone as `try_init` did.
+fn install_logger() {
+    let filter = log::LevelFilter::Debug;
+    let logger = SafeLogger(pyo3_log::Logger::default().filter(filter));
+    if log::set_boxed_logger(Box::new(logger)).is_ok() {
+        log::set_max_level(filter);
+    }
+}
+
+/// Test hook: logs `text` as a seer-core event would (a `tracing` event,
+/// reaching `log` through tracing's `log` feature), so the Python suite can
+/// check what the bridge hands to `logging`.
+#[pyfunction]
+fn _log_for_test(text: &str) {
+    tracing::info!(target: "seer_core::test", "{text}");
+}
+
 /// The `seer._seer` extension module; `python/seer/__init__.py` re-exports
 /// its public functions.
 #[pymodule]
 mod _seer {
     #[pymodule_export]
     use super::{
-        _json_to_python_nested_for_test, _raise_retry_exhausted_for_test, abuse, all_tlds, audit,
-        availability, blocklist, bulk_availability, bulk_dig, bulk_info, bulk_lookup,
-        bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow, clean_message,
-        confusables, contract, delegation, diff, dig, dns_compare, dns_follow, dns_trace, dnssec,
-        error_status_table, headers, https_service, info, lookup, nameserver_target,
-        normalize_host, parked, posture, propagation, rdap_asn, rdap_auto, rdap_domain, rdap_ip,
-        record_types, routing, ssl, stack, status, subdomains, subdomains_classify, takeover,
-        tld_info, validate_public_host, whois,
+        _json_to_python_nested_for_test, _log_for_test, _raise_retry_exhausted_for_test, abuse,
+        all_tlds, audit, availability, blocklist, bulk_availability, bulk_dig, bulk_info,
+        bulk_lookup, bulk_propagation, bulk_ssl, bulk_status, bulk_whois, caa, cancel_follow,
+        clean_message, confusables, contract, delegation, diff, dig, dns_compare, dns_follow,
+        dns_trace, dnssec, error_status_table, headers, https_service, info, lookup,
+        nameserver_target, normalize_host, parked, posture, propagation, rdap_asn, rdap_auto,
+        rdap_domain, rdap_ip, record_types, routing, ssl, stack, status, subdomains,
+        subdomains_classify, takeover, tld_info, validate_public_host, whois,
     };
 
     /// Forwards Rust `log` records into Python's `logging` — and `tracing`
     /// events too, via tracing's `log` feature, since no tracing subscriber
-    /// is installed inside a Python process. Runs once, at import;
-    /// `try_init` leaves an already-installed logger alone.
+    /// is installed inside a Python process — through [`SafeLogger`]
+    /// (`install_logger`). Runs once, at import; an already-installed
+    /// logger is left alone.
     ///
     /// Also registers the typed exception classes (see `exceptions`).
     #[pymodule_init]
     fn init(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
         use super::exceptions as ex;
         use pyo3::prelude::*;
-        let _ = pyo3_log::try_init();
+        super::install_logger();
         let py = m.py();
         m.add("SeerError", py.get_type::<ex::SeerError>())?;
         m.add("RateLimitedError", py.get_type::<ex::RateLimitedError>())?;

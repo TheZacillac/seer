@@ -23,5 +23,5 @@ pub use client::WhoisClient;
 pub use parser::WhoisResponse;
 // Tolerant multi-format date parser and the nameserver placeholder check,
 // reused by the RDAP types module.
-pub(crate) use parser::{is_nameserver_placeholder, parse_date};
+pub(crate) use parser::{clean_nameserver, decode_html_entities, parse_date};
 pub use servers::{all_tlds, get_registry_url, get_tld, get_whois_server};

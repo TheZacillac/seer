@@ -28,7 +28,7 @@
 
 use super::{extract_field, push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
 use crate::whois::parse_date;
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 static_regex! {
     DOMAIN_PATTERN = r"(?i)^Domain:\s*(.+)$";
@@ -166,7 +166,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
         match current_section {
             Section::Nameservers => {
                 let ns = trimmed.to_lowercase();
-                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                if let Some(ns) = clean_nameserver(&ns) {
+                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                }
             }
             Section::Registrant => {
                 if let Some(val) = extract_field(trimmed, "Organization") {

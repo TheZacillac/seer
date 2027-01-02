@@ -137,7 +137,7 @@ pub fn structured<T: serde::Serialize + ?Sized>(value: &T, format: OutputFormat)
     match format {
         OutputFormat::Json => Some(
             serde_json::to_string_pretty(value)
-                .unwrap_or_else(|e| format!("{{\"error\":\"{}\"}}", e)),
+                .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
         ),
         OutputFormat::Yaml => Some(YamlFormatter::new().to_yaml_value(value)),
         OutputFormat::Human | OutputFormat::Markdown => None,
@@ -312,6 +312,22 @@ mod tests {
     use super::*;
     use seer_core::dns::{RecordData, RecordType};
     use seer_core::{DnsRecord, DnsStatus};
+
+    /// Regression: the fallback was built with `format!`, so an error
+    /// message holding a `"` made the one JSON meant to stay parseable
+    /// invalid.
+    #[test]
+    fn a_serialization_error_is_still_json() {
+        struct Refuses;
+        impl serde::Serialize for Refuses {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom(r#"bad "value" \ here"#))
+            }
+        }
+        let out = structured(&Refuses, OutputFormat::Json).expect("json");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["error"], r#"bad "value" \ here"#);
+    }
 
     fn chained() -> seer_core::DnsQueryResult {
         fixtures::dig(

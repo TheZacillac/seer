@@ -35,8 +35,9 @@ github-build-setup = "../build-setup.yml"
 aarch64-apple-darwin = { runner = "macos-15-intel", host = "x86_64-apple-darwin" }
 
 # Override the GitHub Action refs dist bakes into `release.yml`. dist 0.33.1
-# still defaults `actions/checkout` to `v6`, while every hand-written workflow
-# (ci.yml, publish.yml) is on `v7` — so Dependabot repeatedly opened a
+# defaulted `actions/checkout` to `v6` (recheck on a cargo-dist-version
+# bump), while every hand-written workflow (ci.yml, publish.yml) is on
+# `v7` — so Dependabot repeatedly opened a
 # github-actions PR bumping release.yml, which then failed the `plan` job
 # because release.yml is generated and `dist plan` rejects a hand-edited copy.
 # Pinning the ref here is the supported way to move it: edit this table, then

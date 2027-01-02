@@ -768,15 +768,13 @@ fn grade_cookies(cookies: &[String]) -> Vec<CookieFinding> {
 }
 
 /// True when a banner carries something version-shaped (`nginx/1.25.3`,
-/// `PHP/8.2`), which is what makes it CVE-matchable.
+/// `PHP/8`), which is what makes it CVE-matchable: dotted numbers, or a
+/// number alone after `/`. A CDN node id (`ECS (dcb/7F84)`) is neither.
 fn looks_versioned(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.windows(2).any(|w| {
-        // A digit adjacent to '/' or '.' is the shape of a version token.
-        (w[0] == b'/' && w[1].is_ascii_digit())
-            || (w[0].is_ascii_digit() && w[1] == b'.')
-            || (w[0] == b'.' && w[1].is_ascii_digit())
-    })
+    static_regex! {
+        VERSION = r"\d\.\d|/\d+(?:[^0-9A-Za-z]|$)";
+    }
+    VERSION.is_match(value)
 }
 
 /// Headers that routinely leak software identity.
@@ -887,11 +885,17 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
         .final_url
         .get(..8)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    // HSTS binds the host that sent it (RFC 6797 §8.1), so it is graded on
+    // the requested host's own HTTPS response, not a redirect target's.
+    let (hsts, hsts_over_https) = match &response.own_hsts {
+        Some(own) => (own.as_deref(), true),
+        None => (response.header("strict-transport-security"), over_https),
+    };
 
     let graded: Vec<(&str, (HeaderVerdict, Option<String>))> = vec![
         (
             "strict-transport-security",
-            grade_hsts(response.header("strict-transport-security"), over_https),
+            grade_hsts(hsts, hsts_over_https),
         ),
         (
             "content-security-policy",
@@ -962,7 +966,10 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
             // Show every delivered value (repeated header lines are one
             // comma-joined field per RFC 9110), not just the first — CSP in
             // particular is graded across all of them.
-            let value = joined(name);
+            let value = match (*name, &response.own_hsts) {
+                ("strict-transport-security", Some(own)) => own.clone(),
+                _ => joined(name),
+            };
             Some(HeaderFinding {
                 header: (*name).to_string(),
                 present: value.is_some(),
@@ -982,7 +989,18 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
 
     let score = compute_score(&headers, &cookies, &disclosures);
     let mut notes = build_notes(&headers, &cookies, &disclosures);
-    let hsts_preload = hsts_preload(response.header("strict-transport-security"), over_https);
+    let hsts_preload = hsts_preload(hsts, hsts_over_https);
+    let final_hsts = response.header("strict-transport-security");
+    if response.own_hsts.is_some() && final_hsts.is_some() && final_hsts != hsts {
+        let target = reqwest::Url::parse(&response.final_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        notes.push(format!(
+            "HSTS is graded on {domain}'s own response; {} sends its own, which covers only that host.",
+            target
+        ));
+    }
     // Asking for preload with a header the list would refuse is a mistake
     // worth naming; not asking at all is a choice.
     if let Some(p) = hsts_preload.as_ref().filter(|p| p.requested && !p.eligible) {
@@ -1010,7 +1028,9 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
 /// Audits the HTTP security headers served by `domain`.
 ///
 /// Issues a single SSRF-guarded `GET https://<domain>/`, following redirects
-/// (each one re-validated) and grading the response that finally answers.
+/// (each one re-validated) and grading the response that finally answers,
+/// except HSTS, which is graded on `<domain>`'s own HTTPS response (the
+/// header binds only the host that sent it).
 ///
 /// # Arguments
 /// * `domain` - Domain to audit (normalized internally)
@@ -1020,6 +1040,7 @@ pub(crate) fn build_report(domain: String, response: &ResponseHead) -> HeaderRep
 /// * `Ok(HeaderReport)` - the graded audit
 /// * `Err(SeerError::InvalidDomain)` - the domain is not valid
 /// * `Err(SeerError::HttpError)` - the host is SSRF-blocked or unreachable
+/// * `Err(SeerError::Timeout)` - the fetch outran `timeout`
 ///
 /// # Example
 /// ```no_run
@@ -1059,6 +1080,7 @@ mod tests {
                 .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
                 .collect(),
             redirects: 0,
+            own_hsts: None,
         }
     }
 
@@ -1484,6 +1506,7 @@ mod tests {
                 final_url: "https://x.test/".into(),
                 status: 200,
                 redirects: 0,
+                own_hsts: None,
                 headers: values.iter().map(|v| (name.into(), (*v).into())).collect(),
             };
             let report = build_report("x.test".into(), &head);
@@ -1577,6 +1600,10 @@ mod tests {
         assert!(looks_versioned("nginx/1.25.3"));
         assert!(looks_versioned("PHP/8.2.1"));
         assert!(looks_versioned("Apache/2.4"));
+        assert!(looks_versioned("PHP/8"));
+        assert!(looks_versioned("4.0.30319"));
+        // Regression: Edgecast's node id read as a version.
+        assert!(!looks_versioned("ECS (dcb/7F84)"));
         // A bare product name is noise, not a CVE-matchable banner.
         assert!(!looks_versioned("cloudflare"));
         assert!(!looks_versioned("nginx"));
@@ -1697,6 +1724,40 @@ mod tests {
             .expect("x-frame-options finding");
         assert!(xfo.present);
         assert_eq!(xfo.value.as_deref(), Some("SAMEORIGIN"));
+    }
+
+    /// Regression: an apex that redirects to `www` without HSTS of its own
+    /// read as HSTS Strict and preload-ready from `www`'s header.
+    #[test]
+    fn hsts_is_graded_on_the_requested_hosts_own_response() {
+        let mut head = response_with(&[(
+            "strict-transport-security",
+            "max-age=63072000; includeSubDomains; preload",
+        )]);
+        head.final_url = "https://www.example.com/".into();
+        head.redirects = 1;
+        head.own_hsts = Some(None);
+        let report = build_report("example.com".into(), &head);
+        let hsts = report
+            .headers
+            .iter()
+            .find(|h| h.header == "strict-transport-security")
+            .unwrap();
+        assert_eq!(hsts.verdict, HeaderVerdict::Absent);
+        assert!(!hsts.present);
+        assert!(report.hsts_preload.is_none());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("www.example.com sends its own")),
+            "{:?}",
+            report.notes
+        );
+        // The host's own header is the one graded.
+        head.own_hsts = Some(Some("max-age=63072000; includeSubDomains; preload".into()));
+        let report = build_report("example.com".into(), &head);
+        assert!(report.hsts_preload.is_some_and(|p| p.eligible));
     }
 
     #[test]

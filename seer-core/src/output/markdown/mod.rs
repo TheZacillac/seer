@@ -15,8 +15,9 @@ use super::OutputFormatter;
 pub(super) use super::contact::{self, Contact, FlatContacts};
 pub(super) use super::grouping::render_grouped;
 pub(super) use super::{
-    check_failed, days_until, dnssec_depth, expiry_phrase, format_duration, propagation_detail,
-    propagation_difference, status_check_error, status_meaning, DNSSEC_NOTE, GEO_NOTE,
+    check_failed, days_until, dnssec_depth, expiry_phrase, follow_failed_types, format_duration,
+    propagation_detail, propagation_difference, status_check_error, status_meaning, DNSSEC_NOTE,
+    GEO_NOTE,
 };
 pub(super) use crate::caa::{CaaPolicy, IssuerCaaMatch};
 pub(super) use crate::dns::{DnsRecord, FollowIteration, FollowResult, PropagationResult};

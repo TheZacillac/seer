@@ -13,7 +13,7 @@ use jiff::{Timestamp, ToSpan};
 
 use super::{listed, AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::caa::{classify_issuer, lookup_caa, CaaPolicy, IssuerCaaMatch};
+use crate::caa::{classify_issuer_for_names, lookup_caa, CaaPolicy, IssuerCaaMatch};
 use crate::subdomains::IssuanceReport;
 
 const T: Category = Category::Tls;
@@ -71,19 +71,28 @@ pub(crate) fn assess(
     now: Timestamp,
 ) -> Vec<Finding> {
     let since = now.checked_sub((RECENT_DAYS * 24).hours()).unwrap_or(now);
-    let strays: Vec<String> = issued
+    let strays: Vec<_> = issued
         .certificates
         .iter()
         .filter(|c| c.not_before.is_some_and(|t| t >= since))
         .filter(|c| {
             let wildcard = c.names.iter().any(|n| n.starts_with("*."));
-            classify_issuer(&c.issuer, policy, wildcard) == IssuerCaaMatch::Mismatch
+            let plain = c.names.iter().any(|n| !n.starts_with("*.")) || !wildcard;
+            classify_issuer_for_names(&c.issuer, policy, wildcard, plain)
+                == IssuerCaaMatch::Mismatch
         })
-        .map(|c| format!("{} by {}", c.names.join(" "), c.issuer))
         .collect();
     if strays.is_empty() {
         return Vec::new();
     }
+    // The issuer is the subject: certificates renew, the CA is what matters.
+    let mut issuers: Vec<&str> = strays.iter().map(|c| c.issuer.as_str()).collect();
+    issuers.sort_unstable();
+    issuers.dedup();
+    let strays: Vec<String> = strays
+        .iter()
+        .map(|c| format!("{} by {}", c.names.join(" "), c.issuer))
+        .collect();
     let evidence = listed(&strays, MAX_LISTED, "; ");
     vec![Finding::new(
         "tls.ct.issuer-not-in-caa",
@@ -93,6 +102,7 @@ pub(crate) fn assess(
         "A recent certificate came from a CA the CAA policy does not allow",
     )
     .evidence(evidence)
+    .subjects(issuers)
     .fix("Check who requested it: revoke it if nobody did, or add the CA to CAA if it is yours.")]
 }
 
@@ -161,5 +171,8 @@ mod tests {
             f[0].evidence.as_deref(),
             Some("www.example.com by C=US, O=Other Trust Inc, CN=Other CA")
         );
+        // Regression: no subjects, so a baseline accepted a certificate
+        // from any other CA too.
+        assert_eq!(f[0].subjects, [other]);
     }
 }

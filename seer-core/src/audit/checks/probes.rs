@@ -4,8 +4,9 @@
 //! it — never from a server that audits on other people's behalf. Every
 //! probe is small, fixed and read-only:
 //!
-//! - `web.cors` — one GET of the home page with a made-up `Origin`; an
-//!   answer that echoes it back is a CORS policy that trusts any site.
+//! - `web.cors` — one GET of the home page with a made-up `Origin`, no
+//!   redirect followed; an answer that echoes it back is a CORS policy that
+//!   trusts any site.
 //! - `web.exposed-files` — GETs of [`EXPOSED_FILES`], each believed only
 //!   when the body looks like the file (a soft 404 says nothing).
 //! - `web.ports` — TCP connects to [`RISKY_PORTS`] on the host's public
@@ -29,7 +30,8 @@ use super::exposure::RISKY_PORTS;
 use super::{AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
 use crate::dns::RecordType;
-use crate::http::{FetchedResponse, SendError};
+use crate::error::Result;
+use crate::http::{FetchedResponse, GuardedFetcher, SendError};
 
 const W: Category = Category::Web;
 const D: Category = Category::Dns;
@@ -96,10 +98,7 @@ pub(crate) const IDS: &[&str] = &[
 fn run_cors<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         let origin = format!("https://{}.example", crate::dns::random_probe_label());
-        let fetched = ctx
-            .auditor
-            .fetcher()
-            .with_origin(origin.clone())
+        let fetched = cors_fetcher(ctx.auditor.fetcher(), &origin)
             .get_head_traced(&format!("https://{}/", ctx.host))
             .await
             .result;
@@ -120,6 +119,13 @@ fn run_cors<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
         }
         out
     })
+}
+
+/// The CORS probe's fetcher: `origin` on the request, and no redirects,
+/// since the policy that counts is the host's own answer, not that of a
+/// login page or brand site it sends visitors to.
+fn cors_fetcher(fetcher: GuardedFetcher, origin: &str) -> GuardedFetcher {
+    fetcher.without_redirects().with_origin(origin)
 }
 
 /// A CORS answer that echoes a stranger's origin. With credentials any
@@ -223,33 +229,46 @@ pub(crate) fn looks_like(looks: Looks, body: &str) -> bool {
 fn run_files<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
     Box::pin(async move {
         // Redirects are not followed: a file is served where it is asked for.
+        // All at once: one stalled path must not spend the others' time.
         let fetcher = ctx.auditor.fetcher().without_redirects();
-        let mut found = Vec::new();
-        let mut out = CheckOutput::default();
-        for &(path, looks, severity) in EXPOSED_FILES {
-            let fetched = fetcher
-                .get_traced(&format!("https://{}{path}", ctx.host))
-                .await
-                .result;
-            match fetched {
-                Ok(FetchedResponse { head, body }) => {
-                    if head.status == 200 && looks_like(looks, &body) {
-                        found.push((path, severity));
-                    }
-                }
-                Err(SendError::Connect(_)) => {
-                    out.not_applicable(FILES_CHECK, W, "no HTTPS listener");
-                    return out;
-                }
-                Err(SendError::Other(e)) => {
-                    out.failed(FILES_CHECK, W, &e);
-                    return out;
+        let fetched = futures::future::join_all(EXPOSED_FILES.iter().map(|(path, ..)| {
+            let url = format!("https://{}{path}", ctx.host);
+            let fetcher = &fetcher;
+            async move { fetcher.get_traced(&url).await.result }
+        }))
+        .await;
+        files_output(ctx.host, fetched)
+    })
+}
+
+/// Folds the answers, one per [`EXPOSED_FILES`] row in its order, into the
+/// run: the first failure decides (no listener is not applicable, anything
+/// else incomplete), otherwise the files found. Pure.
+fn files_output(
+    host: &str,
+    fetched: Vec<std::result::Result<FetchedResponse, SendError>>,
+) -> CheckOutput {
+    let mut found = Vec::new();
+    let mut out = CheckOutput::default();
+    for (&(path, looks, severity), fetched) in EXPOSED_FILES.iter().zip(fetched) {
+        match fetched {
+            Ok(FetchedResponse { head, body }) => {
+                if head.status == 200 && looks_like(looks, &body) {
+                    found.push((path, severity));
                 }
             }
+            Err(SendError::Connect(_)) => {
+                out.not_applicable(FILES_CHECK, W, "no HTTPS listener");
+                return out;
+            }
+            Err(SendError::Other(e)) => {
+                out.failed(FILES_CHECK, W, &e);
+                return out;
+            }
         }
-        out.ran(FILES_CHECK, W, assess_files(ctx.host, &found));
-        out
-    })
+    }
+    out.ran(FILES_CHECK, W, assess_files(host, &found));
+    out
 }
 
 /// One finding for every file found, at the worst file's severity. Pure.
@@ -419,20 +438,37 @@ fn run_guess<'a>(ctx: &'a AuditContext<'a>) -> BoxFuture<'a, CheckOutput> {
                 let name = format!("{label}.{domain}");
                 async move {
                     let records = dns.resolve(&name, RecordType::A, None).await;
-                    records.is_ok_and(|r| !r.is_empty()).then_some(name)
+                    records.map(|r| (!r.is_empty()).then_some(name))
                 }
             })
             .collect();
-        let found: Vec<String> = futures::stream::iter(lookups)
+        let results = futures::stream::iter(lookups)
             .buffer_unordered(GUESS_CONCURRENCY)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        out.ran(GUESS_CHECK, D, assess_guess(ctx.domain, found));
-        out
+            .collect()
+            .await;
+        guess_output(ctx.domain, results)
     })
+}
+
+/// Folds the lookups into the run: a name found is reported whatever else
+/// failed, but with none found a failed lookup leaves it unknown. Pure.
+fn guess_output(domain: &str, results: Vec<Result<Option<String>>>) -> CheckOutput {
+    let mut out = CheckOutput::default();
+    let failed = results.iter().filter(|r| r.is_err()).count();
+    let found: Vec<String> = results
+        .into_iter()
+        .filter_map(|r| r.ok().flatten())
+        .collect();
+    if found.is_empty() && failed > 0 {
+        out.incomplete(
+            GUESS_CHECK,
+            D,
+            format!("{failed} of {} lookups failed", GUESS_LABELS.len()),
+        );
+    } else {
+        out.ran(GUESS_CHECK, D, assess_guess(domain, found));
+    }
+    out
 }
 
 /// Names that resolved, as one Info finding: worth a look, not a fault. Pure.
@@ -455,6 +491,98 @@ pub(crate) fn assess_guess(domain: &str, mut found: Vec<String>) -> Vec<Finding>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: a failed lookup was read as "no such name", so a run in
+    /// which every lookup timed out was clean.
+    #[test]
+    fn failed_guesses_leave_the_check_incomplete_unless_one_was_found() {
+        use crate::audit::finding::CheckStatus;
+        let err = || Err(crate::error::SeerError::Timeout("dns".into()));
+        let out = guess_output("example.com", vec![Ok(None), Ok(None)]);
+        assert_eq!(out.runs[0].status, CheckStatus::Ran);
+        assert!(out.findings.is_empty());
+        let out = guess_output("example.com", vec![err(), Ok(None)]);
+        assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
+        let out = guess_output(
+            "example.com",
+            vec![err(), Ok(Some("vpn.example.com".into()))],
+        );
+        assert_eq!(out.runs[0].status, CheckStatus::Ran);
+        assert_eq!(out.findings[0].id, "dns.guess.found");
+    }
+
+    /// Regression: the CORS probe followed redirects, so an off-site login
+    /// page's CORS answer was filed against the audited host.
+    #[tokio::test]
+    async fn the_cors_probe_reads_the_hosts_own_answer() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let origin = "https://stranger.example";
+        let server = MockServer::start().await;
+        Mock::given(path("/"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/next"))
+            .mount(&server)
+            .await;
+        Mock::given(path("/next"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("access-control-allow-origin", origin)
+                    .insert_header("access-control-allow-credentials", "true"),
+            )
+            .mount(&server)
+            .await;
+        let head = cors_fetcher(GuardedFetcher::new().allowing_private_hosts(), origin)
+            .get_head_traced(&format!("{}/", server.uri()))
+            .await
+            .result
+            .expect("the redirect itself is an answer");
+        assert_eq!(head.status, 302);
+        assert!(assess_cors(
+            "example.com",
+            origin,
+            head.header("access-control-allow-origin"),
+            head.header("access-control-allow-credentials"),
+        )
+        .is_empty());
+    }
+
+    /// The exposed-file answers, now fetched together, fold in table order.
+    #[test]
+    fn exposed_file_answers_fold_in_table_order() {
+        use crate::audit::finding::CheckStatus;
+        use crate::error::SeerError;
+        use crate::http::ResponseHead;
+        let page = |status, body: &str| {
+            Ok(FetchedResponse {
+                head: ResponseHead {
+                    final_url: String::new(),
+                    status,
+                    headers: Vec::new(),
+                    redirects: 0,
+                    own_hsts: None,
+                },
+                body: body.into(),
+            })
+        };
+        let rows = |env| {
+            let mut rows: Vec<_> = EXPOSED_FILES.iter().map(|_| page(404, "")).collect();
+            let at = EXPOSED_FILES.iter().position(|(p, ..)| *p == "/.env");
+            rows[at.expect("/.env is a row")] = env;
+            rows
+        };
+        let out = files_output("example.com", rows(page(200, "KEY=value\n")));
+        assert_eq!(out.findings[0].subjects, ["/.env"]);
+        assert_eq!(out.findings[0].severity, Severity::High);
+        let refused = Err(SendError::Connect(SeerError::HttpError("refused".into())));
+        let out = files_output("example.com", rows(refused));
+        assert!(matches!(
+            out.runs[0].status,
+            CheckStatus::NotApplicable { .. }
+        ));
+        let timeout = Err(SendError::Other(SeerError::Timeout("slow".into())));
+        let out = files_output("example.com", rows(timeout));
+        assert!(matches!(out.runs[0].status, CheckStatus::Incomplete { .. }));
+    }
 
     #[test]
     fn tables_are_sorted() {

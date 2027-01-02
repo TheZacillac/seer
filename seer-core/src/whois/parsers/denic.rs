@@ -14,7 +14,7 @@
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
 use crate::whois::parse_date;
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 // Regex patterns for DENIC-specific fields.
 static_regex! {
@@ -71,7 +71,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                 let ns = m.as_str().trim().to_lowercase();
                 // DENIC may include IP addresses after the hostname
                 let ns = ns.split_whitespace().next().unwrap_or(&ns).to_string();
-                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                if let Some(ns) = clean_nameserver(&ns) {
+                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                }
             }
         }
 

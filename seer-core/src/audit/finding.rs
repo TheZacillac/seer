@@ -118,7 +118,8 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remediation: Option<String>,
     /// The parts of `host` that have the problem, when it is not `host` as a
-    /// whole (its mail hosts, its DKIM selectors). A baseline accepts a
+    /// whole (mail hosts, DKIM selectors, ports, CVEs, nameservers, header
+    /// or cookie names, URLs, issuers…). A baseline accepts a
     /// finding only for the subjects it was recorded with.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<String>,

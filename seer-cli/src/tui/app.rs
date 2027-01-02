@@ -2120,6 +2120,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
         app.update(Msg::FollowStep {
             gen: 5,
@@ -2145,6 +2146,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
         app.update(Msg::FollowStep {
             gen: 7,
@@ -2169,6 +2171,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
 
         let mut app = idle_app();
@@ -3050,6 +3053,23 @@ mod tests {
             "got {actions:?}"
         );
         assert!(matches!(&app.toast, Some(t) if t.tone != Tone::Ok));
+    }
+
+    /// Regression: history was refused in JSON/YAML too, where it
+    /// serializes fine.
+    #[test]
+    fn copy_takes_history_as_json() {
+        let mut app = app_on_lens(None, "history");
+        app.format = OutputFormat::Json;
+        app.states
+            .insert(LensKey::History, make_history_state("old.com"));
+        let actions = key(&mut app, KeyCode::Char('y'));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Copy { text, .. } if text.contains("old.com"))),
+            "got {actions:?}"
+        );
     }
 
     #[test]

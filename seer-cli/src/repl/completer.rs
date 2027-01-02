@@ -15,7 +15,9 @@ const RECORD_TYPES: &[&str] = seer_core::RecordType::ALL_NAMES;
 
 const OUTPUT_FORMATS: &[&str] = &["human", "json", "yaml", "markdown"];
 
-const WATCH_ACTIONS: &[&str] = &["add", "remove", "list"];
+const WATCH_ACTIONS: &[&str] = &["add", "remove", "list", "--audit", "--certs"];
+/// What may follow `watch --audit` or `watch --certs`: the other flag.
+const WATCH_FLAGS: &[&str] = &["--audit", "--certs"];
 
 pub struct SeerCompleter;
 
@@ -84,6 +86,9 @@ fn completions(line_to_cursor: &str) -> Option<(usize, Vec<Pair>, Case)> {
             ),
             (1, Some("set")) => (vec!["output"], Case::Exact),
             (1, Some("watch")) => (WATCH_ACTIONS.to_vec(), Case::Exact),
+            (2.., Some("watch")) if words[1].starts_with("--") => {
+                (WATCH_FLAGS.to_vec(), Case::Exact)
+            }
             (_, Some("set")) if words.get(1) == Some(&"output") => {
                 (OUTPUT_FORMATS.to_vec(), Case::Any)
             }
@@ -450,6 +455,9 @@ mod tests {
         assert_eq!(candidates("set o"), vec!["output"]);
         assert_eq!(candidates("set output j"), vec!["json"]);
         assert_eq!(candidates("watch r"), vec!["remove"]);
+        // The check-all form's flags, which the REPL parses, are offered too.
+        assert_eq!(candidates("watch --a"), vec!["--audit"]);
+        assert_eq!(candidates("watch --audit --"), vec!["--audit", "--certs"]);
         // Record types follow the domain, for aliases too; the lowercase
         // `caa` command must not displace the CAA record type.
         assert!(candidates("dns example.com ca").contains(&"CAA".to_string()));

@@ -97,6 +97,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm",
 # abi3 floor matches seer-py's `requires-python = ">=3.10"`.
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 pyo3-log = "0.13"
+log = "0.4"
 
 # Logging
 tracing = "0.1"

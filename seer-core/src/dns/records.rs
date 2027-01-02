@@ -12,8 +12,9 @@
 //!   (`resolver::ANY_TYPES`).
 //! - [`RecordData`] is one variant per type, serialized as
 //!   `{"record_type": …, "value": …}`. Its `Display` is the dig-style
-//!   presentation form — a TXT record's character-strings each quoted and
-//!   escaped, so their boundaries read unambiguously — and
+//!   presentation form — a TXT record's character-strings, a CAA value and
+//!   NAPTR's strings each quoted and escaped, so their boundaries read
+//!   unambiguously — and
 //!   [`DnsRecord::format_short`] is that value alone.
 //! - `RecordData::comparison_key` is the one equality rule for comparing
 //!   answers across servers or over time: domain-name fields (and the CAA
@@ -395,7 +396,9 @@ impl fmt::Display for RecordData {
                 port,
                 target,
             } => write!(f, "{} {} {} {}", priority, weight, port, target),
-            RecordData::CAA { flags, tag, value } => write!(f, "{} {} \"{}\"", flags, tag, value),
+            RecordData::CAA { flags, tag, value } => {
+                write!(f, "{} {} {}", flags, tag, quote_char_string(value))
+            }
             RecordData::DNSKEY {
                 flags,
                 protocol,
@@ -440,8 +443,13 @@ impl fmt::Display for RecordData {
                 replacement,
             } => write!(
                 f,
-                "{} {} \"{}\" \"{}\" \"{}\" {}",
-                order, preference, flags, services, regexp, replacement
+                "{} {} {} {} {} {}",
+                order,
+                preference,
+                quote_char_string(flags),
+                quote_char_string(services),
+                quote_char_string(regexp),
+                replacement
             ),
             RecordData::HTTPS {
                 priority,
@@ -870,6 +878,30 @@ mod tests {
             serde_json::from_str(r#"{"record_type":"TXT","value":{"text":"a b"}}"#).unwrap();
         assert_eq!(legacy.to_string(), r#""a b""#);
         assert_eq!(legacy.comparison_key(), txt(&["a b"]).comparison_key());
+    }
+
+    /// Regression (DNS-8, third review): CAA values and NAPTR strings were
+    /// quoted without escaping, so a `"` inside one ended it early.
+    #[test]
+    fn caa_and_naptr_strings_are_escaped_like_txt() {
+        let caa = RecordData::CAA {
+            flags: 0,
+            tag: "issue".into(),
+            value: "a\"b\\c".into(),
+        };
+        assert_eq!(caa.to_string(), r#"0 issue "a\"b\\c""#);
+        let naptr = RecordData::NAPTR {
+            order: 100,
+            preference: 10,
+            flags: "u".into(),
+            services: "E2U+sip".into(),
+            regexp: r#"!^.*$!sip:"x"@example.com!\1"#.into(),
+            replacement: ".".into(),
+        };
+        assert_eq!(
+            naptr.to_string(),
+            r#"100 10 "u" "E2U+sip" "!^.*$!sip:\"x\"@example.com!\\1" ."#
+        );
     }
 
     #[test]

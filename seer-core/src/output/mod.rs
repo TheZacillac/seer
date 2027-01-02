@@ -439,6 +439,30 @@ pub(crate) fn dns_delegation_differs(ns: &crate::DnsNameservers) -> bool {
     !ns.in_sync && !ns.whois_lists_none()
 }
 
+/// The note on a look-alike scan some of whose registry lookups failed:
+/// those candidates exist in DNS but are in neither list.
+fn confusables_failed(report: &crate::ConfusableReport) -> Option<String> {
+    let n = report.lookups_failed;
+    (n > 0).then(|| {
+        format!(
+            "{n} look-alike{} that DNS did not rule out could not be looked up at the registry.",
+            if n == 1 { "" } else { "s" }
+        )
+    })
+}
+
+/// The note under a follow round whose `ANY` query got no answer for some
+/// types: their records are missing, and that is not a change.
+fn follow_failed_types(types: &[crate::dns::RecordType]) -> Option<String> {
+    let names: Vec<String> = types.iter().map(ToString::to_string).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "no answer for {} this round (not counted as a change)",
+            names.join(", ")
+        )
+    })
+}
+
 /// Formats a [`SignedDuration`] as a compact duration (`Ns` / `Nm Ns` / `Nh Nm`).
 fn format_duration(duration: SignedDuration) -> String {
     let total_secs = duration.as_secs();
@@ -451,13 +475,13 @@ fn format_duration(duration: SignedDuration) -> String {
     }
 }
 
-/// The DNSSEC disclosure (M12) that closes every block of DNS answers:
-/// seer's resolver does not validate DNSSEC, and UDP DNS is trivially
-/// spoofable. The human formatters print it as is, Markdown as a quote.
 /// The audit report's footer under the opt-in checks it did not run.
 pub const AUDIT_OPT_IN_HINT: &str =
     "Add one with --with NAME, or --with all. What each does: seer audit --list-checks";
 
+/// The DNSSEC disclosure (M12) that closes every block of DNS answers:
+/// seer's resolver does not validate DNSSEC, and UDP DNS is trivially
+/// spoofable. The human formatters print it as is, Markdown as a quote.
 const DNSSEC_NOTE: &str = "Note: DNS responses are not DNSSEC-validated";
 
 /// A DNSSEC report's verification depth, and the note saying what that
@@ -621,6 +645,7 @@ fn yaml_needs_quoting(s: &str) -> bool {
     }
     if s.chars().any(|c| {
         c.is_control()
+            || is_invisible_format(c)
             || matches!(
                 c,
                 '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
@@ -669,6 +694,15 @@ fn yaml_quote(s: &str) -> String {
             // BOM and noncharacters YAML forbids in a document, even quoted.
             '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}' => {
                 out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            // Bidi overrides, zero-width and tag characters: shown as an
+            // escape, so they can't reorder or hide text on the terminal.
+            c if is_invisible_format(c) => {
+                if (c as u32) > 0xFFFF {
+                    out.push_str(&format!("\\U{:08x}", c as u32));
+                } else {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
             }
             // C0/C1 controls + DEL → YAML \xXX escape (all <= 0x9F, two digits).
             c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
@@ -1091,6 +1125,47 @@ mod tests {
 
         let doc = format_as_yaml(&json!({ "k\u{2028}ey": "v" }), 0);
         assert_eq!(doc, "\"k\\Ley\": v");
+    }
+
+    #[test]
+    fn a_failed_compare_server_cannot_forge_a_row() {
+        use crate::dns::{DnsComparison, RecordType, ServerResult};
+        let server = |nameserver: &str, error: Option<&str>| ServerResult {
+            nameserver: nameserver.to_string(),
+            records: vec![],
+            error: error.map(str::to_string),
+            status: None,
+            cname_chain: vec![],
+        };
+        let comparison = DnsComparison {
+            domain: "example.com".to_string(),
+            record_type: RecordType::A,
+            server_a: server("8.8.8.8", None),
+            server_b: server("x\x1b[2J\n  Forged", Some("bad nameserver")),
+            matches: false,
+            only_in_a: vec![],
+            only_in_b: vec![],
+            common: vec![],
+        };
+        for out in [
+            HumanFormatter::new().format_dns_comparison(&comparison),
+            MarkdownFormatter::new().format_dns_comparison(&comparison),
+        ] {
+            assert!(!out.contains("\x1b[2J"), "{out}");
+            assert!(
+                !out.lines().any(|l| l.trim_start().starts_with("Forged")),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_escapes_bidi_zero_width_and_tag_characters() {
+        // A right-to-left override would reorder the rest of the line on a
+        // terminal, as the human and Markdown formatters already guard.
+        assert_eq!(yaml_scalar("a\u{202E}b"), "\"a\\u202eb\"");
+        assert_eq!(yaml_scalar("a\u{200B}b"), "\"a\\u200bb\"");
+        assert_eq!(yaml_scalar("a\u{E0041}b"), "\"a\\U000e0041b\"");
     }
 
     #[test]

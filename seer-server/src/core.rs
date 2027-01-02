@@ -24,11 +24,11 @@ use std::time::{Duration, Instant};
 
 use seer_core::dns::DelegationReport;
 use seer_core::{
-    AuditOptions, AuditReport, AvailabilityResult, BlocklistReport, CaaPolicy, ConfusableReport,
-    DnsComparison, DnsQueryResult, DnsTrace, DnssecReport, DomainDiff, EmailPosture, HeaderReport,
-    LookupResult, PropagationResult, RdapResponse, RecordType, RoutingReport, SslReport,
-    StatusResponse, SubdomainClassification, SubdomainResult, TakeoverReport, TldInfo,
-    WhoisResponse,
+    AbuseReport, AuditOptions, AuditReport, AvailabilityResult, BlocklistReport, CaaPolicy,
+    ConfusableReport, DnsComparison, DnsQueryResult, DnsTrace, DnssecReport, DomainDiff,
+    EmailPosture, HeaderReport, LookupResult, ParkedReport, PropagationResult, RdapResponse,
+    RecordType, RoutingReport, ServiceReport, SslReport, StackReport, StatusResponse,
+    SubdomainClassification, SubdomainResult, TakeoverReport, TldInfo, WhoisResponse,
 };
 
 use crate::state::Clients;
@@ -122,6 +122,14 @@ pub trait Core: Send + Sync {
     /// Registered look-alike domains, checked `concurrency` at a time.
     fn confusables<'a>(&'a self, domain: &'a str, concurrency: usize)
         -> Work<'a, ConfusableReport>;
+    /// Who to report the domain to: registrar and network abuse contacts.
+    fn abuse<'a>(&'a self, domain: &'a str) -> Work<'a, AbuseReport>;
+    /// For sale, parked, redirecting or live.
+    fn parked<'a>(&'a self, domain: &'a str) -> Work<'a, ParkedReport>;
+    /// The DNS, mail and web providers.
+    fn stack<'a>(&'a self, domain: &'a str) -> Work<'a, StackReport>;
+    /// HTTPS (SVCB) records and `Alt-Svc`: HTTP/3 and ECH.
+    fn svcb<'a>(&'a self, domain: &'a str) -> Work<'a, ServiceReport>;
 
     /// Deadline for an audit request: the audit timeout plus a grace.
     fn audit_deadline(&self) -> Duration;
@@ -287,6 +295,22 @@ impl Core for Clients {
         ))
     }
 
+    fn abuse<'a>(&'a self, domain: &'a str) -> Work<'a, AbuseReport> {
+        Box::pin(self.abuse.lookup(domain))
+    }
+
+    fn parked<'a>(&'a self, domain: &'a str) -> Work<'a, ParkedReport> {
+        Box::pin(self.parked.check(domain))
+    }
+
+    fn stack<'a>(&'a self, domain: &'a str) -> Work<'a, StackReport> {
+        Box::pin(self.stack.check(domain))
+    }
+
+    fn svcb<'a>(&'a self, domain: &'a str) -> Work<'a, ServiceReport> {
+        Box::pin(self.service.check(domain))
+    }
+
     fn audit_deadline(&self) -> Duration {
         self.audit_deadline
     }
@@ -300,6 +324,13 @@ pub(crate) mod recording {
     use seer_core::SeerError;
 
     use super::*;
+
+    /// The CT window a route passed, in whole seconds from now: a handler
+    /// that passed `Instant::now()` or the full request deadline shows.
+    fn window(ct_by: Instant) -> String {
+        let left = ct_by.saturating_duration_since(Instant::now());
+        format!("{}s", left.as_secs_f64().round())
+    }
 
     /// Records every call as one line (`<method> <arguments>`) and fails
     /// it with a timeout, so a test sees exactly what a route asked core
@@ -408,17 +439,20 @@ pub(crate) mod recording {
             self.record(format!("status {domain}"))
         }
 
-        fn subdomains<'a>(&'a self, domain: &'a str, _: Instant) -> Work<'a, SubdomainResult> {
-            self.record(format!("subdomains {domain}"))
+        fn subdomains<'a>(&'a self, domain: &'a str, ct_by: Instant) -> Work<'a, SubdomainResult> {
+            self.record(format!("subdomains {domain} ct={}", window(ct_by)))
         }
 
         fn subdomains_resolved<'a>(
             &'a self,
             domain: &'a str,
             concurrency: usize,
-            _: Instant,
+            ct_by: Instant,
         ) -> Work<'a, SubdomainClassification> {
-            self.record(format!("subdomains_resolved {domain} x{concurrency}"))
+            self.record(format!(
+                "subdomains_resolved {domain} x{concurrency} ct={}",
+                window(ct_by)
+            ))
         }
 
         fn diff<'a>(&'a self, domain_a: &'a str, domain_b: &'a str) -> Work<'a, DomainDiff> {
@@ -464,9 +498,12 @@ pub(crate) mod recording {
             &'a self,
             domain: &'a str,
             concurrency: usize,
-            _: Instant,
+            ct_by: Instant,
         ) -> Work<'a, TakeoverReport> {
-            self.record(format!("takeover {domain} x{concurrency}"))
+            self.record(format!(
+                "takeover {domain} x{concurrency} ct={}",
+                window(ct_by)
+            ))
         }
 
         fn confusables<'a>(
@@ -475,6 +512,22 @@ pub(crate) mod recording {
             concurrency: usize,
         ) -> Work<'a, ConfusableReport> {
             self.record(format!("confusables {domain} x{concurrency}"))
+        }
+
+        fn abuse<'a>(&'a self, domain: &'a str) -> Work<'a, AbuseReport> {
+            self.record(format!("abuse {domain}"))
+        }
+
+        fn parked<'a>(&'a self, domain: &'a str) -> Work<'a, ParkedReport> {
+            self.record(format!("parked {domain}"))
+        }
+
+        fn stack<'a>(&'a self, domain: &'a str) -> Work<'a, StackReport> {
+            self.record(format!("stack {domain}"))
+        }
+
+        fn svcb<'a>(&'a self, domain: &'a str) -> Work<'a, ServiceReport> {
+            self.record(format!("svcb {domain}"))
         }
 
         fn audit_deadline(&self) -> Duration {

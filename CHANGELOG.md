@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **The Spamhaus DQS key no longer reaches any log.** seer's own spans name
+  the query with the key cut, the Python bindings (seer-api, seer-mcp, any
+  seer-py user) pass every record through a redacting bridge before Python
+  `logging` sees it, and the OTLP export drops hickory's records while a key
+  is set.
+- Log records from the Python bindings stay one line: a newline, ESC or
+  bidi character in a caller's input can no longer forge a log line.
+- `--format yaml` escapes bidi-override, zero-width and tag characters
+  instead of printing them raw. The DNS-compare verdict line is sanitized
+  like the rest of the report, and nested HTTPS record parameters on the
+  MCP cards are cleaned like other text.
+- `seer logs export -o` writes an owner-only file, also when it overwrites
+  an existing one.
+- CI: `cargo deny` bans ring, OpenSSL and native-tls, enforcing the one TLS
+  stack.
+
 ### Added
 - **Cert Spotter API key.** Set `SEER_CERTSPOTTER_API_KEY` to an SSLMate
   API key and subdomain enumeration sends it (as a Bearer token) on every
@@ -27,7 +44,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it nothing changes. `Blocklist` has new `dqs_zone` and `test_entry`
   fields.
 
+- seer-server: keyed routes `/abuse/{domain}`, `/parked/{domain}`,
+  `/stack/{domain}` and `/svcb/{domain}`, which the README already listed.
+- seer-api / MCP: the audit takes `with` (REST `?with=`, MCP `with`) for
+  opt-in checks, as the audit report already advised.
+- Audit findings `email.dkim.bad-key` (Medium, a DKIM key that cannot be
+  decoded) and `email.dkim.unsupported-type` (Low, an unknown `k=`).
+- seer-core: `caa::classify_issuer_for_names`, `SmtpTls::dane_ee_match`,
+  `FollowIteration::failed_types`, `ConfusableReport::lookups_failed`. Code
+  that builds these structs with literals needs the new fields.
+
+### Changed
+- **HSTS is graded on the requested host's own HTTPS response**, not the
+  redirect target's (`seer headers`, `web.hsts.*`). An apex that redirects
+  to a `www` with HSTS no longer reads as protected.
+- The configured `nameserver` is used by every DNS lookup that names no
+  server of its own (routing, stack, abuse, parked, evidence, dependencies),
+  not just by the DNS commands.
+- `SEER_SPAMHAUS_DQS_KEY` must look like a DQS key (16 to 63 letters and
+  digits). Any other value is ignored and the blocklist report says so.
+- seer-server: without `SEER_CERTSPOTTER_API_KEY`, Cert Spotter is asked
+  only after two-thirds of the CT window (was one third), and a keyless 429
+  is not retried, so the keyless hourly limit is kept for when crt.sh is
+  really down. It warns at startup when `[server] trusted_proxies` is empty.
+- `seer audit` refuses an IP address. `--with` (and `[audit] with`) refuses
+  a check that already runs by default instead of ignoring it, and check
+  names in `--only`, `--skip` and `--with` are trimmed.
+- Baselines: `web.cookie.insecure` and `web.cookie.flags` name each cookie
+  whose name is stable between visits (IIS's `ASPSESSIONID…` as one), so a
+  new insecure session cookie is a new finding. `web.content.mixed` and
+  `web.content.no-sri` name each URL
+  (without its query), and `tls.ct.issuer-not-in-caa` names the issuer, so a
+  new resource or CA is a new finding. Old baselines keep accepting these
+  ids until recorded again; their SARIF fingerprints change once.
+- GitHub Action: the code-scanning category is `seer-audit/<domain as Seer
+  normalizes it>`, so an input spelled differently (`Example.com`) moves to
+  a new category once. `no-third-party` accepts any case, and a domain
+  starting with `-` is no longer read as a flag.
+- RDAP nameservers are lowercase without a root dot, as WHOIS ones are, so
+  `info`, JSON and CSV read the same whichever protocol answered.
+- `seer sweep www.example.co.uk` sweeps `example`; `follow` refuses
+  `--interval 0` with more than one round; the resolver's per-lookup spans
+  log at debug.
+- CI's Rust toolchain is pinned (1.101.0), and every job has a timeout.
+
 ### Fixed
+- **Audit:** `--estate` checks CT names in DNS under the audit timeout and
+  notes the names it did not reach; the site's own `www` is no longer cut
+  by the host cap. An estate host with no HTTPS listener has its TLS checks
+  not applicable, so the estate can be complete. `web.content` ignores
+  markup in HTML comments and reads `<object data>`. `dns.guess` is
+  incomplete, not clean, when a lookup failed. `web.cors` no longer
+  follows redirects to another site. `web.exposed-files` fetches its paths
+  at once. The opt-in hint no longer points REST and MCP callers at a CLI
+  flag.
+- **TLS and mail:** CAA matching knows Sectigo, AWS and Starfield
+  identifiers, checks a certificate with both wildcard and plain names
+  against `issue` and `issuewild`, and asks the TLD. SHA-512 TLSA records
+  are checked, and a matching DANE-EE record accepts a mail host's
+  certificate names and dates. OCSP responses without `nextUpdate` or with
+  a future `thisUpdate` are no longer believed, and the issuer is the
+  certificate the leaf verifies under. `ssl` sizes DSA and RSA-PSS keys and
+  flags MD2 and OIW SHA-1 signatures.
+- **Status and headers:** a closed or unresolvable port 443 reads "SSL
+  inspection failed", not "Certificate validation failed"; pages served as
+  `Text/HTML` get their title, with entities decoded. A CDN node id such as
+  `Server: ECS (dcb/7F84)` is no longer a version banner. `takeover` notes
+  hosts that are not valid host names instead of calling them inconclusive.
+- **DNS:** the IPv6 fallback no longer fires after the IPv4 servers
+  answered. A DS record that validators ignore no longer makes the chain
+  read "signed". Propagation's nameserver enrichment sends each query once.
+  `follow … ANY` names the types a round got no answer for. CAA and NAPTR
+  values are escaped like TXT.
+- **Registration:** the lookup spinner names a registry block and an
+  unregistrable name correctly. A status-less RDAP record reads "Domain is
+  registered (RDAP record found)". RDAP records are capped in entities,
+  nameservers, remarks, notices, links and events. A registrant whose only
+  data is a privacy-service email is shown.
+- **Intelligence:** `seer drift` no longer reports `active → ok` or an
+  hours-only expiry shift when the lookup flips between RDAP and WHOIS. A
+  subdomain baseline recorded from Cert Spotter no longer raises false new
+  names later. Cert Spotter pagination stops at the last page without
+  another request. The blocklist check covers up to 16 mail hosts and
+  reports any it cut, and an unkeyed Spamhaus refusal points at the key.
+  `stack` keeps the web layer when only the network lookup failed.
+  `confusables` counts look-alikes whose registry lookup failed.
+  `dependencies` no longer lists a subdomain's own domain. Multi-member
+  gzip DMARC and TLS-RPT reports are read whole. Routing, stack, abuse and
+  blocklist run independent lookups side by side.
+- **CLI, REPL and TUI:** `bulk` reads `<(cmd)` and named pipes, refuses a
+  record type for ops that take none, and the DNS CSV names the queried
+  type on an empty answer. The REPL `watch` sends `[watch] webhook_url` and
+  completes `--audit` and `--certs`; `watch add/remove` echo the stored
+  name; fill-in skips `compare` and `diff`; the REPL tests no longer read
+  your real history. TUI log lines no longer draw over the screen,
+  `:set output md|yml` works, History copies as JSON or YAML, follow setup
+  errors are shown, and the audit lens's "all" option carries the
+  authorization caution. `seer logs` reports the config's level when the
+  environment holds an invalid filter. The portfolio spinner counts
+  domains, and the JSON error fallback is valid JSON.
+- **Python, REST and MCP:** `seer.audit(format="json")` is accepted, every
+  public function has a docstring, `/metrics` accepts every loopback form,
+  MCP `seer_subdomains` validates `concurrency` without `resolve`, and the
+  delegation card says when no nameserver was probed.
+- **Maintenance:** `scripts/tld_availability_audit.py` asks seer itself for
+  the verdict instead of copying its rules. Stale docs and comments fixed
+  across the tree.
 - **Spamhaus no longer reads clean when it is not answering.** Through
   Google's resolvers, seer's default, Spamhaus answers NXDOMAIN to
   everything, so every target read as clean and both lists counted as

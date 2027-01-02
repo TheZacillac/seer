@@ -3,7 +3,7 @@
 //! formula-guarded text cells, and the header `seer bulk --help` documents.
 
 use jiff::Timestamp;
-use seer_core::bulk::{BulkResult, BulkResultData};
+use seer_core::bulk::{BulkOperation, BulkResult, BulkResultData};
 
 /// Renders bulk results as CSV: `domain,success,<op columns>,duration_ms,
 /// <trailing op columns>,error`. Text cells are formula-guarded via
@@ -21,7 +21,7 @@ pub fn bulk_results_to_csv(results: &[BulkResult], operation: &str) -> String {
         let mut cells = result
             .data
             .as_ref()
-            .and_then(cells_of)
+            .and_then(|data| cells_of(&result.operation, data))
             .unwrap_or_else(|| vec![String::new(); width + trailing_width]);
         debug_assert_eq!(
             cells.len(),
@@ -62,9 +62,10 @@ pub fn bulk_csv_header(operation: &str) -> String {
     header.join(",")
 }
 
-/// Cell values for one result's data — the op's columns, then its trailing
-/// columns — or `None` when the data is not that op's shape.
-type CsvCells = fn(&BulkResultData) -> Option<Vec<String>>;
+/// Cell values for one result's data (and the operation it answers) — the
+/// op's columns, then its trailing columns — or `None` when the data is not
+/// that op's shape.
+type CsvCells = fn(&BulkOperation, &BulkResultData) -> Option<Vec<String>>;
 
 /// One bulk operation's CSV layout: the columns between `success` and
 /// `duration_ms`, the trailing ones between `duration_ms` and `error`, and
@@ -173,7 +174,7 @@ pub(crate) const AUDIT: CsvLayout = CsvLayout {
 fn csv_layout(operation: &str) -> (&'static str, &'static str, CsvCells) {
     match crate::ops::find_bulk_op(operation) {
         Some(op) => (op.csv.columns, op.csv.trailing, op.csv.cells),
-        None => ("", "", |_| None),
+        None => ("", "", |_, _| None),
     }
 }
 
@@ -200,7 +201,7 @@ fn ymd(date: Option<Timestamp>) -> String {
     plain(date.map(seer_core::output::ymd))
 }
 
-fn status_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn status_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Status(s) = data else {
         return None;
     };
@@ -228,7 +229,7 @@ fn status_cells(data: &BulkResultData) -> Option<Vec<String>> {
 /// `registrar,created,expires,updated` + trailing `availability_verdict`,
 /// from a smart lookup (whichever source answered) or a direct WHOIS/RDAP
 /// query.
-fn registration_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn registration_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     use seer_core::LookupResult;
     let (registrar, dates, verdict) = match data {
         BulkResultData::Lookup(LookupResult::Rdap { data: r, .. }) | BulkResultData::Rdap(r) => (
@@ -252,7 +253,7 @@ fn registration_cells(data: &BulkResultData) -> Option<Vec<String>> {
     Some(cells)
 }
 
-fn dns_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn dns_cells(op: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Dns(records) = data else {
         return None;
     };
@@ -260,13 +261,18 @@ fn dns_cells(data: &BulkResultData) -> Option<Vec<String>> {
         .iter()
         .map(seer_core::DnsRecord::format_short)
         .collect();
+    // The queried type, so an empty answer keeps it too.
+    let queried = match op {
+        BulkOperation::Dns { record_type, .. } => Some(*record_type),
+        _ => None,
+    };
     Some(vec![
-        plain(records.first().map(|r| r.record_type)),
+        plain(queried.or(records.first().map(|r| r.record_type))),
         escape_csv_field(&values.join("; ")),
     ])
 }
 
-fn propagation_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn propagation_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Propagation(p) = data else {
         return None;
     };
@@ -279,7 +285,7 @@ fn propagation_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn avail_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn avail_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Avail(a) = data else {
         return None;
     };
@@ -291,7 +297,7 @@ fn avail_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn info_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn info_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Info(info) = data else {
         return None;
     };
@@ -331,7 +337,7 @@ fn info_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn ssl_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn ssl_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Ssl(r) = data else {
         return None;
     };
@@ -353,7 +359,7 @@ fn ssl_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn posture_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn posture_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Posture(p) = data else {
         return None;
     };
@@ -370,7 +376,7 @@ fn posture_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn confusables_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn confusables_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Confusables(r) = data else {
         return None;
     };
@@ -387,7 +393,7 @@ fn confusables_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn caa_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn caa_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Caa(p) = data else {
         return None;
     };
@@ -410,7 +416,7 @@ fn caa_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn blocklist_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn blocklist_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Blocklist(r) = data else {
         return None;
     };
@@ -428,7 +434,7 @@ fn blocklist_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn routing_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn routing_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     use seer_core::RpkiStatus;
     let BulkResultData::Routing(r) = data else {
         return None;
@@ -468,7 +474,7 @@ fn routing_cells(data: &BulkResultData) -> Option<Vec<String>> {
     ])
 }
 
-fn audit_cells(data: &BulkResultData) -> Option<Vec<String>> {
+fn audit_cells(_: &BulkOperation, data: &BulkResultData) -> Option<Vec<String>> {
     let BulkResultData::Audit(s) = data else {
         return None;
     };
@@ -753,6 +759,7 @@ mod tests {
                 creation_date: None,
                 nameservers: vec![],
             }],
+            lookups_failed: 0,
         };
         let result = BulkResult {
             operation: BulkOperation::Confusables {
@@ -1239,7 +1246,7 @@ mod tests {
             let expected = concat!(
                 "domain,success,record_type,records,duration_ms,error\n",
                 "example.com,true,MX,10 mail.example.com.; 20 backup.example.com.,42,\n",
-                "empty.example,true,,,42,\n",
+                "empty.example,true,MX,,42,\n",
                 "bad.invalid,false,,,7,\"timed out, giving up\"\n"
             );
             assert_eq!(csv("dig", &results), expected);
@@ -1395,6 +1402,7 @@ mod tests {
                         nameservers: vec![],
                     },
                 ],
+                lookups_failed: 0,
             };
             let confusables = [
                 ok(

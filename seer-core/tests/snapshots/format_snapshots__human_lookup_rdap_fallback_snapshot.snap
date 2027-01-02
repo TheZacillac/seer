@@ -14,8 +14,8 @@ expression: human ().format_lookup (& fixture_lookup_rdap_with_whois_fallback())
     - [97mclient transfer prohibited[0m
     - [97mserver delete prohibited[0m
   [1;96mNameservers[0m:
-    - [97mNS1.EXAMPLE.COM[0m
-    - [97mNS2.EXAMPLE.COM[0m
+    - [97mns1.example.com[0m
+    - [97mns2.example.com[0m
 
   [1;96mAdditional WHOIS Data:[0m
     [1;96mRegistrant[0m: [97mJane Registrant[0m

@@ -6,7 +6,7 @@
 //! an address in `127.0.0.0/8` when listed and NXDOMAIN when not.
 //! [`check_blocklists`] asks every list in [`BLOCKLISTS`] about:
 //!
-//! - the IPv4 addresses of its first `MAX_MX_HOSTS` MX hosts,
+//! - the IPv4 addresses of its MX hosts (the first `MAX_MX_HOSTS`, 16),
 //! - the domain's own IPv4 addresses (its A records), and
 //! - the registrable domain itself, on the domain lists.
 //!
@@ -36,8 +36,15 @@
 //! answer through any resolver. A key the test entry rejects (Spamhaus
 //! answers SERVFAIL) is reported under the variable's name. The key is a
 //! secret: reports name the zone without it, it is cut from error text, and
-//! [`Redacting`] cuts it from log lines (seer-cli's console and file logs,
-//! seer-server's). Without a key nothing changes.
+//! [`redact`] cuts it from log text. seer's own spans and events record
+//! names through [`redact`]; hickory logs every query name itself, so each
+//! sink cuts it too: [`Redacting`] wraps seer-cli's console and file logs
+//! and seer-server's, seer-py's bridge to Python `logging` (seer-api,
+//! seer-mcp) passes every record through [`redact`], and the OTLP layer
+//! drops hickory's records while a key is set. Only a usable key (16 to
+//! 63 letters and digits) is ever put in a query name, so
+//! only that one is cut: a junk value does not rewrite every log line.
+//! Without a key nothing changes.
 //!
 //! IPv6 addresses are not checked: most lists publish IPv4 data only.
 //!
@@ -161,8 +168,10 @@ pub const BLOCKLISTS: &[Blocklist] = &[
     },
 ];
 
-/// MX hosts whose addresses are checked, in preference order.
-const MAX_MX_HOSTS: usize = 5;
+/// MX hosts whose addresses are checked, in preference order: as many as
+/// the address cap, which bounds the list queries anyway. A domain with
+/// more has its mail role listed as unchecked.
+const MAX_MX_HOSTS: usize = MAX_ADDRESSES;
 /// Addresses checked in all (mail first, then web).
 const MAX_ADDRESSES: usize = 16;
 /// Blocklist queries in flight at once.
@@ -240,7 +249,8 @@ pub struct BlocklistReport {
     /// True when `listings` is non-empty.
     pub listed: bool,
     /// Roles whose addresses were not all checked (a failed A or MX lookup,
-    /// or an address cut by the address cap): some of their targets were
+    /// a mail host past the host cap, or an address cut by the address
+    /// cap): some of their targets were
     /// never asked about, so a clean result says nothing about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchecked: Vec<TargetRole>,
@@ -305,10 +315,52 @@ static SPAMHAUS_KEY: LazyLock<Option<String>> =
     LazyLock::new(|| clean_key(std::env::var(SPAMHAUS_KEY_ENV).ok()));
 
 /// Trimmed and lowercased; blank means none. DNS names are case-blind and
-/// hickory logs them lowercased, so one spelling lets [`Redacting`] find it.
+/// hickory logs them lowercased, so one spelling lets [`redact`] find it.
 fn clean_key(raw: Option<String>) -> Option<String> {
     raw.map(|k| k.trim().to_ascii_lowercase())
         .filter(|k| !k.is_empty())
+}
+
+/// Whether `key` can be a Spamhaus DQS key (a 26-character code): 16 to 63
+/// letters and digits. Anything else would change the DNS name it is
+/// pasted into, so it is never sent; the Spamhaus lists are then reported
+/// unavailable, naming [`SPAMHAUS_KEY_ENV`].
+fn is_dqs_key(key: &str) -> bool {
+    (16..=63).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The key log text is cleaned of: the configured one, when usable (no
+/// other value ever reaches a query name). Tests use `TEST_LOG_KEY`, so
+/// the span and sink tests need no environment.
+#[cfg(not(test))]
+fn log_key() -> Option<&'static str> {
+    SPAMHAUS_KEY.as_deref().filter(|k| is_dqs_key(k))
+}
+
+#[cfg(test)]
+fn log_key() -> Option<&'static str> {
+    Some(TEST_LOG_KEY)
+}
+
+/// The key [`log_key`] answers in this crate's tests.
+#[cfg(test)]
+pub(crate) const TEST_LOG_KEY: &str = "seerlogkey0123456789abcdef";
+
+/// Whether a Spamhaus key is in use, so log sinks that cannot rewrite text
+/// (the OTLP layer) must drop hickory's records, which name each query.
+#[cfg(feature = "otel")]
+pub(crate) fn key_in_use() -> bool {
+    log_key().is_some()
+}
+
+/// `text` with the Spamhaus key replaced by `<key>`, for anything that
+/// reaches a log: seer's span fields for a queried name, and each sink that
+/// passes on hickory's own records. Borrowed when there is no key in it.
+pub fn redact(text: &str) -> std::borrow::Cow<'_, str> {
+    match log_key() {
+        Some(key) if text.contains(key) => text.replace(key, "<key>").into(),
+        _ => text.into(),
+    }
 }
 
 /// The zone `list` is asked under: its DQS zone beneath the key when it has
@@ -351,11 +403,10 @@ async fn test_entry_problem(
     nameserver: Option<&str>,
 ) -> Option<String> {
     let keyed = key.filter(|_| list.dqs_zone.is_some());
-    // A DQS key is a 26-character code; anything but letters and digits
-    // would change the DNS name it is pasted into.
-    if keyed.is_some_and(|k| k.len() > 63 || !k.bytes().all(|b| b.is_ascii_alphanumeric())) {
+    if keyed.is_some_and(|k| !is_dqs_key(k)) {
         return Some(format!(
-            "{SPAMHAUS_KEY_ENV} is not a Spamhaus DQS key (letters and digits only)"
+            "{SPAMHAUS_KEY_ENV} is not a Spamhaus DQS key (16 to 63 letters and digits), \
+             so it was not used"
         ));
     }
     let name = format!("{entry}.{}", query_zone(list, keyed));
@@ -376,6 +427,11 @@ async fn test_entry_problem(
     };
     match verdict {
         Verdict::Listed(_) => None,
+        // Spamhaus refuses some public resolvers with `127.255.255.254`
+        // rather than silence: the fix is the same.
+        Verdict::Unavailable(reason) if keyed.is_none() && list.dqs_zone.is_some() => Some(
+            format!("{reason}; set {SPAMHAUS_KEY_ENV} or use your own resolver"),
+        ),
         Verdict::Unavailable(reason) => Some(reason),
         Verdict::Clean => Some(match keyed {
             Some(_) => format!(
@@ -399,7 +455,7 @@ pub struct Redacting<W>(pub W);
 
 impl<W: std::io::Write> std::io::Write for Redacting<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        write_redacted(&mut self.0, buf, SPAMHAUS_KEY.as_deref())
+        write_redacted(&mut self.0, buf, log_key())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -408,19 +464,28 @@ impl<W: std::io::Write> std::io::Write for Redacting<W> {
 }
 
 /// [`Redacting`]'s write with the key passed in (tests pass theirs).
+/// Byte-wise, so a buffer that is not UTF-8 is cut as well.
 fn write_redacted<W: std::io::Write>(
     out: &mut W,
     buf: &[u8],
     key: Option<&str>,
 ) -> std::io::Result<usize> {
-    let hit = key.filter(|k| buf.windows(k.len()).any(|w| w == k.as_bytes()));
-    match (hit, std::str::from_utf8(buf)) {
-        (Some(key), Ok(text)) => {
-            out.write_all(text.replace(key, "<key>").as_bytes())?;
-            Ok(buf.len())
-        }
-        _ => out.write(buf),
+    let Some(key) = key.map(str::as_bytes).filter(|k| !k.is_empty()) else {
+        return out.write(buf);
+    };
+    let Some(first) = buf.windows(key.len()).position(|w| w == key) else {
+        return out.write(buf);
+    };
+    let mut rest = buf;
+    let mut at = Some(first);
+    while let Some(i) = at {
+        out.write_all(&rest[..i])?;
+        out.write_all(b"<key>")?;
+        rest = &rest[i + key.len()..];
+        at = rest.windows(key.len()).position(|w| w == key);
     }
+    out.write_all(rest)?;
+    Ok(buf.len())
 }
 
 /// The IPv4 addresses in an A answer.
@@ -470,6 +535,13 @@ async fn collect_targets(
     match mx {
         Ok(records) => {
             let hosts = crate::routing::role_hosts(&records);
+            if hosts.len() > MAX_MX_HOSTS {
+                notes.push(format!(
+                    "Checked the first {MAX_MX_HOSTS} of {} mail hosts.",
+                    hosts.len()
+                ));
+                unchecked.push(TargetRole::Mx);
+            }
             let lookups = hosts.iter().take(MAX_MX_HOSTS).map(|host| async move {
                 (
                     host,
@@ -563,16 +635,17 @@ async fn check_blocklists_keyed(
     key: Option<&str>,
 ) -> Result<BlocklistReport> {
     let domain = normalize_domain(domain)?;
-    let (targets, notes, unchecked) = collect_targets(resolver, &domain, nameserver).await;
-    // list index -> why its test entry says it cannot be trusted here.
-    let problems: Vec<Option<String>> =
+    // The targets and the test entries are independent: asked side by side.
+    // `problems`: list index -> why its test entry says it cannot be trusted.
+    let ((targets, notes, unchecked), problems): (_, Vec<Option<String>>) = tokio::join!(
+        collect_targets(resolver, &domain, nameserver),
         futures::future::join_all(BLOCKLISTS.iter().map(|list| async move {
             match list.test_entry {
                 Some(entry) => test_entry_problem(resolver, list, entry, key, nameserver).await,
                 None => None,
             }
-        }))
-        .await;
+        })),
+    );
     let problems = &problems;
 
     let queries: Vec<(usize, usize, String)> = targets
@@ -818,7 +891,9 @@ mod tests {
         })
         .await;
         let resolver = mock_dns_resolver_default(port);
-        for key in [KEY, "not.a-key"] {
+        // A well-formed key the test entry rejects, one that would change
+        // the name, and (OUT-5, third review) one too short to be a key.
+        for key in [KEY, "not.a-key", "test"] {
             let report = check_blocklists_keyed(&resolver, "shop.example", None, Some(key))
                 .await
                 .unwrap();
@@ -912,6 +987,45 @@ mod tests {
         let key = clean_key(Some(" ABCdefghijklmnopqrstuvwXYZ \n".into()));
         assert_eq!(key.as_deref(), Some(KEY));
         assert_eq!(clean_key(Some("  ".into())), None);
+    }
+
+    /// Regression (INT-12, third review): a buffer that was not UTF-8 was
+    /// written as it was, key and all.
+    #[test]
+    fn log_writes_lose_the_key_in_bytes_that_are_not_utf8() {
+        let mut out = Vec::new();
+        let line = [
+            b"\xff querying 2.0.0.127.".as_slice(),
+            KEY.as_bytes(),
+            b".x ",
+            KEY.as_bytes(),
+        ]
+        .concat();
+        let n = write_redacted(&mut out, &line, Some(KEY)).unwrap();
+        assert_eq!(n, line.len());
+        assert_eq!(out, b"\xff querying 2.0.0.127.<key>.x <key>");
+    }
+
+    #[test]
+    fn redact_cuts_the_key_and_borrows_otherwise() {
+        let line = format!("a {TEST_LOG_KEY}.dq b {TEST_LOG_KEY}");
+        assert_eq!(redact(&line), "a <key>.dq b <key>");
+        assert!(matches!(
+            redact("no key"),
+            std::borrow::Cow::Borrowed("no key")
+        ));
+    }
+
+    /// Regression (OUT-5, third review): any non-blank value was taken for a
+    /// key and cut from every log line, so `test` rewrote each `test`. Only
+    /// a value that can be a DQS key is ever used, so only that one is cut.
+    #[test]
+    fn only_a_usable_key_counts_as_one() {
+        for junk in ["1", "x", "test", "has space", "dots.in.it", &"a".repeat(64)] {
+            assert!(!is_dqs_key(junk), "{junk}");
+        }
+        assert!(is_dqs_key(KEY));
+        assert!(is_dqs_key("0123456789abcdef"));
     }
 
     fn mx(preference: u16, exchange: &str) -> RData {
@@ -1040,6 +1154,72 @@ mod tests {
             .unwrap();
         assert_eq!(report.targets.len(), 10);
         assert!(report.unchecked.is_empty());
+    }
+
+    /// Regression (INT-11, third review): through a resolver Spamhaus
+    /// answers with its refusal code, the reason gave no hint of the key.
+    #[tokio::test]
+    async fn a_spamhaus_refusal_names_the_key_variable() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            ("2.0.0.127.sbl-xbl.spamhaus.org", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([127, 255, 255, 254])])
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report =
+            check_blocklists_keyed(&mock_dns_resolver_default(port), "shop.example", None, None)
+                .await
+                .unwrap();
+        let sbl = report
+            .unavailable
+            .iter()
+            .find(|u| u.zone == "sbl-xbl.spamhaus.org")
+            .unwrap_or_else(|| panic!("{:?}", report.unavailable));
+        assert!(
+            sbl.reason.starts_with("refused the query"),
+            "{}",
+            sbl.reason
+        );
+        assert!(sbl.reason.contains(SPAMHAUS_KEY_ENV), "{}", sbl.reason);
+    }
+
+    /// Regression (INT-4, third review): MX hosts past the fifth were
+    /// dropped without a note, so a listed sixth host read as clean.
+    #[tokio::test]
+    async fn every_mail_host_is_checked_and_a_cut_one_is_reported() {
+        let spawn = |hosts: u16| {
+            spawn_mock_dns_fn(move |qname, qtype| match (qname, qtype) {
+                ("shop.example", WireType::MX) => MockReply::Answer(
+                    (1..=hosts)
+                        .map(|n| mx(n, &format!("mx{n}.shop.example.")))
+                        .collect(),
+                ),
+                (host, WireType::A) if host.starts_with("mx") => {
+                    let n: u8 = host[2..host.find('.').unwrap()].parse().unwrap();
+                    MockReply::Answer(vec![a_rdata([93, 184, 217, n])])
+                }
+                _ => MockReply::NxDomain,
+            })
+        };
+        let six = spawn(6).await;
+        let report = check_blocklists(&mock_dns_resolver_default(six), "shop.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.targets.len(), 7, "six mail hosts and the domain");
+        assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+
+        let many = spawn(MAX_MX_HOSTS as u16 + 1).await;
+        let report = check_blocklists(&mock_dns_resolver_default(many), "shop.example", None)
+            .await
+            .unwrap();
+        assert_eq!(report.unchecked, vec![TargetRole::Mx]);
+        let note = format!(
+            "Checked the first {MAX_MX_HOSTS} of {} mail hosts.",
+            MAX_MX_HOSTS + 1
+        );
+        assert!(report.notes.contains(&note), "{:?}", report.notes);
     }
 
     /// A failed A or MX lookup leaves those targets unasked: the report

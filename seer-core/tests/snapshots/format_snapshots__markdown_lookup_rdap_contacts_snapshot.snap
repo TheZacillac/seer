@@ -12,7 +12,7 @@ expression: markdown ().format_lookup (& fixture_lookup_rdap_with_contacts())
 - **Created**: `2010-03-15`
 - **Expires**: `2099-03-15` (expires in [N] days)
 - **Status**: `client transfer prohibited`
-- **Nameservers**: `NS1.EXAMPLE.COM`
+- **Nameservers**: `ns1.example.com`
 - **DNSSEC**: signed
 
 ### Registrant Contact

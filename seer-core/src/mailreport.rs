@@ -193,7 +193,7 @@ pub fn parse_mail_report(bytes: &[u8]) -> Result<MailReport> {
     let inflated;
     let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
-        flate2::read::GzDecoder::new(bytes)
+        flate2::read::MultiGzDecoder::new(bytes)
             .take(MAX_REPORT_BYTES as u64 + 1)
             .read_to_end(&mut out)
             .map_err(|e| invalid(format!("the gzip data could not be read: {e}")))?;
@@ -663,6 +663,14 @@ mod tests {
         assert!(matches!(
             parse_mail_report(&gz(DMARC.as_bytes())),
             Ok(MailReport::Dmarc(_))
+        ));
+        // Regression (INT-15, third review): only the first gzip member was
+        // read, so a report gzipped in two parts was cut short.
+        let (head, tail) = TLS.as_bytes().split_at(TLS.len() / 2);
+        let two_members = [gz(head), gz(tail)].concat();
+        assert!(matches!(
+            parse_mail_report(&two_members),
+            Ok(MailReport::TlsRpt(_))
         ));
         let bomb = gz(&vec![b' '; MAX_REPORT_BYTES + 10]);
         assert!(bomb.len() < 1024 * 1024);

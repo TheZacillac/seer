@@ -138,11 +138,12 @@ impl StatusClient {
         // `domain` is already normalized, so `lookup_caa` cannot fail here.
         let mut caa_policy: CaaPolicy = caa_policy.unwrap_or_else(|_| CaaPolicy::empty());
         match cert_result {
-            Ok((cert_info, wildcard)) => {
-                caa_policy.issuer_match = Some(caa::classify_issuer(
+            Ok((cert_info, (wildcard, plain))) => {
+                caa_policy.issuer_match = Some(caa::classify_issuer_for_names(
                     &cert_info.issuer,
                     &caa_policy,
                     wildcard,
+                    plain,
                 ));
                 response.certificate = Some(cert_info);
             }
@@ -220,14 +221,18 @@ impl StatusClient {
     }
 
     /// Fetches the leaf certificate's details via the inspection handshake
-    /// ([`crate::tls::inspect`]), and whether it names a wildcard (for the
-    /// CAA comparison).
+    /// ([`crate::tls::inspect`]), and whether it names a wildcard and a
+    /// plain name (for the CAA comparison). No answer on port 443 is an
+    /// [`SeerError::SslError`]: no certificate was seen to call invalid.
     ///
     /// # Security Note
     /// The handshake accepts any presented chain so invalid certificates can
     /// be inspected. Chain trust is not verified, so the data retrieved
     /// (issuer, subject, dates) may come from a MITM's own certificate.
-    async fn fetch_certificate_info(&self, domain: &str) -> Result<(CertificateInfo, bool)> {
+    async fn fetch_certificate_info(
+        &self,
+        domain: &str,
+    ) -> Result<(CertificateInfo, (bool, bool))> {
         // SSRF protection: resolve and reject reserved IPs before connecting.
         // Use crate::net::resolve_public_host so we get the Hickory fallback
         // when the OS resolver is broken (corporate Macs, Tailscale split-DNS,
@@ -235,15 +240,10 @@ impl StatusClient {
         // handshake connects to exactly these addresses (no DNS rebinding).
         let socket_addrs = crate::net::resolve_public_host(domain, 443)
             .await
-            .map_err(|e| SeerError::CertificateError(e.to_string()))?;
+            .map_err(|e| SeerError::SslError(e.to_string()))?;
 
-        let presented = crate::tls::inspect(
-            domain,
-            &socket_addrs,
-            self.timeout,
-            SeerError::CertificateError,
-        )
-        .await?;
+        let presented =
+            crate::tls::inspect(domain, &socket_addrs, self.timeout, SeerError::SslError).await?;
         parse_certificate_der(&presented.leaf, domain)
     }
 
@@ -402,7 +402,7 @@ async fn http_info(fetcher: &GuardedFetcher, url: &str) -> Result<HttpsInfo> {
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.contains("text/html"));
+        .is_some_and(is_html_type);
     let title = if status.is_success() && is_html {
         match fetcher.read_body(response).await {
             Ok(body) => extract_title(&body),
@@ -463,6 +463,12 @@ async fn plain_http_info(fetcher: &GuardedFetcher, url: &str) -> Result<PlainHtt
 /// formatter (which sanitises again at render time), and the bulk-CSV
 /// writer. Without the strip, a crafted `<title>Foo\x00Bar</title>` reaches
 /// the LLM context window.
+/// Whether a `Content-Type` is HTML; media types are case-insensitive
+/// (RFC 9110 §8.3.1).
+fn is_html_type(content_type: &str) -> bool {
+    content_type.to_ascii_lowercase().contains("text/html")
+}
+
 fn extract_title(html: &str) -> Option<String> {
     TITLE_REGEX
         .captures(html)
@@ -472,20 +478,18 @@ fn extract_title(html: &str) -> Option<String> {
             // `<title>` element is meaningless HTML whitespace (browsers
             // collapse it to a single space); preserving them would
             // produce multi-line JSON field values and break CSV column
-            // alignment downstream.
-            m.as_str()
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect::<String>()
-                .trim()
-                .to_string()
+            // alignment downstream. Entities are decoded after (they never
+            // decode to a control character).
+            let text: String = m.as_str().chars().filter(|c| !c.is_control()).collect();
+            crate::whois::decode_html_entities(&text).trim().to_string()
         })
         .filter(|s| !s.is_empty())
 }
 
 /// Parses certificate information from DER-encoded certificate using
-/// x509-parser, plus whether the certificate names a wildcard.
-fn parse_certificate_der(der: &[u8], domain: &str) -> Result<(CertificateInfo, bool)> {
+/// x509-parser, plus whether the certificate names a wildcard and a plain
+/// name ([`crate::tls::cert_name_kinds`]).
+fn parse_certificate_der(der: &[u8], domain: &str) -> Result<(CertificateInfo, (bool, bool))> {
     use x509_parser::prelude::*;
 
     let (_, cert) = X509Certificate::from_der(der)
@@ -524,7 +528,7 @@ fn parse_certificate_der(der: &[u8], domain: &str) -> Result<(CertificateInfo, b
         is_valid,
         hostname_verified,
     };
-    Ok((info, crate::tls::cert_names_wildcard(&cert)))
+    Ok((info, crate::tls::cert_name_kinds(&cert)))
 }
 
 /// Builds a human-readable issuer label, combining Organization and Common
@@ -885,14 +889,42 @@ mod tests {
         assert!(expiration_of(found(true, "high")).unwrap().is_none());
     }
 
+    /// Regression: `Text/HTML` pages had no title, and entities were shown
+    /// as written.
+    #[test]
+    fn titles_are_read_case_free_and_decoded() {
+        assert!(is_html_type("Text/HTML; charset=UTF-8"));
+        assert!(!is_html_type("application/json"));
+        assert_eq!(
+            extract_title("<title>Tom &amp; Jerry&#39;s &lt;shop&gt;</title>").as_deref(),
+            Some("Tom & Jerry's <shop>")
+        );
+        assert_eq!(
+            extract_title("<title>a&#10;b</title>").as_deref(),
+            Some("a&#10;b")
+        );
+    }
+
     /// Sub-check errors reach REST/MCP/Python, so they carry the sanitized
     /// message, never the upstream detail.
     #[test]
     fn sub_check_errors_are_sanitized() {
-        let e = SeerError::CertificateError("failed to connect to internal.corp: refused".into());
+        let e = SeerError::SslError("failed to connect to internal.corp: refused".into());
         let err = sub_check_error("ssl", &e);
         assert_eq!(err.check, "ssl");
         assert_eq!(err.message, e.sanitized_message());
         assert!(!err.message.contains("internal.corp"));
+    }
+
+    /// Regression: a host whose port 443 could not be reached was reported
+    /// as "Certificate validation failed", though no certificate was seen.
+    #[tokio::test]
+    async fn no_answer_on_443_is_an_inspection_failure() {
+        let e = StatusClient::new()
+            .fetch_certificate_info("127.0.0.1")
+            .await
+            .unwrap_err();
+        assert!(matches!(e, SeerError::SslError(_)), "{e:?}");
+        assert_eq!(sub_check_error("ssl", &e).message, "SSL inspection failed");
     }
 }

@@ -20,7 +20,7 @@ use jiff::Timestamp;
 use regex::Regex;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
-use crate::whois::parser::{parse_fixed_offset_date, WhoisResponse};
+use crate::whois::parser::{clean_nameserver, parse_fixed_offset_date, WhoisResponse};
 
 static_regex! {
     /// Matches nameserver lines in both the legacy lettered format
@@ -89,7 +89,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     for caps in NS_PATTERN.captures_iter(raw) {
         if let Some(m) = caps.get(1) {
             let ns = m.as_str().trim().to_lowercase();
-            push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+            if let Some(ns) = clean_nameserver(&ns) {
+                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+            }
         }
     }
 
@@ -99,7 +101,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
         for caps in NS_EN_PATTERN.captures_iter(raw) {
             if let Some(m) = caps.get(1) {
                 let ns = m.as_str().trim().to_lowercase();
-                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                if let Some(ns) = clean_nameserver(&ns) {
+                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                }
             }
         }
     }

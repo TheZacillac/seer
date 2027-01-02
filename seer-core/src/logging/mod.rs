@@ -118,7 +118,11 @@ impl FileLogSettings {
         };
         let from_env = ["ARCANUM_LOG_LEVEL", "RUST_LOG"]
             .iter()
-            .find_map(|key| env(key).filter(|v| !v.trim().is_empty()));
+            // An unusable filter is ignored, so the config's level (and its
+            // source) is what `seer logs` reports and what is used.
+            .find_map(|key| {
+                env(key).filter(|v| !v.trim().is_empty() && EnvFilter::try_new(v).is_ok())
+            });
         let (level, level_source) = match from_env {
             Some(level) => (level, SettingSource::Environment),
             None => (config.level.clone(), SettingSource::Config),
@@ -254,10 +258,19 @@ where
 
     // Build optional OpenTelemetry OTLP layer (boxed for type erasure).
     // Compiled out entirely when the `otel` feature is disabled. It gets the
-    // console's level, as it did when one filter covered every sink.
+    // console's level, as it did when one filter covered every sink. Its
+    // span fields cannot be rewritten on the way out, so while a Spamhaus
+    // key is set it drops hickory's records, which name each query (seer's
+    // own name the query through `dnsbl::redact`).
     #[cfg(feature = "otel")]
-    let otel_layer =
-        build_otel_layer(app_name).map(|l| l.with_filter(build_env_filter(default_level)).boxed());
+    let otel_layer = build_otel_layer(app_name).map(|l| {
+        let keyed = crate::dnsbl::key_in_use();
+        l.with_filter(build_env_filter(default_level))
+            .with_filter(tracing_subscriber::filter::filter_fn(move |meta| {
+                !(keyed && meta.target().starts_with("hickory"))
+            }))
+            .boxed()
+    });
 
     // Use try_init() — if another subscriber is already registered (e.g.,
     // when both seer-core and tome-core are linked into the same process),
@@ -770,6 +783,21 @@ mod tests {
         };
         let s = super::FileLogSettings::resolve_with(&bad, env_of(&[]));
         assert_eq!(s.level, "info");
+
+        // An invalid environment value is ignored: the config's level is
+        // used, and named as the source.
+        let debug = super::LoggingConfig {
+            level: "debug".to_string(),
+            ..super::LoggingConfig::default()
+        };
+        let s = super::FileLogSettings::resolve_with(
+            &debug,
+            env_of(&[("ARCANUM_LOG_LEVEL", "seer_core=loud")]),
+        );
+        assert_eq!(
+            (s.level.as_str(), s.level_source),
+            ("debug", super::SettingSource::Config)
+        );
     }
 
     #[test]

@@ -15,5 +15,5 @@ expression: human().format_rdap(&fixture_rdap())
     - [97mclient transfer prohibited[0m
     - [97mserver delete prohibited[0m
   [1;96mNameservers[0m:
-    - [97mNS1.EXAMPLE.COM[0m
-    - [97mNS2.EXAMPLE.COM[0m
+    - [97mns1.example.com[0m
+    - [97mns2.example.com[0m

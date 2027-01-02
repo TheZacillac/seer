@@ -24,7 +24,7 @@
 //! ```
 
 use super::{extract_field, push_bounded, MAX_NAMESERVERS};
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 static_regex! {
     REGISTRANT_SECTION = r"(?i)^Registrant:\s*$";
@@ -106,7 +106,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                         .next()
                         .unwrap_or(trimmed)
                         .to_lowercase();
-                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                    if let Some(ns) = clean_nameserver(&ns) {
+                        push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                    }
                 }
                 Section::Registrar => {
                     if let Some(val) = extract_field(trimmed, "Name") {

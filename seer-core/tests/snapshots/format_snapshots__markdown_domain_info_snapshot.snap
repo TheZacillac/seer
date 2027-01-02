@@ -17,7 +17,7 @@ expression: markdown ().format_domain_info (& fixture_domain_info())
 | Created | 2010-03-15 |
 | Expires | 2099-03-15 |
 | Updated | 2024-02-01 |
-| Nameservers | `NS1.EXAMPLE.COM` |
+| Nameservers | `ns1.example.com` |
 | Status | `client transfer prohibited` |
 | DNSSEC | signed |
 | Days Until Expiry | expires in [N] days |

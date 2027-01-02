@@ -23,6 +23,19 @@ pub(crate) struct Source {
     pub fetch: Fetch,
     /// API key sent as `Authorization: Bearer` on every request, if any.
     pub bearer: Option<String>,
+    /// Whether the source meters keyless callers by a small hourly quota
+    /// (Cert Spotter). Keyless, such a source is asked as late as a race
+    /// allows, and its 429 ends it at once: a retry would only spend more
+    /// of the quota a later outage of the primary needs.
+    pub metered: bool,
+}
+
+impl Source {
+    /// Whether a 429 from this source is worth retrying: always for crt.sh
+    /// (a transient throttle), never for a metered source with no key.
+    pub(crate) fn retries_rate_limit(&self) -> bool {
+        !self.metered || self.bearer.is_some()
+    }
 }
 
 /// How a [`Source`] is fetched: one request, or cursor-paginated.
@@ -50,6 +63,11 @@ pub(crate) struct PaginationSpec {
     pub max_pages: usize,
 }
 
+/// Cert Spotter's [`Source::name`]. Its `/v1/issuances` lists unexpired
+/// certificates only, where crt.sh lists expired ones too, so a subdomain
+/// baseline recorded from it alone is incomplete (see `baseline.rs`).
+pub(crate) const CERTSPOTTER_SOURCE_NAME: &str = "certspotter (Certificate Transparency)";
+
 /// The default source chain: crt.sh first (richest data), certspotter as a
 /// fallback for when crt.sh is throttling or down. `certspotter_key`, when
 /// set, authenticates the Cert Spotter requests (higher limits, and the use
@@ -64,9 +82,10 @@ pub(crate) fn default_sources(certspotter_key: Option<&str>) -> Vec<Source> {
                 parse: parse_crtsh,
             },
             bearer: None,
+            metered: false,
         },
         Source {
-            name: "certspotter (Certificate Transparency)",
+            name: CERTSPOTTER_SOURCE_NAME,
             base: "https://api.certspotter.com".to_string(),
             fetch: Fetch::Paged(PaginationSpec {
                 url_after: certspotter_url_after,
@@ -74,6 +93,7 @@ pub(crate) fn default_sources(certspotter_key: Option<&str>) -> Vec<Source> {
                 max_pages: CERTSPOTTER_MAX_PAGES,
             }),
             bearer: certspotter_key.map(str::to_string),
+            metered: true,
         },
     ]
 }

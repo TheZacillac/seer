@@ -52,8 +52,9 @@ pub struct BulkRequest {
     pub operation: String,
     /// Input file path as typed, or `-` for stdin.
     pub input: String,
-    /// Record type for the dig/prop operations.
-    pub record_type: RecordType,
+    /// Record type for the dig/prop operations (`A` when none is given);
+    /// any other op refuses one.
+    pub record_type: Option<RecordType>,
     /// Output CSV path from `-o/--output`, as typed.
     pub output: Option<String>,
     pub progress: Option<ProgressMode>,
@@ -94,14 +95,14 @@ pub async fn run_bulk(
     } else {
         crate::utils::expand_tilde(&request.input)
     };
-    // `read_bulk_input` rejects FIFOs, sockets, devices, directories, and
-    // oversized files via a pre-read metadata check, so a `mkfifo`'d path
-    // can't hang the process; stdin gets the same cap via a bounded read.
+    // Both reads stop one byte past the size cap; they, the writability
+    // check and the CSV write run off the async runtime (`blocking`).
     let content = if from_stdin {
-        crate::utils::read_bulk_stdin(std::io::stdin().lock())
+        blocking(|| crate::utils::read_bulk_stdin(std::io::stdin().lock())).await
     } else {
-        crate::utils::read_bulk_input(&input)
-    }?;
+        let input = input.clone();
+        blocking(move || crate::utils::read_bulk_input(&input)).await
+    }??;
     let domains = crate::ops::parse_bulk_domains(&content)?;
     // Validated before any progress UI exists, so an unknown op can't leave
     // a bar registered.
@@ -124,7 +125,9 @@ pub async fn run_bulk(
     // Checked before the run: discovering an unwritable path afterwards
     // would throw away every result.
     if let Some(csv_path) = &csv_path {
-        crate::utils::ensure_writable(csv_path)
+        let path = csv_path.clone();
+        blocking(move || crate::utils::ensure_writable(path))
+            .await?
             .map_err(|e| format!("Cannot write output file {csv_path}: {e}"))?;
     }
 
@@ -146,7 +149,7 @@ pub async fn run_bulk(
     // A write that still fails (the disk filled during the run) is reported
     // after the summary and failures, which are then the only record.
     let csv_error = match &csv_path {
-        Some(csv_path) => match write_bulk_csv(&results, &request.operation, csv_path) {
+        Some(csv_path) => match write_bulk_csv(&results, &request.operation, csv_path).await {
             Ok(()) => {
                 report(&format!("Results written to: {}", csv_path.ctp_green()));
                 None
@@ -291,10 +294,23 @@ fn bulk_banner(domain_count: usize, op: &str) -> String {
 
 /// Writes a run's CSV atomically, so a crash or full disk mid-write cannot
 /// leave a truncated file that downstream pipelines treat as authoritative.
-fn write_bulk_csv(results: &[BulkResult], op: &str, path: &str) -> Result<(), String> {
+async fn write_bulk_csv(results: &[BulkResult], op: &str, path: &str) -> Result<(), String> {
     let csv = crate::bulk_csv::bulk_results_to_csv(results, op);
-    crate::utils::atomic_write(path, &csv)
+    let target = path.to_string();
+    blocking(move || crate::utils::atomic_write(target, &csv))
+        .await?
         .map_err(|e| format!("Failed to write output file {}: {}", path, e))
+}
+
+/// Runs blocking file I/O (a read, an `fsync`) off the async runtime.
+async fn blocking<T, F>(io: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(io)
+        .await
+        .map_err(|e| format!("file task failed: {e}"))
 }
 
 /// The "  N successful, M failed" line after a run.
@@ -396,7 +412,7 @@ const SAMPLE_OUTPUT: &[(&str, &[&str])] = &[
     ),
     (
         "blocklist",
-        &["example.com,true,true,3,5,0,192.0.2.25@zen.spamhaus.org,1204,"],
+        &["example.com,true,true,3,10,0,192.0.2.25@sbl-xbl.spamhaus.org,1204,"],
     ),
     (
         "routing",
@@ -575,5 +591,19 @@ mod tests {
         }
         let help = long_help();
         assert!(help.contains(&crate::bulk_csv::bulk_csv_header("info")));
+    }
+
+    /// Regression: the blocklist sample named `zen.spamhaus.org`, a zone
+    /// seer never asks, and 5 lists checked of the table's 10.
+    #[test]
+    fn the_blocklist_sample_is_output_seer_can_produce() {
+        let (_, rows) = SAMPLE_OUTPUT
+            .iter()
+            .find(|(op, _)| *op == "blocklist")
+            .expect("blocklist sample");
+        let fields: Vec<&str> = rows[0].split(',').collect();
+        assert_eq!(fields[4], seer_core::dnsbl::BLOCKLISTS.len().to_string());
+        let zone = fields[6].split_once('@').expect("target@zone").1;
+        assert!(seer_core::dnsbl::BLOCKLISTS.iter().any(|l| l.zone == zone));
     }
 }

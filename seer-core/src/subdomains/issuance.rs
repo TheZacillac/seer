@@ -79,7 +79,7 @@ async fn issuances_from(
         deadline: Instant::now() + timeout * SOURCE_BUDGET_TIMEOUTS,
     };
     let url = format!("{base}/?q={domain}&exclude=expired&output=json");
-    let body = http::fetch_with_retry(&url, None, budget).await?;
+    let body = http::fetch_with_retry(&url, None, true, budget).await?;
     Ok(IssuanceReport {
         domain: domain.to_string(),
         source: SOURCE_NAME.to_string(),

@@ -30,9 +30,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use aws_lc_rs::digest;
 use futures::future::join_all;
-use hickory_resolver::proto::dnssec::crypto::Digest;
-use hickory_resolver::proto::dnssec::DigestType;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -76,7 +75,8 @@ pub enum SmtpState {
     NoStarttls,
     /// The host could not be reached on port 25 from here. Not a verdict.
     Unreachable,
-    /// The host answered, but not in a way the probe could follow.
+    /// No usable answer: the name did not resolve to a public address, or
+    /// the host did not speak SMTP as the probe expected.
     Failed,
 }
 
@@ -116,6 +116,11 @@ pub struct SmtpTls {
     /// records whose anchor was not in the presented chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dane_match: Option<bool>,
+    /// A DANE-EE (usage 3) record matched the leaf: that match is the
+    /// authentication, whatever the certificate's names and dates say
+    /// (RFC 7672 §3.1.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dane_ee_match: bool,
 }
 
 /// One mail host's answer.
@@ -631,6 +636,7 @@ fn describe(
         .map_err(|e| format!("unreadable certificate: {e}"))?;
     let now = Timestamp::now();
     let window = crate::tls::validity_window(&leaf);
+    let dane = dane_match(host, presented, tlsa);
     Ok(SmtpTls {
         protocol: presented.protocol.clone(),
         subject: leaf.subject().to_string(),
@@ -639,15 +645,17 @@ fn describe(
         days_until_expiry: window.map(|(_, until)| crate::dates::days_until(until, now)),
         date_valid: window.is_some_and(|(from, until)| now >= from && now <= until),
         hostname_match: crate::tls::cert_matches_host(&leaf, host),
-        dane_match: dane_match(host, presented, tlsa),
+        dane_match: dane.map(|(matched, _)| matched),
+        dane_ee_match: dane.is_some_and(|(_, ee)| ee),
     })
 }
 
 /// Whether a TLSA record of `host`'s SMTP scope matches the presented
 /// chain (RFC 6698 §2.1). End-entity records (usage 1, 3) are held against
 /// the leaf, trust-anchor records (0, 2) against the rest of the chain.
-/// Exact and SHA-256 records are compared; SHA-512 ones are left out. Pure.
-fn dane_match(host: &str, presented: &PresentedChain, tlsa: &[TlsaRecord]) -> Option<bool> {
+/// Exact, SHA-256 and SHA-512 records are compared. The second value says
+/// the match was a DANE-EE (usage 3) record's. Pure.
+fn dane_match(host: &str, presented: &PresentedChain, tlsa: &[TlsaRecord]) -> Option<(bool, bool)> {
     let scope = format!("_25._tcp.{host}");
     let records: Vec<&TlsaRecord> = tlsa
         .iter()
@@ -667,10 +675,8 @@ fn dane_match(host: &str, presented: &PresentedChain, tlsa: &[TlsaRecord]) -> Op
         };
         let digest = match record.matching {
             0 => selected.to_vec(),
-            1 => match Digest::new(selected, DigestType::SHA256) {
-                Ok(d) => d.as_ref().to_vec(),
-                Err(_) => return false,
-            },
+            1 => digest::digest(&digest::SHA256, selected).as_ref().to_vec(),
+            2 => digest::digest(&digest::SHA512, selected).as_ref().to_vec(),
             _ => return false,
         };
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -682,9 +688,7 @@ fn dane_match(host: &str, presented: &PresentedChain, tlsa: &[TlsaRecord]) -> Op
         hex.eq_ignore_ascii_case(&published)
     };
     let mut end_entity = false;
-    // Matching type 2 (SHA-512) cannot be computed with the hashes in the
-    // tree, so such a record is neither a match nor a mismatch.
-    for record in records.iter().filter(|r| r.matching < 2) {
+    for record in &records {
         let hit = match record.cert_usage {
             1 | 3 => {
                 end_entity = true;
@@ -694,12 +698,12 @@ fn dane_match(host: &str, presented: &PresentedChain, tlsa: &[TlsaRecord]) -> Op
             _ => false,
         };
         if hit {
-            return Some(true);
+            return Some((true, record.cert_usage == 3));
         }
     }
     // A trust anchor is often left out of the chain: no match is not a
     // mismatch unless an end-entity record was there to compare.
-    end_entity.then_some(false)
+    end_entity.then_some((false, false))
 }
 
 #[cfg(test)]
@@ -828,33 +832,60 @@ mod tests {
             ocsp_stapled: false,
             ocsp_response: None,
         };
-        let sha256 = |bytes: &[u8]| -> String {
-            Digest::new(bytes, DigestType::SHA256)
-                .unwrap()
-                .as_ref()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
+        let hex = |d: digest::Digest| -> String {
+            d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
         };
+        let sha256 = |bytes: &[u8]| hex(digest::digest(&digest::SHA256, bytes));
+        let sha512 = |bytes: &[u8]| hex(digest::digest(&digest::SHA512, bytes));
         let (_, parsed) = X509Certificate::from_der(&leaf).unwrap();
         let spki = sha256(parsed.public_key().raw);
         let full = sha256(&leaf);
 
         // DANE-EE over the key (3 1 1), the common form; case-insensitive.
         let good = [tlsa(3, 1, 1, &spki.to_uppercase())];
-        assert_eq!(dane_match("chain.test", &presented, &good), Some(true));
+        assert_eq!(
+            dane_match("chain.test", &presented, &good),
+            Some((true, true))
+        );
         // Over the whole certificate (3 0 1).
         let whole = [tlsa(3, 0, 1, &full)];
-        assert_eq!(dane_match("chain.test", &presented, &whole), Some(true));
+        assert_eq!(
+            dane_match("chain.test", &presented, &whole),
+            Some((true, true))
+        );
         // A record for another key: a mismatch senders act on.
         let stale = [tlsa(3, 1, 1, &"00".repeat(32))];
-        assert_eq!(dane_match("chain.test", &presented, &stale), Some(false));
+        assert_eq!(
+            dane_match("chain.test", &presented, &stale),
+            Some((false, false))
+        );
         // One good record among stale ones is enough (key rollover).
         let rollover = [tlsa(3, 1, 1, &"00".repeat(32)), tlsa(3, 1, 1, &spki)];
-        assert_eq!(dane_match("chain.test", &presented, &rollover), Some(true));
+        assert_eq!(
+            dane_match("chain.test", &presented, &rollover),
+            Some((true, true))
+        );
         // Only a trust-anchor record, anchor not presented: not known.
         let anchor = [tlsa(2, 1, 1, &"00".repeat(32))];
         assert_eq!(dane_match("chain.test", &presented, &anchor), None);
+        // SHA-512 (3 1 2): checked too (it was skipped as unknown).
+        let spki512 = sha512(parsed.public_key().raw);
+        let good512 = [tlsa(3, 1, 2, &spki512)];
+        assert_eq!(
+            dane_match("chain.test", &presented, &good512),
+            Some((true, true))
+        );
+        let stale512 = [tlsa(3, 1, 2, &"00".repeat(64))];
+        assert_eq!(
+            dane_match("chain.test", &presented, &stale512),
+            Some((false, false))
+        );
+        // PKIX-EE (1 1 1) matches, but is not DANE-EE.
+        let pkix = [tlsa(1, 1, 1, &spki)];
+        assert_eq!(
+            dane_match("chain.test", &presented, &pkix),
+            Some((true, false))
+        );
         // Records of another host do not apply.
         assert_eq!(dane_match("other.test", &presented, &good), None);
     }
