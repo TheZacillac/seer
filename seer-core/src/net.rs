@@ -1,9 +1,19 @@
-//! Shared SSRF protection helpers.
+//! Shared SSRF protection and connection helpers, used by every outbound
+//! leg of seer so user-supplied domains cannot be weaponized as an SSRF
+//! primitive:
 //!
-//! `validate_public_host` rejects any hostname/IP that resolves to a reserved,
-//! loopback, link-local, private, multicast, benchmarking, documentation, or
-//! cloud-metadata address range. Used by every outbound leg of seer to ensure
-//! user-supplied domains cannot be weaponized as an SSRF primitive.
+//! - [`is_reserved_ip`] — the reserved ranges: loopback, link-local,
+//!   private, multicast, benchmarking, documentation, cloud metadata and
+//!   the IPv6 transition forms of each.
+//! - [`resolve_public_host`] — a name's addresses, refused when any is
+//!   reserved (with a fallback resolver when the OS one fails);
+//!   [`validate_public_host`] is the same check without the addresses.
+//! - `validate_http_url` — the one URL policy: http/https, no credentials,
+//!   ports 80/443, the host's vetted addresses returned for pinning.
+//! - `client_builder` — every reqwest client starts here: redirects and
+//!   proxies off, the shared `HTTP_TLS` rustls config.
+//! - `ipv4_first` and `connect_any` — IPv4 before IPv6, then one address
+//!   after another until a connect succeeds.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
