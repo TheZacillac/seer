@@ -250,11 +250,9 @@ impl PropagationChecker {
                     let lookups = async {
                         // Held for the task's lifetime; caps concurrent lookups.
                         let _permit = sem.acquire().await.ok();
-                        // Uncached: a re-check must report what the vantage
-                        // says now, not its answer from the last check.
                         tokio::join!(
-                            resolver.resolve_uncached(&ns, RecordType::A, Some(&server_ip)),
-                            resolver.resolve_uncached(&ns, RecordType::AAAA, Some(&server_ip)),
+                            ask_vantage(&resolver, &ns, RecordType::A, &server_ip),
+                            ask_vantage(&resolver, &ns, RecordType::AAAA, &server_ip),
                         )
                     };
                     let ips = match tokio::time::timeout_at(deadline, lookups).await {
@@ -381,15 +379,40 @@ impl PropagationChecker {
     }
 }
 
+/// `ns`'s `record_type` records as the vantage `server` reports them: asked
+/// directly and once ([`DnsResolver::query_server`]), as the main phase
+/// asks, so nothing comes from a cache or is sent twice, and read as the
+/// main phase reads a reply ([`read_reply`]). `None` when it gave no
+/// definitive answer.
+async fn ask_vantage(
+    resolver: &DnsResolver,
+    ns: &str,
+    record_type: RecordType,
+    server: &str,
+) -> Option<Vec<crate::dns::DnsRecord>> {
+    let name = crate::dns::names::prepare_query(ns, record_type).ok()?;
+    match resolver
+        .query_server(&name, record_type, server)
+        .await
+        .ok()?
+    {
+        ServerReply::Response(response) => match read_reply(response, record_type) {
+            (records, _, None) => Some(records),
+            _ => None,
+        },
+        ServerReply::Silent(_) => None,
+    }
+}
+
 /// One vantage's addresses for a nameserver host, from its A and AAAA
 /// lookups: sorted and deduplicated, empty for a negative answer to both, and
 /// `None` — no data — when either lookup failed, since the addresses it
 /// would have added are unknown.
 fn vantage_addresses(
-    a: Result<Vec<crate::dns::DnsRecord>>,
-    aaaa: Result<Vec<crate::dns::DnsRecord>>,
+    a: Option<Vec<crate::dns::DnsRecord>>,
+    aaaa: Option<Vec<crate::dns::DnsRecord>>,
 ) -> Option<Vec<String>> {
-    let (a, aaaa) = (a.ok()?, aaaa.ok()?);
+    let (a, aaaa) = (a?, aaaa?);
     let mut ips: Vec<String> = a
         .iter()
         .chain(&aaaa)
@@ -712,13 +735,16 @@ mod tests {
             ttl: 300,
             data: RecordData::A { address: ip.into() },
         };
-        let failed = || Err(SeerError::DnsError("SERVFAIL".into()));
+        let failed = || None;
         assert_eq!(
-            vantage_addresses(Ok(vec![a("192.0.2.2"), a("192.0.2.1")]), Ok(vec![])),
+            vantage_addresses(Some(vec![a("192.0.2.2"), a("192.0.2.1")]), Some(vec![])),
             Some(vec!["192.0.2.1".to_string(), "192.0.2.2".to_string()])
         );
-        assert_eq!(vantage_addresses(Ok(vec![]), Ok(vec![])), Some(vec![]));
-        assert_eq!(vantage_addresses(Ok(vec![a("192.0.2.1")]), failed()), None);
+        assert_eq!(vantage_addresses(Some(vec![]), Some(vec![])), Some(vec![]));
+        assert_eq!(
+            vantage_addresses(Some(vec![a("192.0.2.1")]), failed()),
+            None
+        );
         assert_eq!(vantage_addresses(failed(), failed()), None);
     }
 
@@ -979,6 +1005,40 @@ mod tests {
         let details = result.nameserver_details.expect("NS details");
         assert!(details.per_vantage.is_empty(), "{:?}", details.per_vantage);
         assert!(details.inconsistencies.is_empty());
+    }
+
+    /// Regression (DNS-3, third review): enrichment asked each vantage
+    /// through hickory's resolver, which sends a lookup that ended in
+    /// SERVFAIL once more, against the rule that propagation sends each
+    /// query to each server once. The vantage is now asked directly.
+    #[tokio::test]
+    async fn ns_enrichment_asks_each_vantage_once() {
+        use crate::dns::test_support::{mock_dns_resolver, spawn_mock_dns_fn};
+        use hickory_resolver::proto::op::ResponseCode;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let a_queries = Arc::new(AtomicUsize::new(0));
+        let seen = a_queries.clone();
+        let port = spawn_mock_dns_fn(
+            move |name, qtype| match (name, qtype.to_string().as_str()) {
+                ("seer.test", "NS") => many_ns(1),
+                (_, "A") => {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    MockReply::Rcode(ResponseCode::ServFail)
+                }
+                _ => MockReply::NoData,
+            },
+        )
+        .await;
+        let timeout = Duration::from_millis(500);
+        let checker = PropagationChecker::new()
+            .with_servers(mock_servers(1))
+            .with_resolver(mock_dns_resolver(port).with_timeout(timeout), timeout);
+
+        let result = checker.check("seer.test", RecordType::NS).await.unwrap();
+        assert_eq!(a_queries.load(Ordering::SeqCst), 1);
+        let details = result.nameserver_details.expect("NS details");
+        assert!(details.per_vantage.is_empty(), "{:?}", details.per_vantage);
     }
 
     /// The most-reported hostnames win the enrichment slots, ties by name.

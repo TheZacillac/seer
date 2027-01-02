@@ -674,7 +674,8 @@ Note: DNS responses are not DNSSEC-validated
   reserved ranges before it is queried.
 - **Scripting.** `--format json` / `yaml` prints the result object (`name`,
   `record_type`, `server`, `answered_locally`, `status`, `flags`, `answers`,
-  `authority`, `wildcard`, `query_time_ms`), or an array of them for several
+  `authority`, `wildcard`, `query_time_ms`, and for `ANY` `failed_types`,
+  the types that got no reply), or an array of them for several
   types, and `--quiet --fields` picks values from it. When some of several
   types fail, the rest still print, each failure is reported on stderr, and
   the command exits `1`.

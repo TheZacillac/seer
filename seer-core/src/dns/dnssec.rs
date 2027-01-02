@@ -65,9 +65,9 @@ pub struct DnssecReport {
     pub issues: Vec<String>,
     /// Overall status: "signed", "unsigned", "partial", or "misconfigured".
     ///
-    /// "signed" needs one DS that authenticates a published DNSKEY — all a
-    /// validator needs (RFC 4035 §5.2), so a DS left over from a key
-    /// rollover (RFC 7583) is an issue, not a failure. "misconfigured" is a
+    /// "signed" needs one DS validators act on that authenticates a
+    /// published DNSKEY — all a validator needs (RFC 4035 §5.2), so a DS
+    /// left over from a key rollover (RFC 7583) is an issue, not a failure. "misconfigured" is a
     /// DS set validators would use in which no DS matches a DNSKEY, or such a
     /// DS at the parent with no (or an unobtainable) DNSKEY behind it, or a
     /// matching DS whose DNSKEY signature has expired or whose signatures the
@@ -86,7 +86,8 @@ pub struct DnssecReport {
     /// self-consistent DS+DNSKEY pair. Do not treat this as proof of
     /// authenticity.
     pub status: String,
-    /// Whether at least one DS record's digest matches a published DNSKEY
+    /// Whether at least one DS record validators act on (a supported
+    /// algorithm and digest type) has a digest matching a published DNSKEY
     /// (RFC 4509 digest consistency) — the link a validator follows — and
     /// neither an expired signature nor the upstream fails the zone. DS
     /// records that match nothing are listed in `issues`. This is NOT
@@ -116,12 +117,11 @@ pub struct DnssecReport {
 }
 
 impl DnssecReport {
-    /// Whether a DS record's digest matches a published key, whatever became
-    /// of the signatures (`chain_valid` also needs those to stand).
+    /// Whether a DS record validators act on has a digest matching a
+    /// published key, whatever became of the signatures (`chain_valid` also
+    /// needs those to stand).
     pub(crate) fn chain_digest_matches(&self) -> bool {
-        self.ds_records
-            .iter()
-            .any(|ds| ds.matched_key && ds.digest_verified)
+        self.ds_records.iter().any(ds_links)
     }
 }
 
@@ -222,17 +222,18 @@ pub struct DnskeyInfo {
 /// AUTHORITY section), so the walk rarely takes more than one step.
 const MAX_ZONE_WALK: usize = 8;
 
-/// The SOA walk's deadline, in per-query timeouts. A lookup that times out
-/// is sent once more by hickory (`resolver::RESOLVER_SENDS`: two sends, each
-/// under a full timeout — `opts.attempts = 1` is the one re-send), so an
-/// unanswered step takes two; this covers two such steps — or the whole
-/// walk when the upstream answers promptly. Without it a slow upstream held
+/// The SOA walk's deadline, in per-query timeouts. Each step is a transport
+/// query, which fails over to the next server under a deadline of
+/// `resolver::RESOLVER_SENDS` (two) timeouts, so an unanswered step takes
+/// two; this covers two such steps — or the whole walk when the upstream
+/// answers promptly. Without it a slow upstream held
 /// the caller for up to [`MAX_ZONE_WALK`] × 2 timeouts before the records
 /// were even asked for.
 const ZONE_WALK_BUDGET_TIMEOUTS: u32 = 2 * RESOLVER_SENDS;
 
 /// The whole check's deadline, in per-query timeouts: the walk, then the
-/// concurrent DS and DNSKEY reads (two: one lookup sent twice).
+/// concurrent DS and DNSKEY reads (two: the DS lookup may be sent twice,
+/// the DNSKEY transport query fail over once).
 const CHECK_BUDGET_TIMEOUTS: u32 = ZONE_WALK_BUDGET_TIMEOUTS + RESOLVER_SENDS;
 
 /// Where [`DnssecChecker::find_zone_apex`] landed.
@@ -248,13 +249,15 @@ enum ZoneApex {
 
 /// Checks DNSSEC configuration for a domain.
 pub struct DnssecChecker {
-    /// Plain (non-validating) resolver for the DS / DNSKEY reads. A single
-    /// resolver and a single DNSKEY query feed both the displayed key list
-    /// and the digest verification, so the two can never disagree.
+    /// Plain (non-validating) resolver for the DS read; a truncated DS
+    /// answer is asked again over TCP of its own servers (see
+    /// `FamilyResolver::lookup`).
     resolver: FamilyResolver,
     /// The upstream `resolver` was built from: Google DNS, or a loopback mock
-    /// in tests. The SOA walk asks these servers directly, and a truncated
-    /// DS/DNSKEY answer is asked again over their TCP.
+    /// in tests. The SOA walk, the DNSKEY read (one DO+CD transport query,
+    /// which repeats a truncated reply over TCP itself, and feeds both the
+    /// displayed key list and the digest verification) and the NSEC3 probes
+    /// ask these servers directly.
     config: ResolverConfig,
     /// Sends the SOA walk's queries and returns the responses as sent, so
     /// the walk sees a CNAME the name owns (see `find_zone_apex`).
@@ -994,10 +997,9 @@ fn derive_chain_status(ds_info: &[DsInfo], has_dnskey: bool) -> (bool, &'static 
     // §5.2): during a double-DS rollover (RFC 7583) the parent lists a DS
     // for a key the zone no longer (or does not yet) publish, and the zone
     // still validates. Unmatched DS records are reported as issues.
-    let chain_valid = has_dnskey
-        && ds_info
-            .iter()
-            .any(|ds| ds.matched_key && ds.digest_verified);
+    // Only a DS validators act on links (RFC 4035 §5.2): one they ignore
+    // leaves the zone unsigned in their eyes, however well its digest matches.
+    let chain_valid = has_dnskey && ds_info.iter().any(ds_links);
 
     let status = match (has_ds, has_dnskey) {
         (true, true) if chain_valid => "signed",
@@ -1025,6 +1027,12 @@ fn derive_chain_status(ds_info: &[DsInfo], has_dnskey: bool) -> (bool, &'static 
 fn ds_is_validatable(ds: &DsInfo) -> bool {
     matches!(ds.algorithm, 5 | 7 | 8 | 10 | 13 | 14 | 15 | 16)
         && matches!(ds.digest_type, 1 | 2 | 4)
+}
+
+/// Whether `ds` links the parent to a published key for a validator: one
+/// it acts on ([`ds_is_validatable`]) whose digest matches that key.
+fn ds_links(ds: &DsInfo) -> bool {
+    ds_is_validatable(ds) && ds.matched_key && ds.digest_verified
 }
 
 /// DNSSEC algorithms that must not (1, 3, 6) or should no longer (5, 7, 12)
@@ -1063,18 +1071,13 @@ fn deprecation_issues(ds_info: &[DsInfo], dnskey_info: &[DnskeyInfo]) -> Vec<Str
     issues
 }
 
-/// The weak signing choices in a zone, in a fixed order. Pure.
-///
 /// The signature the chain of trust rests on (see
 /// [`DnssecReport::signature`]). Pure.
 fn governing_signature(
     signatures: &[(u16, SignatureValidity)],
     ds: &[DsInfo],
 ) -> Option<SignatureValidity> {
-    let vouched_for = |tag: u16| {
-        ds.iter()
-            .any(|d| d.key_tag == tag && d.matched_key && d.digest_verified)
-    };
+    let vouched_for = |tag: u16| ds.iter().any(|d| d.key_tag == tag && ds_links(d));
     let latest = |windows: &mut dyn Iterator<Item = SignatureValidity>| {
         windows.max_by_key(|validity| validity.expiration)
     };
@@ -1087,6 +1090,8 @@ fn governing_signature(
     .or_else(|| latest(&mut signatures.iter().map(|(_, validity)| *validity)))
 }
 
+/// The weak signing choices in a zone, in a fixed order. Pure.
+///
 /// A signature is "expiring" with under a tenth of its validity window
 /// left. A fixed number of days would misread zones signed on the fly,
 /// whose signatures only ever live a day or two; every scheduled signer
@@ -1444,6 +1449,16 @@ mod tests {
             derive_chain_status(&unknown_digest, false),
             (false, "partial")
         );
+        // Regression (DNS-2, third review): a matching digest does not make
+        // such a DS count. DSA and ECC-GOST zones with a verified DS read
+        // "signed", though no validator validates them.
+        for algorithm in [3, 12] {
+            let matched = [ds(1, algorithm, 2, true, true)];
+            assert_eq!(derive_chain_status(&matched, true), (false, "partial"));
+        }
+        // Beside a broken DS validators do act on, the zone fails for them.
+        let mixed = [ds(1, 3, 2, true, true), ds(2, 13, 2, true, false)];
+        assert_eq!(derive_chain_status(&mixed, true), (false, "misconfigured"));
     }
 
     #[test]

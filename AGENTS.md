@@ -344,8 +344,9 @@ step). The tables:
   and a referral is `referral_zone()`, never `is_nodata()`.
 - **`resolve()` caches a custom nameserver's answers** (its resolver is
   memoized for a minute). Anything that watches a server over time or
-  probes its health (`follow`, `doctor`, propagation's per-vantage
-  nameserver lookups) calls `resolve_uncached`.
+  probes its health (`follow`, `doctor`) calls `resolve_uncached`;
+  propagation asks each vantage directly (`query_server`), so nothing is
+  cached there.
 - **Exit codes are a contract.** Check-style commands (status, avail,
   dnssec, compare, drift, takeover, blocklist, audit (and `audit --estate`), `subdomains --diff`, doctor, delegation, portfolio, `evidence --verify`, zone, report)
   exit 1 on failure; dig, headers and posture don't. All of it lives in

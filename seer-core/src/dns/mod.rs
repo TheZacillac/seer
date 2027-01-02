@@ -52,6 +52,7 @@ pub use follow::{
     DnsFollower, FollowConfig, FollowIteration, FollowProgressCallback, FollowResult,
     MAX_FOLLOW_INTERVAL_SECS, MAX_FOLLOW_ITERATIONS,
 };
+pub(crate) use names::{dns_name_key, in_zone};
 pub use nameserver::{NameserverProtocol, NameserverSpec};
 pub use propagation::{
     ConsensusValue, DnsServer, Inconsistency, NameserverDetails, NameserverIpInconsistency,
@@ -62,7 +63,6 @@ pub use query::{DnsQueryResult, DnsStatus, FailedType, WildcardProbe};
 pub(crate) use transport::is_local_no_route;
 // Crate-internal: the one wildcard-probe label generator, shared with
 // subdomain classification.
-pub(crate) use names::{dns_name_key, in_zone};
 pub(crate) use query::random_probe_label;
 pub(crate) use rdata::to_dns_record;
 pub use records::{DnsRecord, RecordData, RecordType, SvcParam};

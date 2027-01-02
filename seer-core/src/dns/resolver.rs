@@ -210,8 +210,8 @@ pub(crate) fn build_plain_resolver(config: ResolverConfig, timeout: Duration) ->
 /// `resolver`'s lookup of `name`, asked once more over TCP of the same
 /// servers (`config`, the upstream it was built from) when it ends with a
 /// truncated answer. Every hickory-resolver lookup that may draw a large
-/// answer goes through here: [`DnsResolver::resolve`] and the DNSSEC
-/// checker's DS/DNSKEY reads.
+/// answer goes through here: [`DnsResolver::resolve`], the DNSSEC
+/// checker's DS read and the delegation checker's NS reads.
 ///
 /// hickory-resolver 0.26.3–0.26.4 queries two servers in parallel. When the answer
 /// is too big for UDP, the first truncated reply switches the request to
@@ -229,25 +229,34 @@ pub(crate) async fn lookup_with_tcp_fallback(
     wire_type: HickoryRecordType,
 ) -> std::result::Result<Lookup, NetError> {
     match resolver.lookup(name, wire_type).await {
-        Err(NetError::Truncated) => {
-            debug!(name = %crate::dnsbl::redact(name), "truncated answer abandoned over UDP; asking over TCP");
-            // One query, unlike a standard lookup: sent to one server at a
-            // time and not again to a server that failed. Moving on to the
-            // next server is still allowed.
-            let once = |opts: &mut ResolverOpts| {
-                apply_standard_opts(opts, timeout);
-                opts.attempts = 0;
-                opts.num_concurrent_reqs = 1;
-            };
-            match build_resolver_with(tcp_only(config), once) {
-                Ok(tcp) => tcp.lookup(name, wire_type).await,
-                Err(e) => {
-                    debug!(error = %e, "cannot build the TCP resolver");
-                    Err(NetError::Truncated)
-                }
-            }
-        }
+        Err(NetError::Truncated) => tcp_follow_up(config, timeout, name, wire_type).await,
         other => other,
+    }
+}
+
+/// The TCP half of [`lookup_with_tcp_fallback`]: `name` asked over TCP of
+/// `config`'s servers, after a lookup ended truncated.
+async fn tcp_follow_up(
+    config: &ResolverConfig,
+    timeout: Duration,
+    name: &str,
+    wire_type: HickoryRecordType,
+) -> std::result::Result<Lookup, NetError> {
+    debug!(name = %crate::dnsbl::redact(name), "truncated answer abandoned over UDP; asking over TCP");
+    // One query, unlike a standard lookup: sent to one server at a
+    // time and not again to a server that failed. Moving on to the
+    // next server is still allowed.
+    let once = |opts: &mut ResolverOpts| {
+        apply_standard_opts(opts, timeout);
+        opts.attempts = 0;
+        opts.num_concurrent_reqs = 1;
+    };
+    match build_resolver_with(tcp_only(config), once) {
+        Ok(tcp) => tcp.lookup(name, wire_type).await,
+        Err(e) => {
+            debug!(error = %e, "cannot build the TCP resolver");
+            Err(NetError::Truncated)
+        }
     }
 }
 
@@ -362,21 +371,22 @@ impl FamilyResolver {
         start + self.timeout * RESOLVER_SENDS
     }
 
-    /// `name`'s `wire_type` records (see [`lookup_with_tcp_fallback`]).
+    /// `name`'s `wire_type` records (see [`lookup_with_tcp_fallback`]). A
+    /// truncated answer means the IPv4 servers answered, so its TCP
+    /// follow-up's result stands, whatever it is: the IPv6 servers are
+    /// asked only when the first (UDP) lookup could not reach them.
     pub(crate) async fn lookup(
         &self,
         name: &str,
         wire_type: HickoryRecordType,
     ) -> std::result::Result<Lookup, NetError> {
         let start = tokio::time::Instant::now();
-        let first = lookup_with_tcp_fallback(
-            &self.primary,
-            &self.primary_config,
-            self.timeout,
-            name,
-            wire_type,
-        )
-        .await;
+        let first = match self.primary.lookup(name, wire_type).await {
+            Err(NetError::Truncated) => {
+                return tcp_follow_up(&self.primary_config, self.timeout, name, wire_type).await
+            }
+            other => other,
+        };
         let Err(e) = &first else { return first };
         let Some((ipv6, config)) = self.fallback(e).await else {
             return first;
@@ -1165,8 +1175,7 @@ impl DnsResolver {
     /// A custom nameserver's resolver is reused for up to a minute, so a
     /// repeated name may be answered from its cache, as the default
     /// upstream's always may. Callers that must observe the server afresh
-    /// each time (`follow`, `doctor`, propagation) use the crate's
-    /// `resolve_uncached`.
+    /// each time (`follow`, `doctor`) use the crate's `resolve_uncached`.
     #[instrument(skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
     pub async fn resolve(
         &self,
@@ -1180,8 +1189,8 @@ impl DnsResolver {
 
     /// [`resolve`](Self::resolve) through a resolver built for this call
     /// alone (custom nameserver or default upstream), so nothing is served from an earlier
-    /// answer: for callers that watch a server over time (`follow`,
-    /// propagation) or probe its health (`doctor`), where a cached answer
+    /// answer: for callers that watch a server over time (`follow`) or
+    /// probe its health (`doctor`), where a cached answer
     /// would hide a change or a dead server.
     pub(crate) async fn resolve_uncached(
         &self,
@@ -1221,8 +1230,8 @@ impl DnsResolver {
             .await
     }
 
-    /// [`resolve`](Self::resolve), with a fresh custom-nameserver resolver
-    /// when `fresh`.
+    /// [`resolve`](Self::resolve), through a resolver built for this call
+    /// (custom nameserver or default upstream) when `fresh`.
     async fn resolve_on(
         &self,
         domain: &str,
@@ -2821,6 +2830,38 @@ mod tests {
         assert!(started.elapsed() < timeout, "{:?}", started.elapsed());
         assert!(err.to_string().contains("Server Failure"), "{err}");
         assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Regression (DNS-1, third review): a truncated answer's TCP follow-up
+    /// that was refused read as "IPv4 servers unreachable", so the IPv6
+    /// servers were asked after the IPv4 ones had answered, and on a network
+    /// that drops IPv6 the lookup waited two timeouts for the same error.
+    #[tokio::test]
+    async fn a_refused_tcp_follow_up_is_not_sent_on_to_the_ipv6_servers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let truncating =
+            crate::dns::test_support::spawn_mock_dns_closing_tcp(|_, _| MockReply::Truncated).await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = asked.clone();
+        let black_hole = spawn_mock_dns_fn(move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            MockReply::NoReply
+        })
+        .await;
+        let timeout = Duration::from_secs(1);
+        let resolver = DnsResolver::new()
+            .with_timeout(timeout)
+            .with_default_upstreams(
+                single_server_config(Ipv4Addr::LOCALHOST.into(), truncating, true),
+                single_server_config(Ipv4Addr::LOCALHOST.into(), black_hole, false),
+            );
+        let started = Instant::now();
+        let err = resolver
+            .resolve("big.seer.test", RecordType::TXT, None)
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < timeout, "{:?} {err}", started.elapsed());
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "{err}");
     }
 
     /// The IPv6 servers still answer when the IPv4 ones cannot be used at

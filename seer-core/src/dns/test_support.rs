@@ -441,6 +441,24 @@ where
 }
 
 /// A UDP socket and a TCP listener bound to one free loopback port.
+/// Like [`spawn_mock_dns_fn`], but the same port also accepts TCP and
+/// closes every connection at once: a server whose TCP/53 is refused (a
+/// refused port would do, but Windows reports that as a timeout after
+/// about 2 s). Returns the shared port.
+pub(crate) async fn spawn_mock_dns_closing_tcp<F>(handler: F) -> u16
+where
+    F: FnMut(&str, HickoryRecordType) -> MockReply + Send + 'static,
+{
+    let (socket, listener) = bind_shared_port().await;
+    let port = serve_udp(socket, ignoring_cd(handler));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    port
+}
+
 async fn bind_shared_port() -> (UdpSocket, TcpListener) {
     // One protocol picks an ephemeral port, the other binds the same number.
     // Alternate which one picks: Windows reserves blocks of ports per protocol
