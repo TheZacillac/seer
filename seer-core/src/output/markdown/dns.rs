@@ -92,6 +92,9 @@ impl MarkdownFormatter {
                 MdCode(removed.trim_end_matches('.'))
             ));
         }
+        if let Some(note) = follow_failed_types(&iteration.failed_types) {
+            output.push(format!("- {note}"));
+        }
 
         output.join("\n")
     }
@@ -396,6 +399,7 @@ mod tests {
             added: vec!["5.6.7.8".to_string()],
             removed: vec!["1.2.3.4".to_string(), "evil`|x".to_string()],
             error: None,
+            failed_types: vec![],
         };
         let out = MarkdownFormatter::new().format_follow_iteration(&iteration);
         assert!(out.contains("(**CHANGED**) `5.6.7.8`"), "got:\n{out}");

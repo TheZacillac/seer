@@ -105,6 +105,9 @@ impl HumanFormatter {
             let value = sanitize_line(removed.trim_end_matches('.'));
             output.push(format!("  {} {}", self.error("-"), self.error(&value)));
         }
+        if let Some(note) = follow_failed_types(&iteration.failed_types) {
+            output.push(format!("  {}", self.warning(&note)));
+        }
 
         output.join("\n")
     }
@@ -349,6 +352,7 @@ mod tests {
             added: vec![EVIL_TXT.to_string()],
             removed: vec![format!("old{EVIL_TXT}")],
             error: None,
+            failed_types: vec![],
         }
     }
 

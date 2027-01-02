@@ -1,0 +1,8 @@
+---
+source: seer-core/tests/format_snapshots.rs
+assertion_line: 1424
+expression: human ().format_follow_iteration (& fixture_follow_any_iteration())
+---
+[[1;96m12:00:30 UTC[0m] Iteration 2/3: 1 record(s) ([1;92munchanged[0m)
+  [97m192.0.2.2[0m
+  [1;93mno answer for TXT this round (not counted as a change)[0m

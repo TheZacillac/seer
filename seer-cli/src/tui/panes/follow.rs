@@ -131,6 +131,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         });
         let outcome = s.handle_key(key(KeyCode::Enter), Some("x.com"), Some((5, 10)));
         assert!(matches!(outcome, Some(PaneOutcome::Toast { .. })));
@@ -180,6 +181,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
         let it2 = seer_core::dns::FollowIteration {
             iteration: 2,
@@ -190,6 +192,7 @@ mod tests {
             added: vec!["1.2.3.4".into()],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
         s.push(it1);
         s.push(it2);

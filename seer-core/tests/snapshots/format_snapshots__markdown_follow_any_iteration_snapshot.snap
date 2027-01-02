@@ -1,0 +1,7 @@
+---
+source: seer-core/tests/format_snapshots.rs
+assertion_line: 1424
+expression: markdown ().format_follow_iteration (& fixture_follow_any_iteration())
+---
+[12:00:30 UTC] Iteration 2/3: 1 record(s) (unchanged) `192.0.2.2`
+- no answer for TXT this round (not counted as a change)

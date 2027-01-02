@@ -2120,6 +2120,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
         app.update(Msg::FollowStep {
             gen: 5,
@@ -2145,6 +2146,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
         app.update(Msg::FollowStep {
             gen: 7,
@@ -2169,6 +2171,7 @@ mod tests {
             added: vec![],
             removed: vec![],
             error: None,
+            failed_types: vec![],
         };
 
         let mut app = idle_app();

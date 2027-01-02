@@ -440,6 +440,18 @@ pub(crate) fn dns_delegation_differs(ns: &crate::DnsNameservers) -> bool {
 }
 
 /// Formats a [`SignedDuration`] as a compact duration (`Ns` / `Nm Ns` / `Nh Nm`).
+/// The note under a follow round whose `ANY` query got no answer for some
+/// types: their records are missing, and that is not a change.
+fn follow_failed_types(types: &[crate::dns::RecordType]) -> Option<String> {
+    let names: Vec<String> = types.iter().map(ToString::to_string).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "no answer for {} this round (not counted as a change)",
+            names.join(", ")
+        )
+    })
+}
+
 fn format_duration(duration: SignedDuration) -> String {
     let total_secs = duration.as_secs();
     if total_secs < 60 {

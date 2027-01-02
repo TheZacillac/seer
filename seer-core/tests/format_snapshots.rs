@@ -1350,6 +1350,18 @@ fn fixture_follow_iteration() -> FollowIteration {
         added: vec!["192.0.2.2".into()],
         removed: vec!["192.0.2.1".into()],
         error: None,
+        failed_types: vec![],
+    }
+}
+
+/// An ANY round in which TXT got no answer: no change, and a note says so.
+fn fixture_follow_any_iteration() -> FollowIteration {
+    FollowIteration {
+        changed: false,
+        added: Vec::new(),
+        removed: Vec::new(),
+        failed_types: vec![RecordType::TXT],
+        ..fixture_follow_iteration()
     }
 }
 
@@ -1427,6 +1439,10 @@ snapshot_tests! {
     human_follow_iteration_snapshot => human.format_follow_iteration(fixture_follow_iteration());
     markdown_follow_iteration_snapshot =>
         markdown.format_follow_iteration(fixture_follow_iteration());
+    human_follow_any_iteration_snapshot =>
+        human.format_follow_iteration(fixture_follow_any_iteration());
+    markdown_follow_any_iteration_snapshot =>
+        markdown.format_follow_iteration(fixture_follow_any_iteration());
     human_follow_snapshot => human.format_follow(fixture_follow());
     markdown_follow_snapshot => markdown.format_follow(fixture_follow());
     human_propagation_snapshot => human.format_propagation(fixture_propagation());

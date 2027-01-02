@@ -16,7 +16,8 @@
 //!   every record as removed and then re-added; so it is never a change and
 //!   never becomes the baseline, and a type's first success has nothing to
 //!   differ from. For ANY, a type whose sub-query failed is left out of that
-//!   round's records (and logged); the round fails only when every type did.
+//!   round's records and named in its `failed_types`; the round fails only
+//!   when every type did.
 //! - **Membership is decided on `RecordData::comparison_key`** (domain-name
 //!   fields case-folded, case-sensitive data verbatim); `added` / `removed`
 //!   carry the values as the server sent them.
@@ -147,6 +148,12 @@ impl FollowConfig {
                 "interval must be at most {MAX_FOLLOW_INTERVAL_SECS} seconds"
             )));
         }
+        // The floor `new` applies: back-to-back rounds are a query flood.
+        if self.iterations > 1 && self.interval_secs == 0 {
+            return Err(SeerError::InvalidInput(
+                "interval must be at least 1 second when more than one iteration runs".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -170,6 +177,12 @@ pub struct FollowIteration {
     pub removed: Vec<String>,
     /// Error message if the check failed
     pub error: Option<String>,
+    /// Types an `ANY` follow got no answer for in this round, on a round
+    /// that otherwise succeeded: their records are missing from `records`
+    /// and are not counted as removed. Empty when every type answered (and
+    /// on a failed round, which has `error`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_types: Vec<RecordType>,
 }
 
 impl FollowIteration {
@@ -335,6 +348,8 @@ impl DnsFollower {
                 total_changes += 1;
             }
 
+            // A failed round has `error`; `failed` then lists every type.
+            let failed_types = if error.is_none() { failed } else { Vec::new() };
             let iteration = FollowIteration {
                 iteration: iteration_num,
                 total_iterations: config.iterations,
@@ -344,6 +359,7 @@ impl DnsFollower {
                 added,
                 removed,
                 error,
+                failed_types,
             };
 
             // Call progress callback
@@ -558,6 +574,13 @@ mod tests {
                 interval_secs: MAX_FOLLOW_INTERVAL_SECS + 1,
                 changes_only: false,
             },
+            // Regression (DNS-5, third review): the one-second floor `new`
+            // applies was not re-checked, so this ran back to back.
+            FollowConfig {
+                iterations: 10,
+                interval_secs: 0,
+                changes_only: false,
+            },
         ] {
             let err = follower
                 .follow("example.com", RecordType::A, None, config, None, None)
@@ -604,7 +627,7 @@ mod tests {
 
         let config = FollowConfig {
             iterations: 3,
-            interval_secs: 0,
+            interval_secs: 1,
             changes_only: false,
         };
         let result = DnsFollower::with_resolver(mock_dns_resolver(port))
@@ -677,7 +700,7 @@ mod tests {
         };
         let config = FollowConfig {
             iterations: 3,
-            interval_secs: 0,
+            interval_secs: 1,
             changes_only: false,
         };
         let result = DnsFollower::with_resolver(mock_dns_resolver(port))
@@ -695,6 +718,15 @@ mod tests {
         assert!(result.iterations.iter().all(FollowIteration::success));
         assert_eq!(result.iterations[1].records.len(), 1, "TXT is left out");
         assert!(!result.iterations[1].changed);
+        // Regression (DNS-4, third review): the round said nothing of the
+        // type it could not read; its records simply looked gone.
+        assert!(
+            result.iterations[1].failed_types.contains(&RecordType::TXT),
+            "{:?}",
+            result.iterations[1].failed_types
+        );
+        assert!(result.iterations[1].removed.is_empty());
+        assert!(!result.iterations[0].failed_types.contains(&RecordType::TXT));
         assert_eq!(result.iterations[2].added, ["192.0.2.7"]);
         assert_eq!(result.iterations[2].removed, ["192.0.2.6"]);
         assert_eq!(result.total_changes, 1);
@@ -803,12 +835,9 @@ mod tests {
         // sees .2 again (steady state).
         let port = spawn_mock_dns_sequence(vec![vec![a(1)], vec![a(2)], vec![a(2)]]).await;
 
-        // Built literally rather than via FollowConfig::new: the constructor
-        // floors multi-iteration intervals to 1s (anti-flood), but against a
-        // loopback fixture a 0s interval is harmless and keeps the test fast.
         let config = FollowConfig {
             iterations: 3,
-            interval_secs: 0,
+            interval_secs: 1,
             changes_only: false,
         };
 
