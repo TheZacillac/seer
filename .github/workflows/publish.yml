@@ -29,6 +29,8 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Two verification builds and up to ten minutes of index polling.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -72,11 +74,19 @@ jobs:
         id: crates-io
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
+      # Skipped only when this version is already on the index (a re-run);
+      # any other failure stops the job here, with its own error, rather
+      # than surfacing ten minutes later as an index timeout.
       - name: Publish seer-core
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
-        run: cargo publish -p seer-core
-        continue-on-error: true  # Skip if already published
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if curl -sf "https://index.crates.io/se/er/seer-core" | grep -q "\"vers\":\"${VERSION}\""; then
+            echo "seer-core ${VERSION} is already published; skipping"
+          else
+            cargo publish -p seer-core
+          fi
 
       # Replace the fixed 60s sleep with an explicit poll against the sparse
       # index for our exact version. Up to ~10 min, then fail loudly.

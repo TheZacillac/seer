@@ -212,7 +212,7 @@ pub const SECTIONS: &[Section] = &[
         commands: &[
             cmd(
                 "watch",
-                "[add|remove <domain>... | list]",
+                "[add|remove <domain>... | list | [--audit] [--certs]]",
                 "Check watchlist / add / remove / list",
             ),
             cmd("history", "[<domain> | --clear]", "View lookup history"),
@@ -446,12 +446,30 @@ pub fn takes_domain(command: &ReplCommand) -> bool {
     command.usage.contains("<domain") || command.usage.contains("<name>")
 }
 
-/// Whether `command` cannot run without a domain first: a bare `ssl` then
+/// Whether `command` needs a domain and nothing else: a bare `ssl` then
 /// means `ssl <the last domain>`. Optional ones (`history`, `watch`) are
-/// not; dig's `[@server]` may come before its name.
+/// not, nor are `compare` and `diff`, which need more than the domain;
+/// dig's `[@server]` may come before its name.
 pub fn needs_domain(command: &ReplCommand) -> bool {
     let mut words = command.usage.split(' ').skip_while(|w| w.starts_with("[@"));
-    takes_domain(command) && words.next().is_some_and(|w| w.starts_with('<'))
+    takes_domain(command)
+        && words.next().is_some_and(|w| w.starts_with('<'))
+        && required_args(command.usage) == 1
+}
+
+/// How many `<arg>`s in a usage string sit outside every `[...]`.
+fn required_args(usage: &str) -> usize {
+    let mut depth = 0usize;
+    let mut required = 0;
+    for c in usage.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '<' if depth == 0 => required += 1,
+            _ => {}
+        }
+    }
+    required
 }
 
 /// The command or alias nearest to an unknown `word` (lowercased), for a
@@ -586,7 +604,11 @@ mod tests {
         for name in ["ssl", "audit", "dig", "abuse", "drift", "follow", "reverse"] {
             assert!(find(name).is_some_and(needs_domain), "{name}");
         }
-        for name in ["history", "watch", "doctor", "tld", "sweep"] {
+        // `compare` and `diff` need more than one argument: a lone one must
+        // not promise a run on the last domain that then fails.
+        for name in [
+            "history", "watch", "doctor", "tld", "sweep", "compare", "diff",
+        ] {
             assert!(!find(name).is_some_and(needs_domain), "{name}");
         }
     }

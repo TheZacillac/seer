@@ -75,7 +75,8 @@ pub fn parse(raw: &str) -> CmdOutcome {
             let what = parts.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
             let val = parts.get(2).map(|s| s.to_lowercase()).unwrap_or_default();
             if what == "output" || what == "format" {
-                if matches!(val.as_str(), "human" | "json" | "yaml" | "markdown") {
+                // The CLI's and REPL's grammar, aliases (`md`, `yml`) included.
+                if val.parse::<seer_core::output::OutputFormat>().is_ok() {
                     return CmdOutcome::SetFormat(val);
                 }
                 return CmdOutcome::BadFormat;
@@ -277,6 +278,8 @@ mod tests {
             parse("set format yaml"),
             CmdOutcome::SetFormat("yaml".into())
         );
+        assert_eq!(parse("set output md"), CmdOutcome::SetFormat("md".into()));
+        assert_eq!(parse("set output yml"), CmdOutcome::SetFormat("yml".into()));
         assert_eq!(parse("set output bogus"), CmdOutcome::BadFormat);
     }
 

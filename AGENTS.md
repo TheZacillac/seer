@@ -92,7 +92,7 @@ in `seer-core`. The other four parse input, call core and present results.
   (16 or more printable ASCII characters); a `StartupError` stops the server before it
   binds.
 - `routes/` — `routes()` is the **one** route table (path, tier, cost
-  class, deadline, handler): eleven public rows and sixteen keyed ones;
+  class, deadline, handler): eleven public rows and twenty keyed ones;
   handlers are edge checks → one core call handed to `Call::respond`.
 - `app.rs` — builds the router: the gate (tier, then rate limit, both
   read from the table), panic capture, `nosniff`, CORS, request log.
@@ -153,6 +153,8 @@ CI also runs clippy with `--features otel`, the rustdoc gate with
 `--no-default-features`, tests on Linux/macOS/Windows, an MSRV
 `cargo check --locked` (Rust 1.95, set by rustyline 19's `cfg_select!`) and
 informational coverage. Python test failures block merges like Rust ones.
+CI's Rust is pinned (`toolchain: "1.101.0"` in `ci.yml`, all jobs but
+MSRV): run the commands above with that toolchain, and bump it by hand.
 `ci-runner-retry.yml` re-runs a CI run (twice at most) only when every
 non-passing job never got a hosted runner; a real failure stays red.
 
@@ -401,7 +403,7 @@ step). The tables:
   `Call::ct_deadline` (two-thirds of `request_timeout_secs` from the
   request's arrival, slot wait included) through `enumerate_by`: crt.sh
   runs to that end, and Cert Spotter is asked alongside once a third of
-  it has gone, its answer used only if crt.sh has none. `/confusables` can
+  it has gone (two-thirds without a key), its answer used only if crt.sh has none. `/confusables` can
   still hit the deadline when registries are slow (one lookup per
   candidate); that is a 504 with every slot returned, not a bug.
 - **seer-server mirrors seer-api's paths and JSON, not its edge:**

@@ -52,7 +52,7 @@ pub async fn send_from(
         request = request.header(*name, *value);
     }
     let mut request = request.body(Body::empty()).unwrap();
-    // What `into_make_service_with_connect_info` adds for a real socket.
+    // What `run`'s service adds for a real socket.
     let peer: std::net::IpAddr = peer.parse().unwrap();
     request
         .extensions_mut()

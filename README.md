@@ -878,9 +878,10 @@ except seer.WhoisServerNotFoundError:
 ```python
 status = seer.status("example.com")
 if cert := status.get("certificate"):
-    print(f"SSL Valid: {cert['is_valid']}")
-    print(f"Expires:   {cert['valid_until']}")
-    print(f"Days left: {cert['days_until_expiry']}")
+    print(f"In date:      {cert['is_valid']}")  # the dates only, not trust
+    print(f"Name matches: {cert['hostname_verified']}")
+    print(f"Expires:      {cert['valid_until']}")
+    print(f"Days left:    {cert['days_until_expiry']}")
 ```
 
 </details>
@@ -1043,7 +1044,8 @@ seconds from the moment it starts. The others use
 `request_timeout_secs`. The two that read Certificate Transparency logs
 (subdomains, takeover) give the logs two-thirds of it, counted from the
 request's arrival. crt.sh may use all of that; once a third of it has gone
-without an answer, Cert Spotter is asked alongside, and its answer is used
+without an answer (two-thirds without `SEER_CERTSPOTTER_API_KEY`, to spare the
+small keyless quota), Cert Spotter is asked alongside, and its answer is used
 only when crt.sh has none in time. So a slow crt.sh no longer turns into a
 504, and a late crt.sh answer is still used. Raise `request_timeout_secs` (up to 120) to give both
 more time. A very large zone may still not finish; that is a 504, and
@@ -1056,7 +1058,11 @@ a range broader than a `/8` (IPv4) or a `/16` (IPv6) is refused.
 
 `SEER_API_KEY` must be at least 16 characters (`openssl rand -hex 32`
 makes a good one) of printable ASCII; any other key stops the server. A client that presents
-ten wrong keys in a minute gets a 429 until the minute ends. A connection
+ten wrong keys in a minute gets a 429 until the minute ends. Behind a
+reverse proxy that is not in `trusted_proxies`, every request comes from
+the proxy, so ten wrong keys from anyone lock the key out for everyone
+for that minute; the server warns at startup when `trusted_proxies` is
+empty. A connection
 that does not send a complete request within `header_timeout_secs` is
 closed, and so is one that leaves a response unread for
 `write_timeout_secs`. A request head over 32 KiB gets a 431. At most `max_connections` are open at once, and

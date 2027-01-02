@@ -208,12 +208,13 @@ pub const DIFF: &[OptSpec] = &[opt(
     },
 )];
 /// Off by default; `all` adds every opt-in check (`--with all`), active
-/// probes included: see `seer audit --list-checks`.
+/// probes included: see `seer audit --list-checks`. Its label carries the
+/// CLI's caution about those probes.
 pub const AUDIT: &[OptSpec] = &[opt(
     OptId::AuditOptIns,
     "Opt-in checks",
     OptKind::Choice {
-        labels: &["off", "all"],
+        labels: &["off", "all (only domains you may test)"],
         default: 0,
     },
 )];

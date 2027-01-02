@@ -90,6 +90,28 @@ def test_bulk_availability_rejects_over_limit_concurrency() -> None:
         )
 
 
+def test_subdomains_validates_concurrency_without_resolve() -> None:
+    # REST rejects concurrency=0 whatever `resolve` says; MCP ran it (API-11).
+    with pytest.raises(ValueError):
+        asyncio.run(
+            execute_tool("seer_subdomains", {"domain": "example.com", "concurrency": 0})
+        )
+
+
+def test_audit_passes_with_through(monkeypatch) -> None:
+    # `with` reaches the binding as with_checks; over-long lists are refused.
+    seen = {}
+    monkeypatch.setattr(seer, "audit", lambda *a: seen.setdefault("args", a), raising=False)
+    asyncio.run(
+        execute_tool("seer_audit", {"domain": "example.com", "with": ["tls.ct-issuers"]})
+    )
+    assert seen["args"] == ("example.com", [], [], True, None, ["tls.ct-issuers"])
+    with pytest.raises(ValueError, match="too long"):
+        asyncio.run(
+            execute_tool("seer_audit", {"domain": "example.com", "with": ["x"] * 65})
+        )
+
+
 def test_bulk_availability_mirrors_rest_rate_limit() -> None:
     # REST throttles POST /availability/bulk at 10/minute; the MCP per-tool
     # table must match so neither surface can outrun the other.

@@ -1,7 +1,9 @@
 //! Progress bar management for bulk operations with tracing integration.
 //!
 //! This module provides a way to integrate indicatif progress bars with tracing
-//! so that log output doesn't interfere with progress bar display.
+//! so that log output doesn't interfere with progress bar display, and a
+//! way to hold log lines back while the TUI owns the screen
+//! ([`hold_log_lines`]).
 
 use indicatif::ProgressBar;
 use std::io::Write;
@@ -57,10 +59,53 @@ fn bar_println_or<W: Write>(pb: &ProgressBar, line: &str, fallback: &mut W) -> s
     }
 }
 
-/// Writes one complete line of tracing output: through the active bulk
-/// progress bar when there is one (so the bar redraws cleanly below it),
-/// otherwise directly to stderr.
+/// Log lines held while the TUI owns the screen (`None`: not holding).
+static HELD_LINES: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// At most this many held lines are kept; a debug-level session could
+/// otherwise grow the queue without bound.
+const MAX_HELD_LINES: usize = 1000;
+
+/// From now on, keep tracing output in memory instead of writing it to
+/// stderr, where it would land on top of the TUI's frame.
+pub fn hold_log_lines() {
+    if let Ok(mut held) = HELD_LINES.lock() {
+        held.get_or_insert_with(Vec::new);
+    }
+}
+
+/// Stops holding (see [`hold_log_lines`]) and returns the lines held,
+/// oldest first, with a last line saying so when some did not fit.
+pub fn release_log_lines() -> Vec<String> {
+    HELD_LINES
+        .lock()
+        .ok()
+        .and_then(|mut held| held.take())
+        .unwrap_or_default()
+}
+
+/// Keeps `line` when holding; gives it back when not.
+fn hold(line: &str) -> Option<&str> {
+    let Ok(mut guard) = HELD_LINES.lock() else {
+        return Some(line);
+    };
+    let Some(held) = guard.as_mut() else {
+        return Some(line);
+    };
+    match held.len() {
+        n if n < MAX_HELD_LINES => held.push(line.to_string()),
+        MAX_HELD_LINES => held.push("(later log lines dropped)".to_string()),
+        _ => {}
+    }
+    None
+}
+
+/// Writes one complete line of tracing output: held while the TUI runs,
+/// through the active bulk progress bar when there is one (so the bar
+/// redraws cleanly below it), otherwise directly to stderr.
 fn write_line(line: &str) -> std::io::Result<()> {
+    let Some(line) = hold(line) else {
+        return Ok(());
+    };
     match get_bulk_progress_bar() {
         Some(pb) => bar_println(&pb, line),
         None => {
@@ -151,6 +196,16 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ProgressWriterFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_lines_wait_for_the_release() {
+        hold_log_lines();
+        write_line("WARN store unreadable").expect("held");
+        assert_eq!(release_log_lines(), ["WARN store unreadable"]);
+        // No longer holding: the next line goes out, not into the queue.
+        assert_eq!(hold("ERROR after"), Some("ERROR after"));
+        assert!(release_log_lines().is_empty());
+    }
 
     #[test]
     fn hidden_bar_falls_back_to_the_stderr_sink() {

@@ -1127,7 +1127,9 @@ mod tests {
         assert_eq!(reply.status, StatusCode::OK);
         // Two-thirds of 900 ms is 600; 300 of them went to the wait.
         let left = reply.json["left_ms"].as_u64().unwrap();
-        assert!(left <= 300, "{left} ms left");
+        // And not the whole window, nor none of it (a lower bound: a
+        // budget that ended at once passed the old check too).
+        assert!((100..=300).contains(&left), "{left} ms left");
     }
 
     #[tokio::test]

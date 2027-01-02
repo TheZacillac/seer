@@ -23,6 +23,19 @@ pub(crate) struct Source {
     pub fetch: Fetch,
     /// API key sent as `Authorization: Bearer` on every request, if any.
     pub bearer: Option<String>,
+    /// Whether the source meters keyless callers by a small hourly quota
+    /// (Cert Spotter). Keyless, such a source is asked as late as a race
+    /// allows, and its 429 ends it at once: a retry would only spend more
+    /// of the quota a later outage of the primary needs.
+    pub metered: bool,
+}
+
+impl Source {
+    /// Whether a 429 from this source is worth retrying: always for crt.sh
+    /// (a transient throttle), never for a metered source with no key.
+    pub(crate) fn retries_rate_limit(&self) -> bool {
+        !self.metered || self.bearer.is_some()
+    }
 }
 
 /// How a [`Source`] is fetched: one request, or cursor-paginated.
@@ -64,6 +77,7 @@ pub(crate) fn default_sources(certspotter_key: Option<&str>) -> Vec<Source> {
                 parse: parse_crtsh,
             },
             bearer: None,
+            metered: false,
         },
         Source {
             name: "certspotter (Certificate Transparency)",
@@ -74,6 +88,7 @@ pub(crate) fn default_sources(certspotter_key: Option<&str>) -> Vec<Source> {
                 max_pages: CERTSPOTTER_MAX_PAGES,
             }),
             bearer: certspotter_key.map(str::to_string),
+            metered: true,
         },
     ]
 }

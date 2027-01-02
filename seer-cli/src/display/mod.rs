@@ -6,6 +6,7 @@ mod progress;
 mod spinner;
 
 pub use progress::{
-    bar_println, clear_bulk_progress_bar, set_bulk_progress_bar, ProgressWriterFactory,
+    bar_println, clear_bulk_progress_bar, hold_log_lines, release_log_lines, set_bulk_progress_bar,
+    ProgressWriterFactory,
 };
 pub use spinner::Spinner;

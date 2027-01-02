@@ -19,17 +19,22 @@ async def check_status(request: Request, domain: Domain):
     """
     Check the status of a domain.
 
-    Returns HTTP status, site title, SSL certificate info, and domain expiration.
+    HTTPS after redirects (``final_url``) and plain HTTP side by side, the
+    certificate, CAA and the registration expiry, and DNS.
 
     Args:
         domain: Domain name to check
 
     Returns:
         Status information including:
-        - HTTP status code and text
-        - Site title (from HTML)
-        - SSL certificate details (issuer, validity, days until expiry)
+        - HTTPS status code, text and site title, and the ``final_url``
+          reached after redirects
+        - ``plain_http``: what plain HTTP answered
+        - SSL certificate details (issuer, validity, days until expiry) and
+          the ``caa`` policy
         - Domain registration expiration (days until expiry, registrar)
+        - ``dns_resolution``: the addresses and nameservers, or None when
+          the DNS check failed
     """
     # The domain is the HTTPS connect target: a reserved one is a 400.
     return await as_http(

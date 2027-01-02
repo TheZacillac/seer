@@ -149,6 +149,11 @@ enum FetchOutcome {
         err: SeerError,
         retry_after: Option<Duration>,
     },
+    /// A 429: retryable, unless the caller says a rate limit is final.
+    RateLimited {
+        err: SeerError,
+        retry_after: Option<Duration>,
+    },
     Terminal(SeerError),
 }
 
@@ -157,10 +162,12 @@ enum FetchOutcome {
 /// what is left before the deadline, and a backoff (or a server-supplied
 /// `Retry-After`, preferred over exponential backoff) that would end past the
 /// deadline stops the retries instead. `bearer` is an API key sent as
-/// `Authorization: Bearer` (Cert Spotter's, when the user set one).
+/// `Authorization: Bearer` (Cert Spotter's, when the user set one). With
+/// `retry_rate_limit` false a 429 ends the fetch (a spent hourly quota).
 pub(crate) async fn fetch_with_retry(
     url: &str,
     bearer: Option<&str>,
+    retry_rate_limit: bool,
     budget: Budget,
 ) -> Result<Vec<u8>> {
     let mut last_err: Option<SeerError> = None;
@@ -172,7 +179,11 @@ pub(crate) async fn fetch_with_retry(
         match fetch_once(url, bearer, timeout).await {
             Ok(body) => return Ok(body),
             Err(FetchOutcome::Terminal(e)) => return Err(e),
-            Err(FetchOutcome::Retryable { err, retry_after }) => {
+            Err(FetchOutcome::RateLimited { err, .. }) if !retry_rate_limit => return Err(err),
+            Err(
+                FetchOutcome::Retryable { err, retry_after }
+                | FetchOutcome::RateLimited { err, retry_after },
+            ) => {
                 debug!(
                     attempt = attempt + 1,
                     max_attempts = MAX_ATTEMPTS,
@@ -234,7 +245,9 @@ async fn fetch_once(
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
                 .and_then(parse_retry_after);
-            return Err(if class == StatusClass::Retry {
+            return Err(if status == StatusCode::TOO_MANY_REQUESTS {
+                FetchOutcome::RateLimited { err, retry_after }
+            } else if class == StatusClass::Retry {
                 FetchOutcome::Retryable { err, retry_after }
             } else {
                 FetchOutcome::Terminal(err)

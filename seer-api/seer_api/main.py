@@ -448,7 +448,9 @@ async def get_metrics(request: Request):
     """
     if not env_bool("SEER_METRICS_ENABLED"):
         peer = request.client.host if request.client else ""
-        if peer not in ("127.0.0.1", "::1"):
+        # The one loopback rule: 127.0.0.0/8, ::1 and ::ffff:127.x (a local
+        # IPv4 client of a dual-stack bind).
+        if not _is_loopback_host(peer):
             from fastapi import HTTPException
             raise HTTPException(status_code=403, detail="Metrics endpoint is disabled")
     return metrics.snapshot()

@@ -111,21 +111,25 @@ fn history_entry(line: &str) -> &str {
 
 impl Repl {
     pub fn new() -> anyhow::Result<Self> {
+        let history_path = std::env::home_dir()
+            .map(|p| p.join(HISTORY_FILE))
+            .unwrap_or_else(|| HISTORY_FILE.into());
+        // The user config, so the REPL honors per-protocol timeouts /
+        // nameserver / bulk concurrency.
+        Self::build(history_path, CommandContext::new())
+    }
+
+    /// A REPL on `history_path` and `context`. Tests pass their own, so
+    /// they never read the developer's `~/.seer_history` or config.
+    fn build(history_path: std::path::PathBuf, context: CommandContext) -> anyhow::Result<Self> {
         let completer = SeerCompleter::new();
         let mut editor = Editor::with_config(editor_config())?;
         editor.set_helper(Some(completer));
 
         // Load history (a missing file is a first run).
-        let history_path = std::env::home_dir()
-            .map(|p| p.join(HISTORY_FILE))
-            .unwrap_or_else(|| HISTORY_FILE.into());
-
         let _ = editor.load_history(&history_path);
         let last_domain = banner::last_domain(editor.history().iter().rev().map(String::as_str));
 
-        // Build clients from the user config so the REPL honors per-protocol
-        // timeouts / nameserver / bulk concurrency.
-        let context = CommandContext::new();
         let cfg = &context.config;
 
         Ok(Self {
@@ -139,6 +143,21 @@ impl Repl {
             last_domain,
             context,
         })
+    }
+
+    /// A REPL with no history and the default config, whatever the
+    /// developer's home holds: a lone command is never filled in from a
+    /// real `~/.seer_history` and sent to the network.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let config = seer_core::SeerConfig::default();
+        let context = CommandContext {
+            output_format: crate::config_output_format(&config.output_format),
+            config,
+        };
+        let none =
+            std::env::temp_dir().join(format!("seer-repl-no-history-{}", std::process::id()));
+        Self::build(none, context).expect("repl construction is offline")
     }
 
     /// Sets the session's output format, as `set output <fmt>` does. Used to
@@ -557,8 +576,13 @@ impl Repl {
                 CommandResult::Continue
             }
             Ok(crate::manage::WatchCheck::Report(report)) => {
+                let config = &self.context.config;
+                let delivery = crate::manage::deliver_watch_report(&report, None, config).await;
                 let payload = crate::payload::Payload::Watch(report);
                 println!("{}", crate::payload::serialize(&payload, format));
+                if let Some(warning) = delivery {
+                    eprintln!("{} {warning}", "Warning:".ctp_yellow());
+                }
                 self.last_result = Some(payload);
                 CommandResult::Continue
             }
@@ -699,7 +723,7 @@ mod copy_tests {
     use seer_core::dns::RecordType;
 
     fn repl_with_result() -> Repl {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let dig = fixtures::dig(RecordType::A, vec![fixtures::a("example.com", "1.2.3.4")]);
         repl.last_result = Some(crate::payload::Payload::Dig(Box::new(dig)));
         repl
@@ -707,7 +731,7 @@ mod copy_tests {
 
     #[test]
     fn copy_with_no_result_is_friendly() {
-        let repl = Repl::new().expect("repl construction is offline");
+        let repl = Repl::for_test();
         let err = repl.render_copy(&[]).unwrap_err();
         assert!(err.contains("Nothing to copy"));
     }
@@ -942,7 +966,7 @@ mod copy_tests {
     #[tokio::test]
     #[ignore = "live network; run with --ignored or SEER_LIVE_TESTS=1"]
     async fn doctor_command_populates_last_result() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let _ = repl.execute_line("doctor").await;
         assert!(
             matches!(repl.last_result, Some(crate::payload::Payload::Doctor(_))),
@@ -958,7 +982,7 @@ mod copy_tests {
     #[tokio::test]
     #[ignore = "live network; run with --ignored or SEER_LIVE_TESTS=1"]
     async fn tld_command_populates_last_result() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let _ = repl.execute_line("tld com").await;
         assert!(
             matches!(repl.last_result, Some(crate::payload::Payload::Tld(_))),
@@ -975,7 +999,7 @@ mod delegation_repl_tests {
 
     #[tokio::test]
     async fn delegation_requires_a_domain() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let result = repl.execute_line("delegation").await;
         let CommandResult::Error(msg) = result else {
             panic!("expected usage error, got {result:?}");
@@ -984,8 +1008,31 @@ mod delegation_repl_tests {
     }
 
     #[tokio::test]
+    async fn the_test_repl_never_reads_a_real_history() {
+        // The history file is read from the path given, so a developer's
+        // `~/.seer_history` cannot reach the tests' REPL.
+        let dir = std::env::temp_dir().join(format!("seer-repl-history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("history");
+        std::fs::write(&path, "whois example.com\n").expect("history file");
+        let config = seer_core::SeerConfig::default();
+        let context = CommandContext {
+            output_format: crate::config_output_format(&config.output_format),
+            config,
+        };
+        let loaded = Repl::build(path, context).expect("repl");
+        assert_eq!(loaded.last_domain.as_deref(), Some("example.com"));
+
+        let mut repl = Repl::for_test();
+        assert_eq!(repl.last_domain, None);
+        let result = repl.execute_line("delegation").await;
+        assert!(matches!(result, CommandResult::Error(ref m) if m.contains("Usage: delegation")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn delegation_rejects_invalid_domain_before_network() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         // Consecutive dots fail normalize_domain inside check() before any
         // network I/O, so this stays hermetic.
         let result = repl.execute_line("delegation bad..domain").await;
@@ -1041,7 +1088,7 @@ mod session_tests {
 
     #[tokio::test]
     async fn help_takes_one_command() {
-        let mut repl = Repl::new().expect("repl");
+        let mut repl = Repl::for_test();
         assert!(matches!(
             repl.execute_line("help dig").await,
             CommandResult::Continue
@@ -1080,7 +1127,7 @@ mod session_tests {
     /// config default, discarding the flag.
     #[test]
     fn explicit_format_carries_into_the_repl() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         repl.set_output_format(seer_core::output::OutputFormat::Json);
         assert_eq!(
             repl.context.output_format,
@@ -1093,7 +1140,7 @@ mod session_tests {
     /// non-recording check). They now fail before any network I/O.
     #[tokio::test]
     async fn repl_rejects_unknown_flags_before_network() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         for line in [
             "drift example.com --recrod",
             "subdomains example.com --reslove",
@@ -1135,7 +1182,7 @@ mod record_type_tests {
 
     #[tokio::test]
     async fn dig_rejects_invalid_record_type() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let result = repl.execute_line("dig example.com BOGUS").await;
         assert_rejects(&result);
         // In any position: dig-style arguments come in any order.
@@ -1146,7 +1193,7 @@ mod record_type_tests {
     /// dig's other usage errors surface before any network I/O too.
     #[tokio::test]
     async fn dig_rejects_bad_arguments_before_network() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         for (line, problem) in [
             ("dig", "Usage: dig [@server] <name>"),
             ("dns +short", "no name to query"),
@@ -1164,14 +1211,14 @@ mod record_type_tests {
 
     #[tokio::test]
     async fn propagation_rejects_invalid_record_type() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let result = repl.execute_line("propagation example.com BOGUS").await;
         assert_rejects(&result);
     }
 
     #[tokio::test]
     async fn compare_rejects_invalid_record_type() {
-        let mut repl = Repl::new().expect("repl construction is offline");
+        let mut repl = Repl::for_test();
         let result = repl
             .execute_line("compare example.com BOGUS @8.8.8.8 @1.1.1.1")
             .await;

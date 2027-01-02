@@ -266,10 +266,17 @@ impl Watchlist {
         Ok(true)
     }
 
+    /// The entry `domain` is stored (or looked for) as: its
+    /// [`normalize_host`](crate::validation::normalize_host) form, or, for a
+    /// name that does not normalize (an entry an older version saved), its
+    /// lowercase, so [`remove`](Self::remove) can still drop it.
+    pub fn key(domain: &str) -> String {
+        crate::validation::normalize_host(domain).unwrap_or_else(|_| domain.to_lowercase())
+    }
+
     /// Removes a domain from the watchlist. Returns `true` if the domain was present.
     pub fn remove(&mut self, domain: &str) -> bool {
-        let domain =
-            crate::validation::normalize_host(domain).unwrap_or_else(|_| domain.to_lowercase());
+        let domain = Self::key(domain);
         let len_before = self.domains.len();
         self.domains.retain(|d| d != &domain);
         self.domains.len() < len_before
@@ -763,6 +770,17 @@ fn apply_certificates(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// `watch add` echoed the name as typed; it now shows this key, which
+    /// is what `add` stores and `remove` looks for.
+    #[test]
+    fn the_key_is_the_stored_spelling() {
+        let mut wl = Watchlist::default();
+        assert!(wl.add("WWW.Example.COM.").expect("valid"));
+        assert_eq!(wl.domains, [Watchlist::key("WWW.Example.COM.")]);
+        assert_eq!(Watchlist::key("WWW.Example.COM."), "www.example.com");
+        assert_eq!(Watchlist::key("Not A Domain"), "not a domain");
+    }
 
     fn status_with(
         dns: Option<crate::status::DnsResolution>,

@@ -311,6 +311,7 @@ async def _audit(arguments: dict[str, Any]) -> Any:
         _check_list(arguments, "skip"),
         third_party,
         None if fmt == "json" else fmt,
+        _check_list(arguments, "with"),
     )
 
 
@@ -401,8 +402,9 @@ async def _subdomains(arguments: dict[str, Any]) -> Any:
     resolve = arguments.get("resolve", False)
     if not isinstance(resolve, bool):
         raise ValueError(f"'resolve' must be a boolean (got {type(resolve).__name__})")
+    # Validated either way, as REST does: one contract on both surfaces.
+    concurrency = _get_concurrency(arguments)
     if resolve:
-        concurrency = _get_concurrency(arguments)
         return await run_bulk(seer.subdomains_classify, domain, concurrency)
     return await run_heavy(seer.subdomains, domain)
 
@@ -1001,7 +1003,9 @@ _TOOLS: dict[str, _Tool] = {
         "are listed as incomplete, never counted as failures; each category says how many "
         "of its checks ran, and `top_fixes` lists the fixes worth most. `only` and `skip` "
         "choose checks by the names in the report's `runs` (tls.cipher) or by category "
-        "(email); third_party=false leaves out the checks that ask outside services "
+        "(email); `with` names opt-in checks to run too (tls.ct-issuers, web.exposure, or "
+        "all; the CLI-only active probes never run here); third_party=false leaves out "
+        "the checks that ask outside services "
         "(DNS blocklists, RPKI) about the domain's addresses; format=sarif or junit "
         "returns the report in that format.",
         _object(
@@ -1009,6 +1013,13 @@ _TOOLS: dict[str, _Tool] = {
             domain=_string("Domain name (e.g., 'example.com')"),
             only=_check_names("Run only these checks"),
             skip=_check_names("Leave these checks out"),
+            **{
+                "with": {
+                    **_check_names("Also run these opt-in checks"),
+                    "description": "Also run these opt-in checks: tls.ct-issuers, "
+                    "web.exposure, or all",
+                }
+            },
             third_party={
                 "type": "boolean",
                 "description": "Allow checks that query outside reputation and routing "

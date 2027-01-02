@@ -3052,6 +3052,23 @@ mod tests {
         assert!(matches!(&app.toast, Some(t) if t.tone != Tone::Ok));
     }
 
+    /// Regression: history was refused in JSON/YAML too, where it
+    /// serializes fine.
+    #[test]
+    fn copy_takes_history_as_json() {
+        let mut app = app_on_lens(None, "history");
+        app.format = OutputFormat::Json;
+        app.states
+            .insert(LensKey::History, make_history_state("old.com"));
+        let actions = key(&mut app, KeyCode::Char('y'));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Copy { text, .. } if text.contains("old.com"))),
+            "got {actions:?}"
+        );
+    }
+
     #[test]
     fn history_filter_counts_by_reference() {
         let mut app = app_on_lens(None, "history");
