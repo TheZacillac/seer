@@ -13,7 +13,7 @@ use jiff::{Timestamp, ToSpan};
 
 use super::{listed, AuditContext, CheckOutput, CheckSpec};
 use crate::audit::finding::{Category, Finding, Severity};
-use crate::caa::{classify_issuer, lookup_caa, CaaPolicy, IssuerCaaMatch};
+use crate::caa::{classify_issuer_for_names, lookup_caa, CaaPolicy, IssuerCaaMatch};
 use crate::subdomains::IssuanceReport;
 
 const T: Category = Category::Tls;
@@ -77,7 +77,9 @@ pub(crate) fn assess(
         .filter(|c| c.not_before.is_some_and(|t| t >= since))
         .filter(|c| {
             let wildcard = c.names.iter().any(|n| n.starts_with("*."));
-            classify_issuer(&c.issuer, policy, wildcard) == IssuerCaaMatch::Mismatch
+            let plain = c.names.iter().any(|n| !n.starts_with("*.")) || !wildcard;
+            classify_issuer_for_names(&c.issuer, policy, wildcard, plain)
+                == IssuerCaaMatch::Mismatch
         })
         .collect();
     if strays.is_empty() {

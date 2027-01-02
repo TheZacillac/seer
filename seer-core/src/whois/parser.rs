@@ -932,7 +932,7 @@ const HTML_ENTITIES: &[(&str, &str)] = &[
 /// [`HTML_ENTITIES`] and numeric `&#233;` / `&#xE9;`. Anything else,
 /// including a bare `&` and a numeric entity for a control character
 /// (`&#10;`, `&#x9b;`), is left as written.
-fn decode_html_entities(value: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn decode_html_entities(value: &str) -> std::borrow::Cow<'_, str> {
     static_regex! {
         ENTITY = r"&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z]{2,8});";
     }

@@ -425,12 +425,13 @@ fn build_report(
     // Annotate the CAA policy with the issuer comparison before
     // attaching it to the report.
     // RFC 8659 §4.3: `issuewild` governs a wildcard certificate.
-    let wildcard = crate::tls::cert_names_wildcard(&x509);
+    let (wildcard, plain) = crate::tls::cert_name_kinds(&x509);
     let caa_applies = caa::applies_to(&domain);
-    caa_policy.issuer_match = Some(caa::classify_issuer(
+    caa_policy.issuer_match = Some(caa::classify_issuer_for_names(
         &leaf_detail.issuer,
         &caa_policy,
         wildcard,
+        plain,
     ));
 
     // Derive posture warnings from the parsed leaf (pure post-processing).
