@@ -300,13 +300,16 @@ fn read_answer(list: &Blocklist, addresses: &[Ipv4Addr], keyed: bool) -> Verdict
 /// key. A secret, so it is not in `~/.seer/config.toml`.
 pub const SPAMHAUS_KEY_ENV: &str = "SEER_SPAMHAUS_DQS_KEY";
 
-/// The Spamhaus key from the environment, read once: trimmed, blank = none.
-static SPAMHAUS_KEY: LazyLock<Option<String>> = LazyLock::new(|| {
-    std::env::var(SPAMHAUS_KEY_ENV)
-        .ok()
-        .map(|k| k.trim().to_string())
+/// The Spamhaus key from the environment, read once.
+static SPAMHAUS_KEY: LazyLock<Option<String>> =
+    LazyLock::new(|| clean_key(std::env::var(SPAMHAUS_KEY_ENV).ok()));
+
+/// Trimmed and lowercased; blank means none. DNS names are case-blind and
+/// hickory logs them lowercased, so one spelling lets [`Redacting`] find it.
+fn clean_key(raw: Option<String>) -> Option<String> {
+    raw.map(|k| k.trim().to_ascii_lowercase())
         .filter(|k| !k.is_empty())
-});
+}
 
 /// The zone `list` is asked under: its DQS zone beneath the key when it has
 /// one and a key is in use, else its public zone.
@@ -905,6 +908,10 @@ mod tests {
         let mut out = Vec::new();
         write_redacted(&mut out, b"no key here", Some(KEY)).unwrap();
         assert_eq!(out, b"no key here");
+        // A capitalised key is stored as the lowercase spelling hickory logs.
+        let key = clean_key(Some(" ABCdefghijklmnopqrstuvwXYZ \n".into()));
+        assert_eq!(key.as_deref(), Some(KEY));
+        assert_eq!(clean_key(Some("  ".into())), None);
     }
 
     fn mx(preference: u16, exchange: &str) -> RData {
