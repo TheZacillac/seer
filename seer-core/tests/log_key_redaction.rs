@@ -6,6 +6,7 @@
 //! process, and the subscriber has to be the global one (a thread's scoped
 //! subscriber misses events when other tests run alongside).
 #![cfg(feature = "cli")]
+#![allow(clippy::unwrap_used)]
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};

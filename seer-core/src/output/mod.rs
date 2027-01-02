@@ -645,7 +645,7 @@ fn yaml_needs_quoting(s: &str) -> bool {
     }
     if s.chars().any(|c| {
         c.is_control()
-            || crate::validation::is_invisible_format(c)
+            || is_invisible_format(c)
             || matches!(
                 c,
                 '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
@@ -697,7 +697,7 @@ fn yaml_quote(s: &str) -> String {
             }
             // Bidi overrides, zero-width and tag characters: shown as an
             // escape, so they can't reorder or hide text on the terminal.
-            c if crate::validation::is_invisible_format(c) => {
+            c if is_invisible_format(c) => {
                 if (c as u32) > 0xFFFF {
                     out.push_str(&format!("\\U{:08x}", c as u32));
                 } else {

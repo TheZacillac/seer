@@ -1042,7 +1042,7 @@ impl DnsResolver {
     /// ([`DnsQueryResult::answered_locally`]) and runs no probe. A
     /// nameserver given with it is parsed and, when an IP literal, vetted,
     /// but a hostname is not resolved: nothing is sent to it.
-    #[instrument(skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
+    #[instrument(level = "debug", skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
     pub async fn query(
         &self,
         domain: &str,
@@ -1175,7 +1175,7 @@ impl DnsResolver {
     /// repeated name may be answered from its cache, as the default
     /// upstream's always may. Callers that must observe the server afresh
     /// each time (`follow`, `doctor`) use the crate's `resolve_uncached`.
-    #[instrument(skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
+    #[instrument(level = "debug", skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
     pub async fn resolve(
         &self,
         domain: &str,
@@ -1190,7 +1190,9 @@ impl DnsResolver {
     /// alone (custom nameserver or default upstream), so nothing is served from an earlier
     /// answer: for callers that watch a server over time (`follow`) or
     /// probe its health (`doctor`), where a cached answer
-    /// would hide a change or a dead server.
+    /// would hide a change or a dead server. `follow` calls
+    /// [`resolve_uncached_prepared`](Self::resolve_uncached_prepared).
+    #[cfg(any(feature = "cli", test))]
     pub(crate) async fn resolve_uncached(
         &self,
         domain: &str,
@@ -1205,7 +1207,7 @@ impl DnsResolver {
     /// that asks many names in one run and must not see an earlier run's
     /// answers (`zone`): [`resolve`](Self::resolve) on the copy reuses one
     /// resolver, and so one DoT or DoH connection, for the whole run, where
-    /// [`resolve_uncached`](Self::resolve_uncached) would open one per query.
+    /// `resolve_uncached` would open one per query.
     pub(crate) fn emptied(&self) -> Self {
         Self {
             default: self.default.fresh(),
@@ -1214,7 +1216,7 @@ impl DnsResolver {
         }
     }
 
-    /// [`resolve_uncached`](Self::resolve_uncached) for a name already
+    /// `resolve_uncached` for a name already
     /// prepared, which it must not prepare again (see [`PreparedName`]):
     /// `follow` prepares its name once, before the first iteration. Also
     /// returns the types an ANY could not read, whose records `follow` must
