@@ -768,15 +768,13 @@ fn grade_cookies(cookies: &[String]) -> Vec<CookieFinding> {
 }
 
 /// True when a banner carries something version-shaped (`nginx/1.25.3`,
-/// `PHP/8.2`), which is what makes it CVE-matchable.
+/// `PHP/8`), which is what makes it CVE-matchable: dotted numbers, or a
+/// number alone after `/`. A CDN node id (`ECS (dcb/7F84)`) is neither.
 fn looks_versioned(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.windows(2).any(|w| {
-        // A digit adjacent to '/' or '.' is the shape of a version token.
-        (w[0] == b'/' && w[1].is_ascii_digit())
-            || (w[0].is_ascii_digit() && w[1] == b'.')
-            || (w[0] == b'.' && w[1].is_ascii_digit())
-    })
+    static_regex! {
+        VERSION = r"\d\.\d|/\d+(?:[^0-9A-Za-z]|$)";
+    }
+    VERSION.is_match(value)
 }
 
 /// Headers that routinely leak software identity.
@@ -1602,6 +1600,10 @@ mod tests {
         assert!(looks_versioned("nginx/1.25.3"));
         assert!(looks_versioned("PHP/8.2.1"));
         assert!(looks_versioned("Apache/2.4"));
+        assert!(looks_versioned("PHP/8"));
+        assert!(looks_versioned("4.0.30319"));
+        // Regression: Edgecast's node id read as a version.
+        assert!(!looks_versioned("ECS (dcb/7F84)"));
         // A bare product name is noise, not a CVE-matchable banner.
         assert!(!looks_versioned("cloudflare"));
         assert!(!looks_versioned("nginx"));
