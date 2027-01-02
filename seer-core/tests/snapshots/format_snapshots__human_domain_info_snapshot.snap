@@ -15,7 +15,7 @@ expression: human ().format_domain_info (& fixture_domain_info())
   [1;96mDays Until Expiry[0m: [1;92mexpires in [N] days[0m
   [1;96mDomain Age[0m: [97m5800 days[0m
   [1;96mExpiry Status[0m: [97mactive[0m
-  [1;96mNameservers[0m: [97mNS1.EXAMPLE.COM[0m
+  [1;96mNameservers[0m: [97mns1.example.com[0m
   [1;96mStatus[0m: [97mclient transfer prohibited[0m
   [1;96mDNSSEC[0m: [97msigned[0m
 

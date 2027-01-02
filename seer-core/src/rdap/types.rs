@@ -766,12 +766,14 @@ impl RdapResponse {
         self.event_date("last changed")
     }
 
-    /// Nameserver names, minus registry placeholders (`not.defined`).
+    /// Nameserver names in the form WHOIS gives them (lowercase, no root
+    /// dot), minus registry placeholders (`not.defined`), so a domain's
+    /// nameservers read the same whichever protocol answered.
     pub fn nameserver_names(&self) -> Vec<String> {
         self.nameservers
             .iter()
-            .filter_map(|ns| ns.ldh_name.clone().or_else(|| ns.unicode_name.clone()))
-            .filter(|name| !crate::whois::is_nameserver_placeholder(name))
+            .filter_map(|ns| ns.ldh_name.as_deref().or(ns.unicode_name.as_deref()))
+            .filter_map(crate::whois::clean_nameserver)
             .collect()
     }
 
@@ -1267,6 +1269,19 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(resp.nameserver_names(), vec!["ns.uz"]);
+    }
+
+    /// Regression: RDAP names kept the registry's spelling (Verisign sends
+    /// upper case), so a domain's nameservers changed case with the
+    /// protocol that answered.
+    #[test]
+    fn nameserver_names_are_in_whois_form() {
+        let resp: RdapResponse = serde_json::from_value(serde_json::json!({
+            "ldhName": "example.com",
+            "nameservers": [{"objectClassName": "nameserver", "ldhName": "NS1.Example.NET."}]
+        }))
+        .unwrap();
+        assert_eq!(resp.nameserver_names(), vec!["ns1.example.net"]);
     }
 
     // ---- nameserver ipAddresses leniency (NASK array form) -----------------

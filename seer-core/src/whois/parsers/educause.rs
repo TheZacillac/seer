@@ -35,7 +35,7 @@
 
 use super::{push_bounded, MAX_NAMESERVERS};
 use crate::whois::parse_date;
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 // Regex patterns for EDUCAUSE-specific fields.
 static_regex! {
@@ -192,7 +192,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                 }
                 Section::NameServers => {
                     let ns = value.to_lowercase();
-                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                    if let Some(ns) = clean_nameserver(&ns) {
+                        push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                    }
                 }
                 _ => {}
             }

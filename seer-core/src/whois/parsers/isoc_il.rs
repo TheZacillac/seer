@@ -62,7 +62,7 @@ use crate::dates;
 use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
-use crate::whois::parser::{parse_date, WhoisResponse};
+use crate::whois::parser::{clean_nameserver, parse_date, WhoisResponse};
 
 static_regex! {
     /// `key:   value` lines. Keys may contain hyphens and spaces
@@ -187,8 +187,8 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                 "tech-c" if tech_handle.is_none() => tech_handle = Some(value.to_string()),
                 // Some entries append glue IPs after the hostname.
                 "nserver" => {
-                    if let Some(host) = value.split_whitespace().next() {
-                        push_bounded(&mut nameservers, host.to_ascii_lowercase(), MAX_NAMESERVERS);
+                    if let Some(host) = value.split_whitespace().next().and_then(clean_nameserver) {
+                        push_bounded(&mut nameservers, host, MAX_NAMESERVERS);
                     }
                 }
                 "validity" if expiration_date.is_none() => {

@@ -1158,8 +1158,9 @@ fn is_hostname(s: &str) -> bool {
 const NAMESERVER_PLACEHOLDERS: &[&str] = &["not.defined"];
 
 /// Whether a nameserver name (any case, trailing dot or not) is a
-/// placeholder rather than a host. Shared with the RDAP nameserver list.
-pub(crate) fn is_nameserver_placeholder(name: &str) -> bool {
+/// placeholder rather than a host (RDAP names reach it through
+/// [`clean_nameserver`]).
+fn is_nameserver_placeholder(name: &str) -> bool {
     let name = name.trim_end_matches('.');
     NAMESERVER_PLACEHOLDERS
         .iter()
@@ -1170,7 +1171,7 @@ pub(crate) fn is_nameserver_placeholder(name: &str) -> bool {
 /// root dot TCI (.ru/.su) and UZINFOCOM (.uz) print (`ns5.nic.ru.`), so it
 /// compares equal to the same host from RDAP or DNS. `None` for a
 /// placeholder.
-pub(super) fn clean_nameserver(token: &str) -> Option<String> {
+pub(crate) fn clean_nameserver(token: &str) -> Option<String> {
     let ns = token.trim_end_matches('.').to_lowercase();
     (!ns.is_empty() && !is_nameserver_placeholder(&ns)).then_some(ns)
 }

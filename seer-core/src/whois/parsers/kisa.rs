@@ -17,7 +17,7 @@ use crate::dates;
 use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 static_regex! {
     /// Matches nameserver host lines in both Korean and English sections.
@@ -69,7 +69,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
     for caps in HOST_NAME_PATTERN.captures_iter(english_section) {
         if let Some(m) = caps.get(1) {
             let ns = m.as_str().trim().to_lowercase();
-            push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+            if let Some(ns) = clean_nameserver(&ns) {
+                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+            }
         }
     }
 
@@ -78,7 +80,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
         for caps in HOST_NAME_PATTERN.captures_iter(raw) {
             if let Some(m) = caps.get(1) {
                 let ns = m.as_str().trim().to_lowercase();
-                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                if let Some(ns) = clean_nameserver(&ns) {
+                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                }
             }
         }
     }

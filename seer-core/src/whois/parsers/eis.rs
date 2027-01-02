@@ -40,7 +40,7 @@ use crate::dates;
 use jiff::Timestamp;
 
 use super::{push_bounded, MAX_NAMESERVERS, MAX_STATUSES};
-use crate::whois::parser::WhoisResponse;
+use crate::whois::parser::{clean_nameserver, WhoisResponse};
 
 static_regex! {
     // `key:   value` lines. EIS fields are flush-left, with multiple spaces
@@ -190,7 +190,9 @@ pub(super) fn parse(domain: &str, server: &str, raw: &str) -> WhoisResponse {
                     .next()
                     .unwrap_or(&value)
                     .to_ascii_lowercase();
-                push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                if let Some(ns) = clean_nameserver(&ns) {
+                    push_bounded(&mut nameservers, ns, MAX_NAMESERVERS);
+                }
             }
             (Section::Dnssec, "dnskey") if dnssec.is_none() => {
                 dnssec = Some("signedDelegation".to_string());

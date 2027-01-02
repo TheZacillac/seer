@@ -11,4 +11,4 @@ expression: markdown ().format_rdap (& fixture_rdap())
 - **Expires**: `2099-03-15` (expires in [N] days)
 - **Updated**: `2024-02-01`
 - **Status**: `client transfer prohibited`, `server delete prohibited`
-- **Nameservers**: `NS1.EXAMPLE.COM`, `NS2.EXAMPLE.COM`
+- **Nameservers**: `ns1.example.com`, `ns2.example.com`
