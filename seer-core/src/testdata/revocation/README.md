@@ -53,3 +53,30 @@ openssl ocsp -index index.txt -rsigner ca.pem -rkey ca.key -CA ca.pem -issuer ca
 openssl x509 -in ca.pem -outform DER -out expired_ca.der
 openssl x509 -in expired.pem -outform DER -out expired.der
 ```
+
+`nonext` is a good leaf whose OCSP response has no `nextUpdate` (no
+`-ndays`), under a CA of its own (from an empty directory with `ca.cnf`):
+
+```sh
+touch index.txt; echo 3000 > serial
+openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+openssl req -new -x509 -key ca.key -subj "/CN=Seer Test No-NextUpdate CA" -days 36500 \
+  -config ca.cnf -extensions v3_ca -out ca.pem
+openssl ecparam -name prime256v1 -genkey -noout -out leaf.key
+openssl req -new -key leaf.key -subj "/CN=nonext.test" -out leaf.csr
+openssl ca -batch -config ca.cnf -cert ca.pem -keyfile ca.key -extensions v3_leaf \
+  -days 36500 -in leaf.csr -out leaf.pem -notext
+openssl ocsp -index index.txt -rsigner ca.pem -rkey ca.key -CA ca.pem -issuer ca.pem \
+  -cert leaf.pem -respout nonext.ca.ocsp -noverify
+openssl x509 -in ca.pem -outform DER -out nonext_ca.der
+openssl x509 -in leaf.pem -outform DER -out nonext.der
+```
+
+`decoy_ca.der` has the revocation CA's name and a key of its own:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out decoy.key
+openssl req -new -x509 -key decoy.key -subj "/CN=Seer Test Revocation CA" -days 36500 \
+  -config ca.cnf -extensions v3_ca -out decoy.pem
+openssl x509 -in decoy.pem -outform DER -out decoy_ca.der
+```

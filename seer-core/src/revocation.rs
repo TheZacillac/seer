@@ -5,13 +5,15 @@
 //! CRLs, so both are needed. Every answer is checked before it is believed:
 //!
 //! - The issuer is the certificate the server sent whose subject is the
-//!   leaf's issuer; before any answer is read, the leaf must verify under
+//!   leaf's issuer (of several, the one the leaf verifies under); before
+//!   any answer is read, the leaf must verify under
 //!   its key (so a look-alike "issuer" with the same name cannot vouch).
 //!   Chain trust above the issuer is not checked: like `ssl`, this reports,
 //!   it does not enforce (see `tls.rs`).
 //! - A stapled or fetched OCSP response must be signed by that issuer, or
 //!   by a responder certificate the issuer signed for OCSP signing, must
-//!   be current (`nextUpdate` not passed), and must name the leaf by serial
+//!   be current (`thisUpdate` not ahead of now by more than five minutes, a
+//!   `nextUpdate` there and not passed), and must name the leaf by serial
 //!   and by its issuer's name and key hashes (SHA-1 or SHA-256 CertIDs; any
 //!   other hash is not read).
 //! - A CRL is checked by rustls-webpki, which verifies the leaf against
@@ -216,19 +218,13 @@ pub(crate) async fn check(
 }
 
 /// [`check`] for a chain as the server presented it: the issuer is the
-/// sent certificate whose subject is the leaf's issuer.
+/// sent certificate whose subject is the leaf's issuer ([`issuer_of`]).
 pub(crate) async fn check_presented(
     fetcher: &GuardedFetcher,
     presented: &crate::tls::PresentedChain,
     timeout: Duration,
 ) -> RevocationStatus {
-    let issuer_name = X509Certificate::from_der(&presented.leaf)
-        .ok()
-        .map(|(_, leaf)| leaf.issuer().as_raw().to_vec());
-    let issuer = presented.intermediates.iter().find(|cert| {
-        X509Certificate::from_der(cert)
-            .is_ok_and(|(_, c)| Some(c.subject().as_raw()) == issuer_name.as_deref())
-    });
+    let issuer = issuer_of(&presented.leaf, &presented.intermediates);
     check(
         fetcher,
         &presented.leaf,
@@ -237,6 +233,30 @@ pub(crate) async fn check_presented(
         timeout,
     )
     .await
+}
+
+/// The sent certificate whose subject is `leaf`'s issuer: of several (a CA
+/// key rollover under one name), the one the leaf verifies under, else the
+/// first. Pure.
+fn issuer_of<'a>(
+    leaf: &[u8],
+    intermediates: &'a [CertificateDer<'static>],
+) -> Option<&'a CertificateDer<'static>> {
+    let (_, parsed) = X509Certificate::from_der(leaf).ok()?;
+    let named: Vec<&CertificateDer<'static>> = intermediates
+        .iter()
+        .filter(|cert| {
+            X509Certificate::from_der(cert)
+                .is_ok_and(|(_, c)| c.subject().as_raw() == parsed.issuer().as_raw())
+        })
+        .collect();
+    let tbs = parsed.tbs_certificate.as_ref();
+    let signature = &parsed.signature_value.data;
+    named
+        .iter()
+        .find(|cert| verifies(cert, tbs, signature))
+        .or(named.first())
+        .copied()
 }
 
 /// True when the leaf is its own issuer: there is no CA to ask.
@@ -491,6 +511,10 @@ fn verifies(signer: &CertificateDer<'_>, message: &[u8], signature: &[u8]) -> bo
         .any(|alg| cert.verify_signature(*alg, message, signature).is_ok())
 }
 
+/// How far in the future an OCSP `thisUpdate` may lie: the responder's
+/// clock and ours may differ a little.
+const OCSP_CLOCK_SKEW_SECS: i64 = 5 * 60;
+
 /// The verdict of a DER OCSP response for `leaf`: signed by the issuer or
 /// by a responder the issuer certified for OCSP signing, current, and
 /// naming the leaf's serial under its issuer's key. Pure.
@@ -578,11 +602,16 @@ fn ocsp_status(
             continue;
         }
         let (status_tag, status, _) = single.next()?;
-        single.expect(0x18)?; // thisUpdate
-        if let Some(next) = single.optional(0xA0)? {
-            if generalized_time(Der(next).expect(0x18)?)? < now {
-                return Err("the response is out of date".into());
-            }
+        // RFC 5019 §4: now must lie between thisUpdate and a nextUpdate
+        // that is there, so an old answer cannot be replayed.
+        if generalized_time(single.expect(0x18)?)? > now.saturating_add(OCSP_CLOCK_SKEW_SECS) {
+            return Err("the response is not yet valid".into());
+        }
+        let Some(next) = single.optional(0xA0)? else {
+            return Err("the response has no nextUpdate".into());
+        };
+        if generalized_time(Der(next).expect(0x18)?)? < now {
+            return Err("the response is out of date".into());
         }
         return match status_tag {
             0x80 => Ok(Verdict::Good),
@@ -700,6 +729,48 @@ mod tests {
         }
         // A response about another certificate says nothing about this one.
         assert!(ocsp(fixture!("bad.ca.ocsp"), &p.good, &p.ca).is_err());
+    }
+
+    /// Regression: the first certificate with the issuer's name was taken
+    /// as the issuer, so a decoy (a rolled-over key under the same name)
+    /// sent first made the leaf "not verify under the issuer sent".
+    #[test]
+    fn the_issuer_is_the_named_certificate_the_leaf_verifies_under() {
+        let p = pki();
+        let decoy = CertificateDer::from(fixture!("decoy_ca.der").to_vec());
+        let sent = [decoy.clone(), p.ca.clone()];
+        assert_eq!(issuer_of(&p.good, &sent), Some(&p.ca));
+        assert_eq!(issuer_of(&p.good, &[decoy.clone()]), Some(&decoy));
+        assert_eq!(issuer_of(&p.good, &[]), None);
+    }
+
+    /// Regression: an OCSP response with no nextUpdate, or a thisUpdate in
+    /// the future, was believed whatever its age, and the staleness rule
+    /// had no test.
+    #[test]
+    fn an_ocsp_response_must_be_current() {
+        let p = pki();
+        let (_, l) = X509Certificate::from_der(&p.good).unwrap();
+        let (_, i) = X509Certificate::from_der(&p.ca).unwrap();
+        let at = |secs| UnixTime::since_unix_epoch(Duration::from_secs(secs));
+        let good = fixture!("good.ca.ocsp");
+        // Year 2300: past its nextUpdate, 100 years on.
+        let stale = ocsp_status(good, &l, &i, &p.ca, at(10_413_792_000));
+        assert_eq!(stale.err().as_deref(), Some("the response is out of date"));
+        // Year 2000: before it was made.
+        let early = ocsp_status(good, &l, &i, &p.ca, at(946_684_800));
+        assert_eq!(
+            early.err().as_deref(),
+            Some("the response is not yet valid")
+        );
+
+        let der = |b: &[u8]| CertificateDer::from(b.to_vec());
+        let (leaf, ca) = (der(fixture!("nonext.der")), der(fixture!("nonext_ca.der")));
+        let no_next = ocsp(fixture!("nonext.ca.ocsp"), &leaf, &ca);
+        assert_eq!(
+            no_next.err().as_deref(),
+            Some("the response has no nextUpdate")
+        );
     }
 
     /// Regression: an expired leaf was said not to be signed by its issuer,
