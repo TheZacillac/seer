@@ -22,6 +22,15 @@
 //! "listed" or as "clean". Pass a nameserver that the lists accept (your own
 //! recursive resolver) to query them all.
 //!
+//! **Spamhaus key.** With a Spamhaus Data Query Service key in
+//! `SEER_SPAMHAUS_DQS_KEY` ([`SPAMHAUS_KEY_ENV`]), the two Spamhaus lists are
+//! asked through their DQS zones (`<key>.sbl-xbl.dq.spamhaus.net`), which
+//! answer through any resolver. The key is tried first on the test entry
+//! every Spamhaus IP list carries (`127.0.0.2`): a key that does not list it
+//! puts both Spamhaus lists in `unavailable` rather than reading every
+//! answer as clean. The key is a secret: reports name the zone without it,
+//! and it is cut from any error text. Without a key nothing changes.
+//!
 //! IPv6 addresses are not checked: most lists publish IPv4 data only.
 //!
 //! **Bounds:** DNS only — nothing connects to the addresses. At most
@@ -32,6 +41,7 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::sync::LazyLock;
 
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -56,6 +66,9 @@ pub struct Blocklist {
     pub name: &'static str,
     pub zone: &'static str,
     pub kind: BlocklistKind,
+    /// The Spamhaus DQS zone asked instead, under the key, when
+    /// `SEER_SPAMHAUS_DQS_KEY` is set.
+    pub dqs_zone: Option<&'static str>,
 }
 
 /// Every list [`check_blocklists`] asks. Extend this table; never fork it.
@@ -68,51 +81,61 @@ pub const BLOCKLISTS: &[Blocklist] = &[
         name: "Spamhaus SBL+XBL",
         zone: "sbl-xbl.spamhaus.org",
         kind: BlocklistKind::Address,
+        dqs_zone: Some("sbl-xbl.dq.spamhaus.net"),
     },
     Blocklist {
         name: "SpamCop",
         zone: "bl.spamcop.net",
         kind: BlocklistKind::Address,
+        dqs_zone: None,
     },
     Blocklist {
         name: "Barracuda",
         zone: "b.barracudacentral.org",
         kind: BlocklistKind::Address,
+        dqs_zone: None,
     },
     Blocklist {
         name: "PSBL",
         zone: "psbl.surriel.com",
         kind: BlocklistKind::Address,
+        dqs_zone: None,
     },
     Blocklist {
         name: "Mailspike",
         zone: "bl.mailspike.net",
         kind: BlocklistKind::Address,
+        dqs_zone: None,
     },
     Blocklist {
         name: "UCEPROTECT Level 1",
         zone: "dnsbl-1.uceprotect.net",
         kind: BlocklistKind::Address,
+        dqs_zone: None,
     },
     Blocklist {
         name: "DroneBL",
         zone: "dnsbl.dronebl.org",
         kind: BlocklistKind::Address,
+        dqs_zone: None,
     },
     Blocklist {
         name: "Spamhaus DBL",
         zone: "dbl.spamhaus.org",
         kind: BlocklistKind::Domain,
+        dqs_zone: Some("dbl.dq.spamhaus.net"),
     },
     Blocklist {
         name: "SURBL",
         zone: "multi.surbl.org",
         kind: BlocklistKind::Domain,
+        dqs_zone: None,
     },
     Blocklist {
         name: "URIBL",
         zone: "multi.uribl.com",
         kind: BlocklistKind::Domain,
+        dqs_zone: None,
     },
 ];
 
@@ -245,17 +268,75 @@ fn read_answer(list: &Blocklist, addresses: &[Ipv4Addr]) -> Verdict {
     Verdict::Listed(codes)
 }
 
-/// The name to query for `target` on `list`.
-fn query_name(list: &Blocklist, target: &BlocklistTarget) -> Option<String> {
+/// The environment variable holding an optional Spamhaus Data Query Service
+/// key. A secret, so it is not in `~/.seer/config.toml`.
+pub const SPAMHAUS_KEY_ENV: &str = "SEER_SPAMHAUS_DQS_KEY";
+
+/// The Spamhaus key from the environment, read once: trimmed, blank = none.
+static SPAMHAUS_KEY: LazyLock<Option<String>> = LazyLock::new(|| {
+    std::env::var(SPAMHAUS_KEY_ENV)
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+});
+
+/// The zone `list` is asked under: its DQS zone beneath the key when it has
+/// one and a key is in use, else its public zone.
+fn query_zone(list: &Blocklist, key: Option<&str>) -> String {
+    match (list.dqs_zone, key) {
+        (Some(dqs), Some(key)) => format!("{key}.{dqs}"),
+        _ => list.zone.to_string(),
+    }
+}
+
+/// The zone a report names for `list`: as asked, less the key.
+fn shown_zone(list: &Blocklist, keyed: bool) -> &'static str {
+    match list.dqs_zone {
+        Some(dqs) if keyed => dqs,
+        _ => list.zone,
+    }
+}
+
+/// The name to query for `target` under `zone` (from [`query_zone`]).
+fn query_name(list: &Blocklist, zone: &str, target: &BlocklistTarget) -> Option<String> {
     match (list.kind, target.role) {
-        (BlocklistKind::Domain, TargetRole::Domain) => {
-            Some(format!("{}.{}", target.value, list.zone))
-        }
+        (BlocklistKind::Domain, TargetRole::Domain) => Some(format!("{}.{zone}", target.value)),
         (BlocklistKind::Address, TargetRole::Web | TargetRole::Mx) => {
             let [a, b, c, d] = target.value.parse::<Ipv4Addr>().ok()?.octets();
-            Some(format!("{d}.{c}.{b}.{a}.{}", list.zone))
+            Some(format!("{d}.{c}.{b}.{a}.{zone}"))
         }
         _ => None,
+    }
+}
+
+/// Asks the DQS test entry (`127.0.0.2`, listed on every Spamhaus IP list)
+/// under `key`. `None` when the key works; otherwise why not, key-free.
+async fn spamhaus_key_problem(
+    resolver: &DnsResolver,
+    key: &str,
+    nameserver: Option<&str>,
+) -> Option<String> {
+    // A DQS key is a 26-character code; anything but letters and digits
+    // would change the DNS name it is pasted into.
+    if key.len() > 63 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Some(format!(
+            "{SPAMHAUS_KEY_ENV} is not a Spamhaus DQS key (letters and digits only)"
+        ));
+    }
+    let name = format!("2.0.0.127.{key}.sbl-xbl.dq.spamhaus.net");
+    let sbl = &BLOCKLISTS[0];
+    match resolver.resolve(&name, RecordType::A, nameserver).await {
+        Ok(records) => match read_answer(sbl, &ipv4_addresses(&records)) {
+            Verdict::Listed(_) => None,
+            _ => Some(format!(
+                "the key in {SPAMHAUS_KEY_ENV} did not answer Spamhaus's test entry \
+                 (check the key and that its account is active)"
+            )),
+        },
+        Err(e) => Some(format!(
+            "Spamhaus key check failed ({})",
+            e.sanitized_message().replace(key, "<key>")
+        )),
     }
 }
 
@@ -388,26 +469,47 @@ pub async fn check_blocklists(
     domain: &str,
     nameserver: Option<&str>,
 ) -> Result<BlocklistReport> {
+    check_blocklists_keyed(resolver, domain, nameserver, SPAMHAUS_KEY.as_deref()).await
+}
+
+/// [`check_blocklists`] with the Spamhaus key passed in (tests pass theirs).
+async fn check_blocklists_keyed(
+    resolver: &DnsResolver,
+    domain: &str,
+    nameserver: Option<&str>,
+    key: Option<&str>,
+) -> Result<BlocklistReport> {
     let domain = normalize_domain(domain)?;
     let (targets, notes, unchecked) = collect_targets(resolver, &domain, nameserver).await;
+    let key_problem = match key {
+        Some(key) => spamhaus_key_problem(resolver, key, nameserver).await,
+        None => None,
+    };
+    let key_problem = key_problem.as_deref();
 
     let queries: Vec<(usize, usize, String)> = targets
         .iter()
         .enumerate()
         .flat_map(|(t, target)| {
-            BLOCKLISTS
-                .iter()
-                .enumerate()
-                .filter_map(move |(l, list)| Some((t, l, query_name(list, target)?)))
+            BLOCKLISTS.iter().enumerate().filter_map(move |(l, list)| {
+                let zone = query_zone(list, key);
+                Some((t, l, query_name(list, &zone, target)?))
+            })
         })
         .collect();
     let answers: Vec<(usize, usize, Verdict)> = stream::iter(queries)
         .map(|(t, l, name)| async move {
-            let verdict = match resolver.resolve(&name, RecordType::A, nameserver).await {
-                Ok(records) => read_answer(&BLOCKLISTS[l], &ipv4_addresses(&records)),
-                Err(e) => {
-                    Verdict::Unavailable(format!("lookup failed ({})", e.sanitized_message()))
-                }
+            let list = &BLOCKLISTS[l];
+            let verdict = match (list.dqs_zone, key_problem) {
+                (Some(_), Some(problem)) => Verdict::Unavailable(problem.to_string()),
+                _ => match resolver.resolve(&name, RecordType::A, nameserver).await {
+                    Ok(records) => read_answer(list, &ipv4_addresses(&records)),
+                    Err(e) => {
+                        let why = e.sanitized_message();
+                        let why = key.map_or(why.clone(), |k| why.replace(k, "<key>"));
+                        Verdict::Unavailable(format!("lookup failed ({why})"))
+                    }
+                },
             };
             (t, l, verdict)
         })
@@ -415,7 +517,7 @@ pub async fn check_blocklists(
         .collect()
         .await;
 
-    let mut report = assemble(domain, targets, answers, notes);
+    let mut report = assemble(domain, targets, answers, notes, key.is_some());
     report.unchecked = unchecked;
     Ok(report)
 }
@@ -426,6 +528,7 @@ fn assemble(
     targets: Vec<BlocklistTarget>,
     mut answers: Vec<(usize, usize, Verdict)>,
     notes: Vec<String>,
+    keyed: bool,
 ) -> BlocklistReport {
     answers.sort_by_key(|(t, l, _)| (*t, *l));
     let mut listings = Vec::new();
@@ -440,7 +543,7 @@ fn assemble(
             Verdict::Listed(codes) => listings.push(BlocklistListing {
                 target: targets[t].value.clone(),
                 list: BLOCKLISTS[l].name.to_string(),
-                zone: BLOCKLISTS[l].zone.to_string(),
+                zone: shown_zone(&BLOCKLISTS[l], keyed).to_string(),
                 codes,
             }),
             Verdict::Clean => {}
@@ -463,7 +566,7 @@ fn assemble(
             .into_iter()
             .map(|(l, reason)| UnavailableBlocklist {
                 list: BLOCKLISTS[l].name.to_string(),
-                zone: BLOCKLISTS[l].zone.to_string(),
+                zone: shown_zone(&BLOCKLISTS[l], keyed).to_string(),
                 reason,
             })
             .collect(),
@@ -506,6 +609,11 @@ mod tests {
         }
         for kind in [BlocklistKind::Address, BlocklistKind::Domain] {
             assert!(BLOCKLISTS.iter().any(|l| l.kind == kind));
+        }
+        // The key check reads its answer as the first row's.
+        assert_eq!(BLOCKLISTS[0].dqs_zone, Some("sbl-xbl.dq.spamhaus.net"));
+        for l in BLOCKLISTS.iter().filter(|l| l.dqs_zone.is_some()) {
+            assert!(l.zone.ends_with(".spamhaus.org"), "{}", l.zone);
         }
     }
 
@@ -551,16 +659,87 @@ mod tests {
         let address = target("192.0.2.25", TargetRole::Mx);
         let domain = target("example.com", TargetRole::Domain);
         assert_eq!(
-            query_name(list("bl.spamcop.net"), &address).as_deref(),
+            query_name(list("bl.spamcop.net"), "bl.spamcop.net", &address).as_deref(),
             Some("25.2.0.192.bl.spamcop.net")
         );
         assert_eq!(
-            query_name(list("dbl.spamhaus.org"), &domain).as_deref(),
+            query_name(list("dbl.spamhaus.org"), "dbl.spamhaus.org", &domain).as_deref(),
             Some("example.com.dbl.spamhaus.org")
         );
         // Each kind of list is asked only about its own kind of target.
-        assert_eq!(query_name(list("bl.spamcop.net"), &domain), None);
-        assert_eq!(query_name(list("dbl.spamhaus.org"), &address), None);
+        assert_eq!(
+            query_name(list("bl.spamcop.net"), "bl.spamcop.net", &domain),
+            None
+        );
+        assert_eq!(
+            query_name(list("dbl.spamhaus.org"), "dbl.spamhaus.org", &address),
+            None
+        );
+    }
+
+    const KEY: &str = "abcdefghijklmnopqrstuvwxyz";
+
+    /// With a working key the Spamhaus lists are asked under their DQS zones,
+    /// the others as before, and nothing in the report carries the key.
+    #[tokio::test]
+    async fn a_spamhaus_key_moves_spamhaus_to_dqs_and_stays_out_of_the_report() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            ("2.0.0.127.abcdefghijklmnopqrstuvwxyz.sbl-xbl.dq.spamhaus.net", WireType::A)
+            | ("7.216.184.93.abcdefghijklmnopqrstuvwxyz.sbl-xbl.dq.spamhaus.net", WireType::A) => {
+                MockReply::Answer(vec![a_rdata([127, 0, 0, 2])])
+            }
+            ("shop.example.abcdefghijklmnopqrstuvwxyz.dbl.dq.spamhaus.net", WireType::A) => {
+                MockReply::Rcode(ResponseCode::ServFail)
+            }
+            (name, _) if name.ends_with(".spamhaus.org") => {
+                panic!("a public Spamhaus zone was asked with a key set: {name}")
+            }
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let report = check_blocklists_keyed(
+            &mock_dns_resolver_default(port),
+            "shop.example",
+            None,
+            Some(KEY),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.listings.len(), 1);
+        assert_eq!(report.listings[0].zone, "sbl-xbl.dq.spamhaus.net");
+        assert_eq!(report.unavailable.len(), 1);
+        assert_eq!(report.unavailable[0].zone, "dbl.dq.spamhaus.net");
+        assert!(!serde_json::to_string(&report).unwrap().contains(KEY));
+    }
+
+    /// Regression guard: a key that does not list the test entry would read
+    /// every Spamhaus answer as clean; instead both lists are unavailable,
+    /// and the reason names the variable, never the key.
+    #[tokio::test]
+    async fn a_key_that_fails_its_test_entry_makes_spamhaus_unavailable() {
+        let port = spawn_mock_dns_fn(|qname, qtype| match (qname, qtype) {
+            ("shop.example", WireType::A) => MockReply::Answer(vec![a_rdata([93, 184, 216, 7])]),
+            _ => MockReply::NxDomain,
+        })
+        .await;
+        let resolver = mock_dns_resolver_default(port);
+        for key in [KEY, "not.a-key"] {
+            let report = check_blocklists_keyed(&resolver, "shop.example", None, Some(key))
+                .await
+                .unwrap();
+            let zones: Vec<&str> = report.unavailable.iter().map(|u| u.zone.as_str()).collect();
+            assert_eq!(
+                zones,
+                vec!["sbl-xbl.dq.spamhaus.net", "dbl.dq.spamhaus.net"]
+            );
+            for u in &report.unavailable {
+                assert!(u.reason.contains(SPAMHAUS_KEY_ENV), "{}", u.reason);
+            }
+            assert!(!serde_json::to_string(&report).unwrap().contains(key));
+            assert_eq!(report.lists_checked, BLOCKLISTS.len() - 2);
+        }
     }
 
     fn mx(preference: u16, exchange: &str) -> RData {

@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Spamhaus key.** Set `SEER_SPAMHAUS_DQS_KEY` to a Spamhaus Data Query
+  Service key and the blocklist check asks Spamhaus SBL/XBL and DBL through
+  their DQS zones, which answer through public resolvers (the public zones
+  refuse them, so without a key those two lists are usually `unavailable`).
+  The key is checked first against Spamhaus's test entry: one that fails it
+  makes both lists `unavailable` with a reason naming the variable, never
+  clean. Reports name the DQS zone without the key. Without it nothing
+  changes. `Blocklist` has a new `dqs_zone` field.
+
 ## [0.72.0] - 2027-01-01
 
 ### Added
