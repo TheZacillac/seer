@@ -189,7 +189,8 @@ pub struct FollowParams {
 /// Parameters for a streaming Bulk run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkParams {
-    pub op: String, // "lookup" | "status" | "dig" | "avail" | "info"
+    /// A name from `ops::BULK_OPS`.
+    pub op: String,
     pub domains: Vec<String>,
     /// Generation tag — stale callbacks from a superseded run are dropped.
     pub gen: u64,

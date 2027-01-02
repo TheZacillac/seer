@@ -249,35 +249,24 @@ pub fn sanitize_error(msg: &str) -> String {
 /// Maximum allowed size of a bulk input file, in bytes (1 MB).
 pub const MAX_BULK_FILE_SIZE: u64 = 1024 * 1024;
 
-/// Safely reads the contents of a bulk input file.
-///
-/// Guards against FIFOs, sockets, block/char devices, and directories by
-/// requiring the path to point at a regular file. Also rejects files larger
-/// than [`MAX_BULK_FILE_SIZE`] *before* attempting to read them, preventing
-/// indefinite hangs on special files (e.g. paths created by `mkfifo`) that
-/// would otherwise cause `read_to_string` to block forever.
+/// Reads a bulk input file: at most [`MAX_BULK_FILE_SIZE`] bytes, counted
+/// as they are read (a file that grows is still cut off), as UTF-8. Any
+/// readable file is accepted, as [`read_capped`] does for `portfolio`, so
+/// shell process substitution (`seer bulk status <(grep … list)`) works.
 pub fn read_bulk_input<P: AsRef<Path>>(path: P) -> Result<String, String> {
     let path = path.as_ref();
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| format!("cannot stat input file {}: {}", path.display(), e))?;
-
-    if !metadata.is_file() {
-        return Err(format!(
-            "input path is not a regular file: {}",
-            path.display()
-        ));
-    }
-
-    if metadata.len() > MAX_BULK_FILE_SIZE {
-        return Err(format!(
-            "input file exceeds {} byte limit: {} bytes",
-            MAX_BULK_FILE_SIZE,
-            metadata.len()
-        ));
-    }
-
-    std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read input file {}: {}", path.display(), e))
+    let bytes = read_capped(path, MAX_BULK_FILE_SIZE).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::FileTooLarge {
+            format!(
+                "input file {} exceeds {MAX_BULK_FILE_SIZE} byte limit",
+                path.display()
+            )
+        } else {
+            format!("cannot read input file {}: {e}", path.display())
+        }
+    })?;
+    String::from_utf8(bytes)
+        .map_err(|e| format!("input file {} is not UTF-8 text: {e}", path.display()))
 }
 
 /// The most read of a file the user names (a domain list, a zone file, a
@@ -615,16 +604,9 @@ mod tests {
 
     #[test]
     fn read_bulk_input_rejects_directory() {
-        // A directory is a readable filesystem entry but not a regular file;
-        // the metadata guard must reject it so we don't hit `read_to_string`
-        // on something that is not a plain file.
-        let dir = std::env::temp_dir();
-        let md = std::fs::metadata(&dir).expect("temp dir should exist");
-        assert!(!md.is_file(), "temp dir should not be a regular file");
-
-        let err = read_bulk_input(&dir).expect_err("directory must be rejected");
+        let err = read_bulk_input(std::env::temp_dir()).expect_err("directory must be rejected");
         assert!(
-            err.contains("not a regular file"),
+            err.contains("cannot read input file"),
             "unexpected error message: {err}"
         );
     }
@@ -637,9 +619,24 @@ mod tests {
 
         let err = read_bulk_input(&missing).expect_err("missing path must error");
         assert!(
-            err.contains("cannot stat"),
+            err.contains("cannot read input file"),
             "unexpected error message: {err}"
         );
+    }
+
+    /// Regression: the size was taken from the metadata and the read was
+    /// not capped, so a file over the limit was refused only by its stated
+    /// size. The cap now bounds the bytes read.
+    #[test]
+    fn read_bulk_input_refuses_a_file_over_the_cap() {
+        let path = std::env::temp_dir().join(format!("seer-bulk-input-big-{}", std::process::id()));
+        std::fs::write(&path, vec![b'a'; MAX_BULK_FILE_SIZE as usize + 1]).expect("write");
+        let err = read_bulk_input(&path).expect_err("over the cap");
+        assert!(
+            err.contains("byte limit"),
+            "unexpected error message: {err}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -794,43 +791,32 @@ mod tests {
         assert_eq!(bulk_exit_code(0, 0), 0, "empty batch is not a failure");
     }
 
+    /// Regression: a pipe (what `<(cmd)` hands over) was refused as "not a
+    /// regular file", though `portfolio` read the same path.
     #[cfg(unix)]
     #[test]
-    fn read_bulk_input_rejects_fifo() {
-        use std::os::unix::fs::FileTypeExt;
+    fn read_bulk_input_reads_a_pipe() {
         use std::process::Command;
 
         let path =
             std::env::temp_dir().join(format!("seer-bulk-input-fifo-{}", std::process::id()));
-        // Clean any leftover from a previous run.
         let _ = std::fs::remove_file(&path);
-
-        // Create a FIFO via the system `mkfifo` binary. This keeps the test
-        // dependency-free (no `nix`, no `libc` dev-dep) while still exercising
-        // the exact filesystem type that motivated the hardening.
-        let status = Command::new("mkfifo").arg(&path).status();
-        let ok = match status {
-            Ok(s) => s.success(),
-            Err(_) => false,
-        };
-        if !ok {
+        // The system `mkfifo` keeps the test free of a `libc` dev-dependency.
+        if !Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
             eprintln!("skipping FIFO test: mkfifo binary unavailable or failed");
             return;
         }
-
-        let md = std::fs::metadata(&path).expect("stat fifo");
-        assert!(md.file_type().is_fifo(), "expected a FIFO");
-        assert!(
-            !md.is_file(),
-            "FIFO must not be classified as a regular file"
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || std::fs::write(writer_path, "a.com\nb.com\n"));
+        assert_eq!(
+            read_bulk_input(&path).expect("pipe is read"),
+            "a.com\nb.com\n"
         );
-
-        let err = read_bulk_input(&path).expect_err("FIFO must be rejected");
-        assert!(
-            err.contains("not a regular file"),
-            "unexpected error message: {err}"
-        );
-
+        writer.join().expect("writer").expect("write to fifo");
         let _ = std::fs::remove_file(&path);
     }
 }

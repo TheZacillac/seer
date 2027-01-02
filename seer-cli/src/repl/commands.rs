@@ -577,10 +577,7 @@ pub fn parse_bulk_args(args: &[&str]) -> Result<crate::bulk::BulkRequest, String
                 .to_string(),
         );
     }
-    let record_type = match record_type {
-        Some(t) => crate::try_parse_record_type(t)?,
-        None => RecordType::A,
-    };
+    let record_type = record_type.map(crate::try_parse_record_type).transpose()?;
 
     Ok(crate::bulk::BulkRequest {
         operation: operation.to_string(),
@@ -621,7 +618,7 @@ mod tests {
         let got = bulk(&["status", "domains.txt"]);
         assert_eq!(got.operation, "status");
         assert_eq!(got.input, "domains.txt");
-        assert_eq!(got.record_type, RecordType::A);
+        assert_eq!(got.record_type, None);
         assert_eq!(got.output, None);
         assert_eq!(got.progress, None);
     }
@@ -630,7 +627,7 @@ mod tests {
     fn bulk_parses_record_type_positional() {
         assert_eq!(
             bulk(&["dig", "domains.txt", "MX"]).record_type,
-            RecordType::MX
+            Some(RecordType::MX)
         );
         // Unparseable type tokens error instead of silently falling back to A.
         let err = parse_bulk_args(&["dig", "domains.txt", "NOTATYPE"])
@@ -676,7 +673,7 @@ mod tests {
             ],
         ] {
             let got = bulk(args);
-            assert_eq!(got.record_type, RecordType::TXT);
+            assert_eq!(got.record_type, Some(RecordType::TXT));
             assert_eq!(got.output.as_deref(), Some("out.csv"));
             assert_eq!(got.progress, Some(crate::bulk::ProgressMode::Failures));
         }
@@ -706,7 +703,7 @@ mod tests {
                 (got.operation.as_str(), got.input.as_str()),
                 ("dig", "d.txt")
             );
-            assert_eq!(got.record_type, RecordType::TXT);
+            assert_eq!(got.record_type, Some(RecordType::TXT));
             assert_eq!(got.output.as_deref(), Some("out.csv"));
             assert_eq!(got.progress, Some(crate::bulk::ProgressMode::Failures));
         }
