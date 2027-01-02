@@ -39,6 +39,15 @@ multiple-versions = "warn"
 # Wildcard version requirements are never acceptable — they defeat Cargo.lock
 # review and make builds unreproducible.
 wildcards = "deny"
+# One TLS stack (AGENTS.md): rustls on aws-lc-rs. ring sits in Cargo.lock
+# only as an unused optional of hickory/quinn/rustls-webpki; this keeps a
+# feature flag from turning it, or OpenSSL or native-tls, on.
+deny = [
+    { crate = "ring" },
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+]
 
 [sources]
 # crates.io only: no git dependencies, no alternate registries.

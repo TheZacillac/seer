@@ -2,10 +2,10 @@
 """Audit seer's WHOIS availability detection across every TLD it knows.
 
 For each unique WHOIS server in ``seer-core/src/whois/servers.rs`` this probes
-a guaranteed-unregistered domain and replays seer's ``is_available()`` logic.
-The ``AVAILABILITY_PATTERNS`` list is parsed straight out of
-``seer-core/src/whois/parser.rs``, so the audit always reflects the patterns
-the code actually ships — it can't silently drift.
+a guaranteed-unregistered domain and hands every reply to seer's own
+``WhoisResponse::is_available()`` (the ``whois_available`` example of
+seer-core, built once with cargo), so the verdict is the one the code ships,
+not a copy of it.
 
 Each server is bucketed as:
 
@@ -33,7 +33,9 @@ Usage::
                                               [--probe-label LABEL]
                                               [--out FILE] [--limit N]
 
-Standard library only; no third-party dependencies.
+    python3 scripts/tld_availability_audit.py --self-test
+
+Standard library only; needs cargo to build the verdict helper.
 """
 from __future__ import annotations
 
@@ -43,34 +45,46 @@ import concurrent.futures
 import json
 import re
 import socket
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PARSER_RS = REPO_ROOT / "seer-core" / "src" / "whois" / "parser.rs"
 SERVERS_RS = REPO_ROOT / "seer-core" / "src" / "whois" / "servers.rs"
 RDAP_BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
 
 
-def parse_availability_patterns(parser_rs: Path) -> list[str]:
-    """Extract the AVAILABILITY_PATTERNS string literals from parser.rs so the
-    audit replays the exact patterns the code ships.
+def seer_verdicts(replies: list[tuple[str, str, str]]) -> list[bool]:
+    """seer's availability verdict for each ``(domain, server, raw)`` reply,
+    from seer-core's ``whois_available`` example."""
+    if not replies:
+        return []
+    lines = "".join(
+        json.dumps({"domain": d, "server": s, "raw": r}) + "\n" for d, s, r in replies
+    )
+    out = subprocess.run(
+        ["cargo", "run", "-q", "--release", "-p", "seer-core", "--example", "whois_available"],
+        cwd=REPO_ROOT, input=lines, capture_output=True, text=True, check=True,
+    ).stdout.split()
+    if len(out) != len(replies):
+        sys.exit(f"whois_available answered {len(out)} verdicts for {len(replies)} replies")
+    return [v == "true" for v in out]
 
-    The array is interspersed with ``//`` comments that themselves quote
-    example wordings (e.g. ``"not available"``), so each line's trailing
-    comment is stripped before the string literal is read — otherwise the
-    comment text would pollute the pattern list.
-    """
-    text = parser_rs.read_text(encoding="utf-8")
-    m = re.search(r"AVAILABILITY_PATTERNS[^=]*=\s*&\[(.*?)\];", text, re.DOTALL)
-    if not m:
-        sys.exit(f"could not find AVAILABILITY_PATTERNS in {parser_rs}")
-    patterns: list[str] = []
-    for line in m.group(1).splitlines():
-        code = re.sub(r"//.*$", "", line)  # drop trailing line comment
-        patterns.extend(re.findall(r'"((?:[^"\\]|\\.)*)"', code))
-    return patterns
+
+def self_test() -> int:
+    """Replies seer detects that a line-skipping copy of its rules missed."""
+    cases = [
+        ("x.fr", "whois.nic.fr", "%% This is the AFNIC Whois server.\n%%\n%% NOT FOUND\n", True),
+        ("x.nl", "whois.domain-registry.nl", "x.nl is free\n", True),
+        ("x.nl", "whois.domain-registry.nl", "Registration is free of charge for members.\n", False),
+    ]
+    got = seer_verdicts([(d, s, r) for d, s, r, _ in cases])
+    bad = [c[:3] for c, v in zip(cases, got) if v != c[3]]
+    for case in bad:
+        print(f"FAIL: {case!r}", file=sys.stderr)
+    print("self-test:", "FAIL" if bad else "ok")
+    return 1 if bad else 0
 
 
 def parse_whois_servers(servers_rs: Path) -> dict[str, str]:
@@ -104,21 +118,6 @@ def load_rdap_tlds() -> set[str] | None:
         if service and isinstance(service[0], list):
             tlds.update(t.lower() for t in service[0])
     return tlds
-
-
-def seer_detects(raw: str, patterns: list[str]) -> str | None:
-    """Replicate WhoisResponse::is_available(): skip blank/#/% lines,
-    lowercase and collapse internal whitespace, then substring-match the
-    pattern list. Returns the matched pattern, or None."""
-    for line in raw.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("#", "%")):
-            continue
-        norm = " ".join(stripped.lower().split())
-        for pat in patterns:
-            if pat in norm:
-                return pat
-    return None
 
 
 def first_lines(raw: str, n: int = 2) -> str:
@@ -158,9 +157,12 @@ def main() -> int:
                     help="write the full per-server TSV to this path")
     ap.add_argument("--limit", type=int, default=None,
                     help="only probe the first N servers (for a quick smoke run)")
+    ap.add_argument("--self-test", action="store_true",
+                    help="check the verdict helper on known replies and exit")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
 
-    patterns = parse_availability_patterns(PARSER_RS)
     tld_server = parse_whois_servers(SERVERS_RS)
     server_tlds: dict[str, list[str]] = collections.defaultdict(list)
     for tld, server in tld_server.items():
@@ -171,7 +173,6 @@ def main() -> int:
     if args.limit:
         servers = servers[: args.limit]
 
-    print(f"AVAILABILITY_PATTERNS parsed from parser.rs: {len(patterns)}")
     print(f"TLDs in WHOIS_SERVERS: {len(tld_server)} | unique servers: {len(server_tlds)}"
           f"{f' (probing {len(servers)})' if args.limit else ''} | "
           f"RDAP-enabled TLDs: {len(rdap_tlds) if rdap_tlds is not None else 'unknown'}")
@@ -188,13 +189,15 @@ def main() -> int:
             raw = whois_query(server, domain, args.timeout)
         except Exception as exc:  # noqa: BLE001 - record, don't crash the sweep
             return dict(server=server, tld=tld, status="ERR", detail=type(exc).__name__, line="")
-        matched = seer_detects(raw, patterns)
-        return dict(server=server, tld=tld,
-                    status="OK" if matched else "MISS",
-                    detail=matched or "", line=first_lines(raw))
+        return dict(server=server, tld=tld, domain=domain, raw=raw, detail="",
+                    line=first_lines(raw))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         rows = list(pool.map(probe, servers))
+    answered = [r for r in rows if "raw" in r]
+    verdicts = seer_verdicts([(r["domain"], r["server"], r.pop("raw")) for r in answered])
+    for r, available in zip(answered, verdicts):
+        r["status"] = "OK" if available else "MISS"
 
     ok = [r for r in rows if r["status"] == "OK"]
     miss = [r for r in rows if r["status"] == "MISS"]
