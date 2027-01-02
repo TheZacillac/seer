@@ -230,7 +230,7 @@ pub(crate) async fn lookup_with_tcp_fallback(
 ) -> std::result::Result<Lookup, NetError> {
     match resolver.lookup(name, wire_type).await {
         Err(NetError::Truncated) => {
-            debug!(name, "truncated answer abandoned over UDP; asking over TCP");
+            debug!(name = %crate::dnsbl::redact(name), "truncated answer abandoned over UDP; asking over TCP");
             // One query, unlike a standard lookup: sent to one server at a
             // time and not again to a server that failed. Moving on to the
             // next server is still allowed.
@@ -1037,7 +1037,7 @@ impl DnsResolver {
     /// ([`DnsQueryResult::answered_locally`]) and runs no probe. A
     /// nameserver given with it is parsed and, when an IP literal, vetted,
     /// but a hostname is not resolved: nothing is sent to it.
-    #[instrument(skip(self), fields(domain = %domain, record_type = %record_type))]
+    #[instrument(skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
     pub async fn query(
         &self,
         domain: &str,
@@ -1167,7 +1167,7 @@ impl DnsResolver {
     /// upstream's always may. Callers that must observe the server afresh
     /// each time (`follow`, `doctor`, propagation) use the crate's
     /// `resolve_uncached`.
-    #[instrument(skip(self), fields(domain = %domain, record_type = %record_type))]
+    #[instrument(skip(self), fields(domain = %crate::dnsbl::redact(domain), record_type = %record_type))]
     pub async fn resolve(
         &self,
         domain: &str,

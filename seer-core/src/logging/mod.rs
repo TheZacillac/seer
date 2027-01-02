@@ -254,10 +254,19 @@ where
 
     // Build optional OpenTelemetry OTLP layer (boxed for type erasure).
     // Compiled out entirely when the `otel` feature is disabled. It gets the
-    // console's level, as it did when one filter covered every sink.
+    // console's level, as it did when one filter covered every sink. Its
+    // span fields cannot be rewritten on the way out, so while a Spamhaus
+    // key is set it drops hickory's records, which name each query (seer's
+    // own name the query through `dnsbl::redact`).
     #[cfg(feature = "otel")]
-    let otel_layer =
-        build_otel_layer(app_name).map(|l| l.with_filter(build_env_filter(default_level)).boxed());
+    let otel_layer = build_otel_layer(app_name).map(|l| {
+        let keyed = crate::dnsbl::key_in_use();
+        l.with_filter(build_env_filter(default_level))
+            .with_filter(tracing_subscriber::filter::filter_fn(move |meta| {
+                !(keyed && meta.target().starts_with("hickory"))
+            }))
+            .boxed()
+    });
 
     // Use try_init() — if another subscriber is already registered (e.g.,
     // when both seer-core and tome-core are linked into the same process),
