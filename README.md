@@ -1054,7 +1054,11 @@ a range broader than a `/8` (IPv4) or a `/16` (IPv6) is refused.
 
 `SEER_API_KEY` must be at least 16 characters (`openssl rand -hex 32`
 makes a good one) of printable ASCII; any other key stops the server. A client that presents
-ten wrong keys in a minute gets a 429 until the minute ends. A connection
+ten wrong keys in a minute gets a 429 until the minute ends. Behind a
+reverse proxy that is not in `trusted_proxies`, every request comes from
+the proxy, so ten wrong keys from anyone lock the key out for everyone
+for that minute; the server warns at startup when `trusted_proxies` is
+empty. A connection
 that does not send a complete request within `header_timeout_secs` is
 closed, and so is one that leaves a response unread for
 `write_timeout_secs`. A request head over 32 KiB gets a 431. At most `max_connections` are open at once, and

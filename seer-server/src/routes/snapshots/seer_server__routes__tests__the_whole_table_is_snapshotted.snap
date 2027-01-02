@@ -29,3 +29,7 @@ expression: table
 /audit/{domain}                      Keyed   heavy     Audit
 /takeover/{domain}                   Keyed   heavy     Default
 /confusables/{domain}                Keyed   heavy     Default
+/abuse/{domain}                      Keyed   moderate  Default
+/parked/{domain}                     Keyed   moderate  Default
+/stack/{domain}                      Keyed   moderate  Default
+/svcb/{domain}                       Keyed   moderate  Default

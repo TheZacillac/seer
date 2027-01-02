@@ -197,13 +197,21 @@ impl Settings {
     /// server.
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
-        if self.public && self.trusted_proxies.is_empty() {
-            warnings.push(
-                "[server] public is true and trusted_proxies is empty: behind a reverse \
-                 proxy every visitor shares the proxy's rate-limit bucket. List the \
-                 proxy's address in trusted_proxies"
-                    .to_string(),
-            );
+        if self.trusted_proxies.is_empty() {
+            // Behind an unlisted proxy every request comes from the proxy,
+            // so its limits, wrong-key lockout included, are everyone's.
+            let shared = if self.public {
+                "every visitor shares the proxy's rate-limit bucket, and"
+            } else {
+                "every request shares the proxy's address, so"
+            };
+            warnings.push(format!(
+                "[server] trusted_proxies is empty: if a reverse proxy forwards to this \
+                 server, {shared} {} wrong keys a minute from any visitor lock the API \
+                 key out for everyone for a minute. List the proxy's address in \
+                 trusted_proxies",
+                crate::limit::KEY_GUESSES_PER_MINUTE
+            ));
         }
         for net in &self.trusted_proxies {
             if is_broad_private_range(net) {
@@ -582,9 +590,15 @@ mod tests {
             ..ServerConfig::default()
         };
         assert!(Settings::new(&proxied, None).unwrap().warnings().is_empty());
-        // A private server limits by key, so the client IP does not matter.
+        // Regression: a keyed-only server was not warned, though behind an
+        // unlisted proxy ten wrong keys from anyone lock the key out.
         let private = Settings::new(&ServerConfig::default(), Some(KEY.into())).unwrap();
-        assert!(private.warnings().is_empty());
+        let warnings = private.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("trusted_proxies") && warnings[0].contains("lock the API key out"),
+            "{warnings:?}"
+        );
     }
     #[test]
     fn trusting_every_address_is_a_startup_error() {

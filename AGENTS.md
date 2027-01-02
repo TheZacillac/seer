@@ -92,7 +92,7 @@ in `seer-core`. The other four parse input, call core and present results.
   (16 or more printable ASCII characters); a `StartupError` stops the server before it
   binds.
 - `routes/` — `routes()` is the **one** route table (path, tier, cost
-  class, deadline, handler): eleven public rows and sixteen keyed ones;
+  class, deadline, handler): eleven public rows and twenty keyed ones;
   handlers are edge checks → one core call handed to `Call::respond`.
 - `app.rs` — builds the router: the gate (tier, then rate limit, both
   read from the table), panic capture, `nosniff`, CORS, request log.

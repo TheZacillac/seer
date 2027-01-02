@@ -56,7 +56,16 @@ pub struct Clients {
     pub differ: DomainDiffer,
     /// The graded security audit.
     pub auditor: Auditor,
+    /// Origin AS and RPKI validity.
     pub routing: seer_core::RoutingChecker,
+    /// Registrar and network abuse contacts.
+    pub abuse: seer_core::AbuseLookup,
+    /// Parked / for sale / live classification.
+    pub parked: seer_core::ParkingChecker,
+    /// DNS, mail and web providers.
+    pub stack: seer_core::StackChecker,
+    /// HTTPS (SVCB) records and `Alt-Svc`.
+    pub service: seer_core::ServiceChecker,
     /// One query fanned out to public resolvers.
     pub propagation: PropagationChecker,
     /// The walk from the root servers down.
@@ -87,6 +96,10 @@ impl Clients {
             differ: DomainDiffer::from_config(config),
             auditor: Auditor::from_config(config),
             routing: seer_core::RoutingChecker::from_config(config),
+            abuse: seer_core::AbuseLookup::from_config(config),
+            parked: seer_core::ParkingChecker::from_config(config),
+            stack: seer_core::StackChecker::from_config(config),
+            service: seer_core::ServiceChecker::from_config(config),
             propagation: PropagationChecker::from_config(config),
             tracer: DnsTracer::from_config(config),
             comparator: DnsComparator::from_config(config),
@@ -502,6 +515,10 @@ mod tests {
                 size_of_val(&seer_core::check_blocklists(&c.dns, d, None)),
             ),
             ("routing", size_of_val(&c.routing.check(d))),
+            ("abuse", size_of_val(&c.abuse.lookup(d))),
+            ("parked", size_of_val(&c.parked.check(d))),
+            ("stack", size_of_val(&c.stack.check(d))),
+            ("svcb", size_of_val(&c.service.check(d))),
             ("headers", size_of_val(&seer_core::audit_headers(d, soon))),
             (
                 "audit",
